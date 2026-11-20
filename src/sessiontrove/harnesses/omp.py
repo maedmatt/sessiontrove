@@ -1,11 +1,22 @@
-"""Oh My Pi (OMP) harness."""
+"""Oh My Pi (OMP) harness.
+
+OMP is a Pi fork that keeps the Pi session format and adds session titles,
+which the shared Pi-format reader understands.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from sessiontrove.harness import Harness, Source, resolve_directory
+from sessiontrove.harness import (
+    Harness,
+    JsonObject,
+    SessionRef,
+    Source,
+    resolve_directory,
+)
+from sessiontrove.harnesses import _pi_format
 
 _TEMPORARY_PATTERNS = ("*.lock", "*.tmp")
 
@@ -33,6 +44,12 @@ class Omp(Harness):
                 exclude_patterns=_TEMPORARY_PATTERNS,
             ),
         )
+
+    def find(self, root: Path) -> list[tuple[JsonObject, SessionRef]]:
+        return _pi_format.scan(root, self.name, ("omp", "sessions"))
+
+    def parse(self, session: SessionRef) -> JsonObject:
+        return _pi_format.parse_session(session.path, self.name)
 
 
 HARNESS = Omp()

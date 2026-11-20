@@ -55,7 +55,7 @@ def test_loads_every_built_in_harness_in_name_order() -> None:
     """Each module of the package contributes one harness."""
     names = [harness.name for harness in load_harnesses()]
 
-    assert names == ["claude-code", "codex", "omp", "openclaw", "pi"]
+    assert names == ["chatgpt", "claude-code", "codex", "omp", "openclaw", "pi"]
 
 
 def test_new_module_file_adds_a_harness(add_module: Callable[[str, str], None]) -> None:
@@ -71,7 +71,7 @@ def test_underscore_module_is_not_a_harness(
     """A module for shared code needs no ``HARNESS`` constant."""
     add_module("_shared", "LINE_LIMIT = 65536\n")
 
-    assert len(load_harnesses()) == 5
+    assert len(load_harnesses()) == 6
 
 
 def test_module_without_harness_constant_is_rejected(

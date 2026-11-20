@@ -1,15 +1,55 @@
-"""Codex harness."""
+"""Codex harness.
+
+A Codex rollout is a ``.jsonl`` file of envelopes with the keys ``timestamp``,
+``type``, and ``payload``, in the order they happened. Codex writes many things
+twice: a ``response_item`` envelope repeats an ``event_msg`` envelope. The
+viewer takes message text from ``event_msg`` and takes reasoning and tool calls
+from ``response_item``.
+"""
 
 from __future__ import annotations
 
+import json
+import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any, TextIO
 
-from sessiontrove.harness import Harness, Source
+from sessiontrove.harness import (
+    Harness,
+    JsonObject,
+    SessionRef,
+    Source,
+    list_machine_dirs,
+)
+from sessiontrove.harnesses._jsonl import list_jsonl_files, parse_json_line
 
 # Codex compresses a finished rollout with zstd and keeps the name of the
 # uncompressed file as a prefix.
 _ROLLOUT_PATTERNS = ("*.jsonl", "*.jsonl.zst")
+
+_LINE_LIMIT = 65536
+_PREVIEW_RECORDS = 50
+_PREVIEW_CHARS = 160
+
+_ROLLOUT_DIRS = (Path("sessions"), Path("archived_sessions"))
+_SKIPPED_EVENTS = {
+    "token_count",
+    "task_started",
+    "task_complete",
+    "agent_reasoning",
+    "agent_reasoning_delta",
+    "agent_reasoning_section_break",
+    "context_compacted",
+    "thread_settings_applied",
+    "sub_agent_activity",
+    "web_search_end",
+    "patch_apply_end",
+    "mcp_tool_call_end",
+    "image_generation_end",
+}
+_SKIPPED_ITEMS = {"message", "ghost_snapshot"}
+_SKIPPED_RECORDS = {"world_state", "inter_agent_communication_metadata"}
 
 
 class Codex(Harness):
@@ -41,6 +81,274 @@ class Codex(Harness):
                 patterns=("*.jsonl",),
             ),
         )
+
+    def find(self, root: Path) -> list[tuple[JsonObject, SessionRef]]:
+        root = Path(os.path.abspath(root))
+        found: list[tuple[JsonObject, SessionRef]] = []
+        for machine, base in list_machine_dirs(root):
+            codex_dir = base / "codex"
+            if codex_dir.is_symlink():
+                continue
+            titles = _read_titles(codex_dir / "session_index.jsonl")
+            for path in _list_rollout_files(codex_dir):
+                summary = _summarize(path)
+                if summary is None:
+                    continue
+                summary["title"] = titles.get(summary["session_id"])
+                summary["agent"] = self.name
+                summary["machine"] = machine
+                summary["id"] = path.relative_to(root).as_posix()
+                found.append((summary, SessionRef(path)))
+        return found
+
+    def parse(self, session: SessionRef) -> JsonObject:
+        meta: JsonObject = {}
+        records: list[JsonObject] = []
+        tool_names: dict[Any, Any] = {}
+        context: JsonObject = {"model": None, "effort": None}
+        last_id: str | None = None
+        with open(session.path, encoding="utf-8", errors="replace") as handle:
+            for number, line in enumerate(handle, start=1):
+                line = line.strip()
+                if not line:
+                    continue
+                record = parse_json_line(line)
+                entries: list[JsonObject]
+                if record is None:
+                    entries = [{"kind": "unknown", "raw": line}]
+                elif record.get("type") == "session_meta" and not meta:
+                    payload = record.get("payload") or {}
+                    meta = {
+                        "session_id": payload.get("id"),
+                        "started": payload.get("timestamp") or record.get("timestamp"),
+                        "cwd": payload.get("cwd"),
+                    }
+                    continue
+                else:
+                    entries = _convert_envelope(record, tool_names, context)
+                for offset, entry in enumerate(entries):
+                    suffix = "" if len(entries) == 1 else f"-{offset}"
+                    entry["id"] = f"line-{number}{suffix}"
+                    entry["parentId"] = last_id
+                    entry.setdefault(
+                        "timestamp", record.get("timestamp") if record else None
+                    )
+                    records.append(entry)
+                    last_id = entry["id"]
+        return {"agent": self.name, "meta": meta, "records": records}
+
+
+def _list_rollout_files(codex_dir: Path) -> list[Path]:
+    """Return the uncompressed rollout files of the current and archived sessions."""
+    files: list[Path] = []
+    for rollout_dir in _ROLLOUT_DIRS:
+        directory = codex_dir / rollout_dir
+        if directory.is_dir() and not directory.is_symlink():
+            files += list_jsonl_files(directory)
+    return files
+
+
+def _summarize(path: Path) -> JsonObject | None:
+    """Return the session list row of one rollout, or None when it is not a chat."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            header = parse_json_line(handle.readline(_LINE_LIMIT))
+            if header is None or header.get("type") != "session_meta":
+                return None
+            payload = header.get("payload") or {}
+            # A dict as source marks a spawned subagent or an automatic review.
+            if isinstance(payload.get("source"), dict):
+                return None
+            preview = _read_preview(handle)
+        size = path.stat().st_size
+    except OSError:
+        return None
+    return {
+        "name": path.stem,
+        "session_id": payload.get("id"),
+        "cwd": payload.get("cwd"),
+        "started": payload.get("timestamp") or header.get("timestamp"),
+        "preview": preview,
+        "size": size,
+    }
+
+
+def _read_titles(path: Path) -> dict[str, str]:
+    """Return the thread name of each session id in ``session_index.jsonl``."""
+    titles: dict[str, str] = {}
+    if path.is_symlink() or not path.is_file():
+        return titles
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                record = parse_json_line(line)
+                if record and record.get("id") and record.get("thread_name"):
+                    titles[record["id"]] = record["thread_name"]
+    except OSError:
+        pass
+    return titles
+
+
+def _read_preview(handle: TextIO) -> str:
+    """Return the first user message that the user typed, or ``""``."""
+    for _ in range(_PREVIEW_RECORDS):
+        line = handle.readline(_LINE_LIMIT)
+        if not line:
+            break
+        record = parse_json_line(line)
+        if record is None or record.get("type") != "event_msg":
+            continue
+        payload = record.get("payload") or {}
+        if payload.get("type") != "user_message":
+            continue
+        text = " ".join(str(payload.get("message") or "").split())
+        if text and not text.startswith("<"):
+            return text[:_PREVIEW_CHARS]
+    return ""
+
+
+def _convert_envelope(
+    record: JsonObject, tool_names: dict[Any, Any], context: JsonObject
+) -> list[JsonObject]:
+    """Return the viewer records for one envelope, which may be none.
+
+    Args:
+      record: Envelope read from the rollout.
+      tool_names: Tool name by call id. Tool calls add to it, and tool outputs
+        read from it.
+      context: Current ``model`` and ``effort``. A ``turn_context`` envelope
+        updates it.
+    """
+    kind = record.get("type")
+    payload = record.get("payload")
+    payload = payload if isinstance(payload, dict) else {}
+    if kind == "event_msg":
+        return _convert_event(payload, context)
+    if kind == "response_item":
+        return _convert_item(payload, tool_names, context)
+    if kind == "turn_context":
+        return _convert_turn_context(payload, context)
+    if kind == "compacted":
+        return [{"kind": "compaction", "summary": payload.get("message")}]
+    if kind in _SKIPPED_RECORDS:
+        return []
+    return [{"kind": "unknown", "raw": record}]
+
+
+def _convert_event(payload: JsonObject, context: JsonObject) -> list[JsonObject]:
+    """Return the viewer records for the payload of an ``event_msg`` envelope."""
+    kind = payload.get("type")
+    if kind == "user_message":
+        text = payload.get("message")
+        return [{"kind": "user", "parts": [{"type": "text", "text": text}]}]
+    if kind == "agent_message":
+        return [
+            {
+                "kind": "assistant",
+                "model": context["model"],
+                "parts": [{"type": "text", "text": payload.get("message")}],
+            }
+        ]
+    if kind in _SKIPPED_EVENTS:
+        return []
+    return [{"kind": "custom", "customType": kind, "raw": payload}]
+
+
+def _convert_item(
+    payload: JsonObject, tool_names: dict[Any, Any], context: JsonObject
+) -> list[JsonObject]:
+    """Return the viewer records for the payload of a ``response_item`` envelope."""
+    kind = payload.get("type")
+    model = context["model"]
+    if kind == "reasoning":
+        summary = payload.get("summary")
+        parts = [
+            {"type": "thinking", "text": part.get("text")}
+            for part in (summary if isinstance(summary, list) else [])
+            if isinstance(part, dict) and part.get("text")
+        ]
+        return [{"kind": "assistant", "model": model, "parts": parts}] if parts else []
+    if kind in ("function_call", "custom_tool_call"):
+        tool_names[payload.get("call_id")] = payload.get("name")
+        call = {
+            "type": "tool_call",
+            "name": payload.get("name"),
+            "arguments": payload.get("arguments") or payload.get("input"),
+        }
+        return [{"kind": "assistant", "model": model, "parts": [call]}]
+    if kind in ("function_call_output", "custom_tool_call_output"):
+        text, is_error = _unwrap_output(payload.get("output"))
+        return [
+            {
+                "kind": "tool_result",
+                "toolName": tool_names.get(payload.get("call_id")),
+                "isError": is_error,
+                "parts": [{"type": "text", "text": text}],
+            }
+        ]
+    if kind == "web_search_call":
+        call = {
+            "type": "tool_call",
+            "name": "web_search",
+            "arguments": payload.get("action"),
+        }
+        return [{"kind": "assistant", "model": model, "parts": [call]}]
+    if kind == "tool_search_call":
+        tool_names[payload.get("call_id")] = "tool_search"
+        call = {
+            "type": "tool_call",
+            "name": "tool_search",
+            "arguments": payload.get("arguments"),
+        }
+        return [{"kind": "assistant", "model": model, "parts": [call]}]
+    if kind == "tool_search_output":
+        text = json.dumps(payload.get("tools"), indent=2)
+        return [
+            {
+                "kind": "tool_result",
+                "toolName": tool_names.get(payload.get("call_id")),
+                "isError": False,
+                "parts": [{"type": "text", "text": text}],
+            }
+        ]
+    if kind == "agent_message":
+        return [{"kind": "custom", "customType": "inter-agent message", "raw": payload}]
+    if kind in _SKIPPED_ITEMS:
+        return []
+    return [{"kind": "unknown", "raw": payload}]
+
+
+def _unwrap_output(output: Any) -> tuple[str, bool]:
+    """Return the text of a tool output and whether the tool failed.
+
+    The output may be a JSON object with the text under ``output`` and the exit
+    code under ``metadata``.
+    """
+    if not isinstance(output, str):
+        return json.dumps(output, indent=2), False
+    try:
+        parsed = json.loads(output)
+    except json.JSONDecodeError:
+        return output, False
+    if isinstance(parsed, dict) and "output" in parsed:
+        metadata = parsed.get("metadata")
+        exit_code = metadata.get("exit_code") if isinstance(metadata, dict) else 0
+        return str(parsed.get("output") or ""), bool(exit_code)
+    return output, False
+
+
+def _convert_turn_context(payload: JsonObject, context: JsonObject) -> list[JsonObject]:
+    """Return a record for each of model and effort that this turn changes."""
+    entries: list[JsonObject] = []
+    model = payload.get("model")
+    effort = payload.get("effort")
+    if model and model != context["model"]:
+        entries.append({"kind": "model_change", "provider": "codex", "model": model})
+        context["model"] = model
+    if effort and effort != context["effort"]:
+        entries.append({"kind": "thinking_level", "level": effort})
+        context["effort"] = effort
+    return entries
 
 
 HARNESS = Codex()

@@ -1,9 +1,19 @@
+"""Tests for the ChatGPT harness."""
+
+from __future__ import annotations
+
 import json
 from pathlib import Path
 
-from sessiontrove import chatgpt
+from sessiontrove.harness import Asset
+from sessiontrove.harnesses.chatgpt import HARNESS
 
 PNG = b"\x89PNG\r\n\x1a\nimage"
+
+
+def test_has_no_sources(tmp_path: Path) -> None:
+    """The archive command copies nothing for ChatGPT."""
+    assert HARNESS.sources(tmp_path, {}) == ()
 
 
 def make_export(root: Path) -> Path:
@@ -92,10 +102,11 @@ def make_export(root: Path) -> Path:
 
 
 def test_finds_conversations_in_an_export_or_its_parent(tmp_path: Path) -> None:
+    """An export is found as the root or as a child, but not through a symlink."""
     export = make_export(tmp_path)
 
-    parent_found = chatgpt.find(tmp_path)
-    direct_found = chatgpt.find(export)
+    parent_found = HARNESS.find(tmp_path)
+    direct_found = HARNESS.find(export)
 
     assert len(parent_found) == len(direct_found) == 1
     summary, session = direct_found[0]
@@ -109,31 +120,33 @@ def test_finds_conversations_in_an_export_or_its_parent(tmp_path: Path) -> None:
         "agent": "chatgpt",
         "machine": "",
     }
-    assert session.export == export
+    assert session.path.parent == export
 
     linked = tmp_path / "linked-export"
     linked.symlink_to(export, target_is_directory=True)
-    assert chatgpt.find(linked) == []
+    assert HARNESS.find(linked) == []
 
 
 def test_finds_account_export_inside_a_complete_archive(tmp_path: Path) -> None:
+    """An export below ``chatGPT/`` of an archive is found."""
     archive = tmp_path / "archive"
     export = make_export(archive / "chatGPT")
 
-    found = chatgpt.find(archive)
+    found = HARNESS.find(archive)
 
     assert len(found) == 1
     summary, session = found[0]
     assert summary["id"] == "chatgpt:chatGPT/20260825/conversations-000.json#chat-1"
     assert summary["machine"] == ""
-    assert session.export == export
+    assert session.path.parent == export
 
 
 def test_parses_messages_reasoning_and_attachments(tmp_path: Path) -> None:
+    """Messages, thoughts, images, and attachments are converted."""
     export = make_export(tmp_path)
-    _, session = chatgpt.find(export)[0]
+    _, session = HARNESS.find(export)[0]
 
-    parsed = chatgpt.parse(session)
+    parsed = HARNESS.parse(session)
 
     assert parsed["agent"] == "chatgpt"
     assert parsed["meta"]["current_node"] == "a2"
@@ -167,16 +180,16 @@ def test_parses_messages_reasoning_and_attachments(tmp_path: Path) -> None:
 
 
 def test_resolves_only_assets_inside_the_export(tmp_path: Path) -> None:
+    """Only a regular ``.dat`` file inside the export is served."""
     export = make_export(tmp_path)
-    _, session = chatgpt.find(export)[0]
+    _, session = HARNESS.find(export)[0]
     outside = tmp_path / "outside.dat"
     outside.write_bytes(PNG)
     (export / "linked.dat").symlink_to(outside)
 
-    path, mime_type, name = chatgpt.asset(session, "file-image.dat")
-    assert path == export / "file-image.dat"
-    assert mime_type == "image/png"
-    assert name == "photo.png"
-    assert chatgpt.asset(session, "../outside.dat") is None
-    assert chatgpt.asset(session, "linked.dat") is None
-    assert chatgpt.asset(session, "user.json") is None
+    assert HARNESS.asset(session, "file-image.dat") == Asset(
+        path=export / "file-image.dat", content_type="image/png", name="photo.png"
+    )
+    assert HARNESS.asset(session, "../outside.dat") is None
+    assert HARNESS.asset(session, "linked.dat") is None
+    assert HARNESS.asset(session, "user.json") is None

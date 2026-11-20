@@ -1,81 +1,75 @@
-"""Read archived Pi sessions.
+"""Reader for the Pi session format, which Pi, OMP, and OpenClaw share.
 
-This module is the Pi reader and the shared core for agents that store
-Pi-format sessions (OMP, OpenClaw). Readers offer the same two functions
-so the viewer stays agent-neutral: ``find(root)`` returns
-``(summary, path)`` pairs for every session in an archive, and
-``parse(path)`` turns one session file into the record structure the
-viewer renders. Both only read.
+A Pi session is a ``.jsonl`` file. Its first record has the type ``session``.
+OMP may write one ``title`` record before it. The records after the header
+form a tree through ``id`` and ``parentId``.
 """
 
-import json
+from __future__ import annotations
+
 import os
 from pathlib import Path
+from typing import Any, TextIO
+
+from sessiontrove.harness import JsonObject, SessionRef, list_machine_dirs
+from sessiontrove.harnesses._jsonl import list_jsonl_files, parse_json_line
 
 _LINE_LIMIT = 65536
 _PREVIEW_RECORDS = 50
 _PREVIEW_CHARS = 160
 
 
-def find(root: Path) -> list[tuple[dict, Path]]:
-    """Return (summary, path) pairs for Pi sessions under an archive root.
+def scan(
+    root: Path, agent: str, parts: tuple[str, ...]
+) -> list[tuple[JsonObject, SessionRef]]:
+    """Return the sessions in the directory ``parts`` below each machine.
 
-    The root may be the archive itself, holding one directory per machine,
-    or a single machine directory. Symlinks are never followed.
+    Args:
+      root: Directory given to the ``view`` command.
+      agent: Harness name written into each summary.
+      parts: Path components from a machine directory to the session store,
+        such as ``("pi", "sessions")``.
     """
-
-    return scan(root, "pi", ("pi", "sessions"))
-
-
-def scan(root: Path, agent: str, parts: tuple[str, ...]) -> list[tuple[dict, Path]]:
-    """Discover Pi-format sessions in one store below each machine."""
-
     root = Path(os.path.abspath(root))
-    found = []
-    for base in bases(root):
-        directory = base
-        symlinked = False
-        for part in parts:
-            directory = directory / part
-            if directory.is_symlink():
-                symlinked = True
-                break
-        if symlinked or not directory.is_dir():
-            continue
-        machine = base.name if base != root else ""
-        found += scan_directory(directory, root, agent, machine)
+    found: list[tuple[JsonObject, SessionRef]] = []
+    for machine, base in list_machine_dirs(root):
+        directory = _descend(base, parts)
+        if directory is not None:
+            found += scan_directory(directory, root, agent, machine)
     return found
 
 
 def scan_directory(
     directory: Path, root: Path, agent: str, machine: str
-) -> list[tuple[dict, Path]]:
-    """List the Pi-format sessions inside one directory tree."""
+) -> list[tuple[JsonObject, SessionRef]]:
+    """Return the sessions in one directory tree.
 
-    found = []
-    for path in _session_files(directory):
-        summary = _summary(path)
+    A file without a session header and the task session of a spawned
+    subagent are left out.
+    """
+    found: list[tuple[JsonObject, SessionRef]] = []
+    for path in list_jsonl_files(directory):
+        summary = _summarize(path)
         if summary is None:
             continue
         summary["agent"] = agent
         summary["machine"] = machine
         summary["id"] = path.relative_to(root).as_posix()
-        found.append((summary, path))
+        found.append((summary, SessionRef(path)))
     return found
 
 
-def parse(path: Path) -> dict:
-    """Parse one Pi session file into neutral viewer records."""
-
-    meta: dict = {}
-    records: list[dict] = []
-    last_id = None
+def parse_session(path: Path, agent: str) -> JsonObject:
+    """Return one Pi-format session file as viewer records."""
+    meta: JsonObject = {}
+    records: list[JsonObject] = []
+    last_id: str | None = None
     with open(path, encoding="utf-8", errors="replace") as handle:
         for number, line in enumerate(handle, start=1):
             line = line.strip()
             if not line:
                 continue
-            record = _json_line(line)
+            record = parse_json_line(line)
             if record is None:
                 records.append(
                     {
@@ -88,59 +82,59 @@ def parse(path: Path) -> dict:
                 )
                 last_id = f"line-{number}"
                 continue
-            if record.get("type") == "title":
-                meta["title"] = record.get("title") or meta.get("title")
+            if _read_header_record(record, meta):
                 continue
-            if record.get("type") == "title_change" and record.get("title"):
-                meta["title"] = record["title"]
-            if record.get("type") == "session" and "session_id" not in meta:
-                meta.update(
-                    session_id=record.get("id"),
-                    started=record.get("timestamp"),
-                    cwd=record.get("cwd"),
-                    version=record.get("version"),
-                )
-                if record.get("title"):
-                    meta["title"] = record["title"]
-                continue
-            entry = _entry(record, number, last_id)
+            entry = _convert_record(record, number, last_id)
             records.append(entry)
             last_id = entry["id"]
-    return {"agent": "pi", "meta": meta, "records": records}
+    return {"agent": agent, "meta": meta, "records": records}
 
 
-def bases(root: Path) -> list[Path]:
-    """The archive root plus its machine directories."""
+def _descend(base: Path, parts: tuple[str, ...]) -> Path | None:
+    """Return ``base`` joined with ``parts``, or None when it is not a real directory.
 
-    found = [root]
-    if root.is_dir():
-        found += sorted(
-            child
-            for child in root.iterdir()
-            if child.is_dir() and not child.is_symlink()
+    A symlink at any component counts as not real.
+    """
+    directory = base
+    for part in parts:
+        directory = directory / part
+        if directory.is_symlink():
+            return None
+    return directory if directory.is_dir() else None
+
+
+def _read_header_record(record: JsonObject, meta: JsonObject) -> bool:
+    """Copy title and session data into ``meta`` and return whether to skip the record.
+
+    A ``title_change`` record updates the title and is also kept as a record.
+    """
+    kind = record.get("type")
+    if kind == "title":
+        meta["title"] = record.get("title") or meta.get("title")
+        return True
+    if kind == "title_change" and record.get("title"):
+        meta["title"] = record["title"]
+    if kind == "session" and "session_id" not in meta:
+        meta.update(
+            session_id=record.get("id"),
+            started=record.get("timestamp"),
+            cwd=record.get("cwd"),
+            version=record.get("version"),
         )
-    return found
+        if record.get("title"):
+            meta["title"] = record["title"]
+        return True
+    return False
 
 
-def _session_files(sessions: Path) -> list[Path]:
-    files = []
-    for directory, names, filenames in os.walk(sessions, followlinks=False):
-        current = Path(directory)
-        names[:] = sorted(name for name in names if not (current / name).is_symlink())
-        for filename in sorted(filenames):
-            path = current / filename
-            if filename.endswith(".jsonl") and not path.is_symlink() and path.is_file():
-                files.append(path)
-    return files
-
-
-def _summary(path: Path) -> dict | None:
+def _summarize(path: Path) -> JsonObject | None:
+    """Return the session list row of one file, or None when it is not a session."""
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
-            header, title = _header(handle)
+            header, title = _read_header(handle)
             if header is None:
                 return None
-            preview = _preview(handle)
+            preview = _read_preview(handle)
         size = path.stat().st_size
     except OSError:
         return None
@@ -157,12 +151,11 @@ def _summary(path: Path) -> dict | None:
     }
 
 
-def _header(handle) -> tuple[dict | None, str | None]:
-    """Find the session header, tolerating OMP's leading title record."""
-
+def _read_header(handle: TextIO) -> tuple[JsonObject | None, str | None]:
+    """Return the session header and title, allowing a ``title`` record before it."""
     title = None
     for _ in range(4):
-        record = _json_line(handle.readline(_LINE_LIMIT))
+        record = parse_json_line(handle.readline(_LINE_LIMIT))
         if record is None:
             return None, None
         if record.get("type") == "title":
@@ -174,14 +167,13 @@ def _header(handle) -> tuple[dict | None, str | None]:
     return None, None
 
 
-def _preview(handle) -> str | None:
-    """First user text, or None for a spawned subagent's task session."""
-
+def _read_preview(handle: TextIO) -> str | None:
+    """Return the first user text, or None for the task session of a subagent."""
     for _ in range(_PREVIEW_RECORDS):
         line = handle.readline(_LINE_LIMIT)
         if not line:
             break
-        record = _json_line(line)
+        record = parse_json_line(line)
         if record is None:
             continue
         if record.get("type") == "session_init":
@@ -193,7 +185,7 @@ def _preview(handle) -> str | None:
             continue
         texts = [
             part.get("text")
-            for part in _parts(message.get("content"))
+            for part in _list_parts(message.get("content"))
             if isinstance(part, dict) and isinstance(part.get("text"), str)
         ]
         text = " ".join(" ".join(filter(None, texts)).split())
@@ -202,15 +194,8 @@ def _preview(handle) -> str | None:
     return ""
 
 
-def _json_line(line: str) -> dict | None:
-    try:
-        record = json.loads(line)
-    except json.JSONDecodeError:
-        return None
-    return record if isinstance(record, dict) else None
-
-
-def _entry(record: dict, number: int, last_id: str | None) -> dict:
+def _convert_record(record: JsonObject, number: int, last_id: str | None) -> JsonObject:
+    """Return the viewer record for one session record on line ``number``."""
     base = {
         "id": str(record.get("id") or f"line-{number}"),
         "parentId": record.get("parentId", last_id),
@@ -218,7 +203,7 @@ def _entry(record: dict, number: int, last_id: str | None) -> dict:
     }
     kind = record.get("type")
     if kind == "message":
-        return base | _message(record)
+        return base | _convert_message(record)
     if kind == "model_change":
         return base | {
             "kind": "model_change",
@@ -260,12 +245,13 @@ def _entry(record: dict, number: int, last_id: str | None) -> dict:
     return base | {"kind": "unknown", "raw": record}
 
 
-def _message(record: dict) -> dict:
+def _convert_message(record: JsonObject) -> JsonObject:
+    """Return the kind and parts of a ``message`` record."""
     message = record.get("message")
     if not isinstance(message, dict):
         return {"kind": "unknown", "raw": record}
     role = message.get("role")
-    parts = [_part(part) for part in _parts(message.get("content"))]
+    parts = [_convert_part(part) for part in _list_parts(message.get("content"))]
     if role == "user":
         return {"kind": "user", "parts": parts}
     if role == "assistant":
@@ -286,7 +272,8 @@ def _message(record: dict) -> dict:
     return {"kind": "unknown", "raw": record}
 
 
-def _parts(content) -> list:
+def _list_parts(content: Any) -> list[Any]:
+    """Return message content as a list of parts. A string becomes one text part."""
     if isinstance(content, list):
         return content
     if isinstance(content, str):
@@ -294,7 +281,8 @@ def _parts(content) -> list:
     return []
 
 
-def _part(part) -> dict:
+def _convert_part(part: Any) -> JsonObject:
+    """Return the viewer part for one content part of a message."""
     if not isinstance(part, dict):
         return {"type": "unknown", "raw": part}
     kind = part.get("type")

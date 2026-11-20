@@ -1,11 +1,18 @@
+"""Tests for the web server in :mod:`sessiontrove.viewer`."""
+
+from __future__ import annotations
+
 import json
 import threading
+from collections.abc import Generator, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from http.client import HTTPConnection
 from pathlib import Path
 from urllib.parse import quote
 
 import pytest
 
+from sessiontrove.harness import Harness, JsonObject, SessionRef, Source
 from sessiontrove.viewer import ViewerServer
 
 SESSION_LINES = [
@@ -60,18 +67,50 @@ def archive_root(tmp_path: Path) -> Path:
     return root
 
 
-@pytest.fixture
-def server(archive_root: Path):
-    server = ViewerServer(archive_root)
+@contextmanager
+def run_server(root: Path) -> Generator[ViewerServer, None, None]:
+    """Serve ``root`` in a background thread until the caller is done."""
+    server = ViewerServer(root)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    yield server
-    server.shutdown()
-    server.server_close()
-    thread.join()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
 
 
-def get(server: ViewerServer, path: str):
+@pytest.fixture
+def server(archive_root: Path) -> Iterator[ViewerServer]:
+    """A running viewer for an archive with one Pi and one Claude Code session."""
+    with run_server(archive_root) as server:
+        yield server
+
+
+class NotesHarness(Harness):
+    """A harness that reads ``.txt`` files, one session each."""
+
+    name = "notes"
+
+    def sources(self, home: Path, environ: Mapping[str, str]) -> Sequence[Source]:
+        return ()
+
+    def find(self, root: Path) -> list[tuple[JsonObject, SessionRef]]:
+        return [
+            ({"id": path.name, "agent": self.name, "machine": ""}, SessionRef(path))
+            for path in sorted(root.glob("*.txt"))
+        ]
+
+    def parse(self, session: SessionRef) -> JsonObject:
+        text = session.path.read_text(encoding="utf-8")
+        record = {"id": "1", "parentId": None, "timestamp": None, "kind": "user"}
+        record["parts"] = [{"type": "text", "text": text}]
+        return {"agent": self.name, "meta": {}, "records": [record]}
+
+
+def get(server: ViewerServer, path: str) -> tuple[int, dict[str, str], bytes]:
+    """Return the status, headers, and body of one GET request."""
     connection = HTTPConnection("127.0.0.1", server.server_address[1])
     try:
         connection.request("GET", path)
@@ -82,6 +121,7 @@ def get(server: ViewerServer, path: str):
 
 
 def test_binds_to_localhost_and_serves_locked_down_pages(server: ViewerServer) -> None:
+    """The page is served on 127.0.0.1 with the security headers."""
     assert server.server_address[0] == "127.0.0.1"
     status, headers, body = get(server, "/")
     assert status == 200
@@ -95,6 +135,7 @@ def test_binds_to_localhost_and_serves_locked_down_pages(server: ViewerServer) -
 
 
 def test_lists_and_parses_sessions_from_every_reader(server: ViewerServer) -> None:
+    """Sessions of several harnesses are listed and parsed."""
     status, _, body = get(server, "/api/sessions")
     assert status == 200
     sessions = json.loads(body)
@@ -119,7 +160,26 @@ def test_lists_and_parses_sessions_from_every_reader(server: ViewerServer) -> No
     assert json.loads(body)["agent"] == "claude-code"
 
 
+def test_serves_the_sessions_of_any_loaded_harness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A harness needs no change in the viewer to be listed and opened."""
+    (tmp_path / "idea.txt").write_text("a note", encoding="utf-8")
+    monkeypatch.setattr("sessiontrove.viewer.load_harnesses", lambda: (NotesHarness(),))
+
+    with run_server(tmp_path) as server:
+        _, _, body = get(server, "/api/sessions")
+        assert [summary["agent"] for summary in json.loads(body)] == ["notes"]
+
+        status, _, body = get(server, "/api/session?id=idea.txt")
+        assert status == 200
+        assert json.loads(body)["records"][0]["parts"][0]["text"] == "a note"
+
+        assert get(server, "/api/asset?session=idea.txt&file=idea.txt")[0] == 404
+
+
 def test_rejects_traversal_symlinks_and_unknown_paths(server: ViewerServer) -> None:
+    """Path traversal, symlinks, and unknown paths get a 404."""
     for path in (
         "/api/session?id=../secret.jsonl",
         "/api/session?id=mac/pi/sessions/../../../secret.jsonl",
@@ -139,6 +199,7 @@ def test_rejects_traversal_symlinks_and_unknown_paths(server: ViewerServer) -> N
 
 
 def test_serves_chatgpt_exports_and_their_assets(tmp_path: Path) -> None:
+    """A ChatGPT export is listed, parsed, and its attachment is served."""
     export = tmp_path / "export"
     export.mkdir()
     conversation = {
@@ -177,10 +238,7 @@ def test_serves_chatgpt_exports_and_their_assets(tmp_path: Path) -> None:
     image = b"\x89PNG\r\n\x1a\nimage"
     (export / "file-image.dat").write_bytes(image)
 
-    server = ViewerServer(export)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
+    with run_server(export) as server:
         status, _, body = get(server, "/api/sessions")
         assert status == 200
         sessions = json.loads(body)
@@ -207,15 +265,12 @@ def test_serves_chatgpt_exports_and_their_assets(tmp_path: Path) -> None:
             "/api/asset?session=unknown&file=file-image.dat",
         ):
             assert get(server, path)[0] == 404
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join()
 
 
 def test_viewing_never_modifies_the_archive(
     server: ViewerServer, archive_root: Path
 ) -> None:
+    """Listing and opening sessions leaves every archive file unchanged."""
     before = {
         path: path.stat().st_mtime_ns
         for path in archive_root.rglob("*")

@@ -2,11 +2,49 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 
 from sessiontrove.archive import archive
+from sessiontrove.harness import SessionRef
 from sessiontrove.harnesses.omp import HARNESS
+
+LINES = [
+    {
+        "type": "title",
+        "v": 1,
+        "title": "Identify the AI model",
+        "source": "auto",
+        "pad": " ",
+    },
+    {
+        "type": "session",
+        "version": 3,
+        "id": "sess-1",
+        "timestamp": "2026-08-20T10:00:00.000Z",
+        "cwd": "/home/user/project",
+        "title": "Identify the AI model",
+        "titleSource": "auto",
+    },
+    {
+        "type": "message",
+        "id": "a",
+        "parentId": None,
+        "timestamp": "2026-08-20T10:01:00.000Z",
+        "message": {
+            "role": "user",
+            "content": [{"type": "text", "text": "which model are you?"}],
+        },
+    },
+]
+
+
+def write_lines(path: Path, lines: list) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8"
+    )
 
 
 def test_sources_honor_the_agent_directory_variable(tmp_path: Path) -> None:
@@ -51,3 +89,59 @@ def test_archives_sessions_and_blobs_without_lock_files(
         "sessions/project/session/1.bash.log",
         "blobs/sha256",
     }
+
+
+def test_find_reads_the_omp_store_with_titles(tmp_path: Path) -> None:
+    """Sessions come from the OMP store, and a leading title record sets the title."""
+    root = tmp_path / "archive"
+    write_lines(root / "mac/omp/sessions/project/a.jsonl", LINES)
+    attachment = root / "mac/omp/sessions/project/a-dir/notes.md"
+    attachment.parent.mkdir(parents=True)
+    attachment.write_text("sidecar attachment", encoding="utf-8")
+
+    found = HARNESS.find(root)
+
+    assert [summary["id"] for summary, _ in found] == [
+        "mac/omp/sessions/project/a.jsonl"
+    ]
+    summary = found[0][0]
+    assert summary["agent"] == "omp"
+    assert summary["machine"] == "mac"
+    assert summary["title"] == "Identify the AI model"
+    assert summary["preview"] == "which model are you?"
+
+
+def test_find_hides_spawned_subagent_sessions(tmp_path: Path) -> None:
+    """The task session of a spawned subagent is not listed."""
+    root = tmp_path / "archive"
+    write_lines(root / "mac/omp/sessions/chat.jsonl", LINES)
+    subagent = [
+        LINES[1],
+        {
+            "type": "session_init",
+            "id": "i",
+            "parentId": None,
+            "timestamp": "t",
+            "task": "Complete the assignment below, thoroughly:",
+            "tools": ["read", "bash"],
+        },
+        LINES[2],
+    ]
+    write_lines(root / "mac/omp/sessions/task.jsonl", subagent)
+
+    found = HARNESS.find(root)
+
+    assert [summary["id"] for summary, _ in found] == ["mac/omp/sessions/chat.jsonl"]
+
+
+def test_parse_keeps_the_title_and_agent(tmp_path: Path) -> None:
+    """The parsed session carries the title and the harness name ``omp``."""
+    session = tmp_path / "session.jsonl"
+    write_lines(session, LINES)
+
+    parsed = HARNESS.parse(SessionRef(session))
+
+    assert parsed["agent"] == "omp"
+    assert parsed["meta"]["title"] == "Identify the AI model"
+    assert parsed["meta"]["session_id"] == "sess-1"
+    assert [record["kind"] for record in parsed["records"]] == ["user"]

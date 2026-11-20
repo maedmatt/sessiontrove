@@ -1,9 +1,12 @@
-"""Read-only localhost viewer for archived sessions.
+"""Read-only web server that shows an archive in the browser.
 
-The server binds to 127.0.0.1 only and answers GET requests. Sessions
-are addressed by ids from the server's own scan, and readers validate
-attachment names before any archived file is served.
+The server binds to 127.0.0.1 and answers GET requests only. The browser names
+a session by an id that the server took from its own scan of the archive, so a
+request cannot name a file path. A harness checks the name of an attachment
+before the server sends the file.
 """
+
+from __future__ import annotations
 
 import json
 import os
@@ -13,18 +16,11 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from pathlib import Path
+from typing import Any, cast
 from urllib.parse import parse_qs, quote, urlsplit
 
-from . import chatgpt, claude_code, codex, omp, openclaw, pi
-
-READERS = {
-    "chatgpt": chatgpt,
-    "claude-code": claude_code,
-    "codex": codex,
-    "omp": omp,
-    "openclaw": openclaw,
-    "pi": pi,
-}
+from sessiontrove.harness import Asset, Harness, JsonObject, SessionRef
+from sessiontrove.registry import load_harnesses
 
 _STATIC = {
     "index.html": "text/html; charset=utf-8",
@@ -52,137 +48,158 @@ class ViewerServer(ThreadingHTTPServer):
     def __init__(self, root: Path, port: int = 0) -> None:
         super().__init__(("127.0.0.1", port), _Handler)
         self.root = Path(root)
-        self.paths: dict[str, tuple[str, object]] = {}
-        self.lock = threading.Lock()
+        self._harnesses = load_harnesses()
+        self._sessions: dict[str, tuple[Harness, SessionRef]] = {}
+        self._lock = threading.Lock()
+
+    # Properties.
 
     @property
     def url(self) -> str:
         return f"http://127.0.0.1:{self.server_address[1]}/"
 
-    def sessions(self) -> list[dict]:
-        """Rescan the archive and return session summaries."""
+    # Methods.
 
-        summaries = []
-        paths = {}
-        for agent, reader in READERS.items():
-            for summary, path in reader.find(self.root):
-                paths[summary["id"]] = (agent, path)
+    def sessions(self) -> list[JsonObject]:
+        """Scan the archive again and return the session list, newest first."""
+        summaries: list[JsonObject] = []
+        sessions: dict[str, tuple[Harness, SessionRef]] = {}
+        for harness in self._harnesses:
+            for summary, session in harness.find(self.root):
+                sessions[summary["id"]] = (harness, session)
                 summaries.append(summary)
         summaries.sort(key=lambda summary: summary.get("started") or "", reverse=True)
-        with self.lock:
-            self.paths = paths
+        with self._lock:
+            self._sessions = sessions
         return summaries
 
-    def lookup(self, session_id: str) -> tuple[str, object] | None:
-        with self.lock:
-            known = session_id in self.paths
-        if not known:
+    def lookup(self, session_id: str) -> tuple[Harness, SessionRef] | None:
+        """Return the harness and reference of a session id from the last scan.
+
+        An unknown id triggers one new scan, because the session may have been
+        archived after the last scan.
+        """
+        with self._lock:
+            is_known = session_id in self._sessions
+        if not is_known:
             self.sessions()
-        with self.lock:
-            return self.paths.get(session_id)
+        with self._lock:
+            return self._sessions.get(session_id)
 
 
 class _Handler(BaseHTTPRequestHandler):
-    server: ViewerServer
+    """Answer the requests of the viewer page."""
 
-    def log_message(self, format: str, *args) -> None:
+    def log_message(self, format: str, *args: Any) -> None:
         pass
 
     def do_GET(self) -> None:
         url = urlsplit(self.path)
+        query = parse_qs(url.query)
         try:
             if url.path == "/":
-                self._static("index.html")
+                self._send_static("index.html")
             elif url.path.startswith("/static/"):
-                self._static(url.path.removeprefix("/static/"))
+                self._send_static(url.path.removeprefix("/static/"))
             elif url.path == "/api/sessions":
-                self._json(self.server.sessions())
+                self._send_json(self._viewer.sessions())
             elif url.path == "/api/session":
-                self._session(parse_qs(url.query).get("id", [""])[0])
+                self._send_session(query.get("id", [""])[0])
             elif url.path == "/api/asset":
-                query = parse_qs(url.query)
-                self._asset(query.get("session", [""])[0], query.get("file", [""])[0])
+                self._send_asset(
+                    query.get("session", [""])[0], query.get("file", [""])[0]
+                )
             else:
-                self._error(404)
+                self._send_not_found()
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def _session(self, session_id: str) -> None:
-        entry = self.server.lookup(session_id)
+    # Properties.
+
+    @property
+    def _viewer(self) -> ViewerServer:
+        return cast(ViewerServer, self.server)
+
+    # Private methods.
+
+    def _send_session(self, session_id: str) -> None:
+        entry = self._viewer.lookup(session_id)
         if entry is None:
-            self._error(404)
+            self._send_not_found()
             return
-        agent, path = entry
+        harness, session = entry
         try:
-            parsed = READERS[agent].parse(path)
+            parsed = harness.parse(session)
         except OSError:
-            self._error(404)
+            self._send_not_found()
             return
         parsed["id"] = session_id
-        self._json(parsed)
+        self._send_json(parsed)
 
-    def _asset(self, session_id: str, filename: str) -> None:
-        entry = self.server.lookup(session_id)
+    def _send_asset(self, session_id: str, filename: str) -> None:
+        entry = self._viewer.lookup(session_id)
         if entry is None:
-            self._error(404)
+            self._send_not_found()
             return
-        agent, source = entry
-        resolver = getattr(READERS[agent], "asset", None)
-        resolved = resolver(source, filename) if resolver else None
-        if resolved is None:
-            self._error(404)
+        harness, session = entry
+        asset = harness.asset(session, filename)
+        if asset is None:
+            self._send_not_found()
             return
-        path, content_type, name = resolved
         try:
-            with open(path, "rb") as handle:
+            with open(asset.path, "rb") as handle:
                 size = os.fstat(handle.fileno()).st_size
-                disposition = (
-                    "inline"
-                    if content_type.startswith(("image/", "audio/"))
-                    or content_type == "application/pdf"
-                    else "attachment"
-                )
                 self.send_response(200)
-                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Type", asset.content_type)
                 self.send_header("Content-Length", str(size))
-                self.send_header(
-                    "Content-Disposition",
-                    f"{disposition}; filename*=UTF-8''{quote(name, safe='')}",
-                )
-                for header, value in _SECURITY_HEADERS.items():
-                    self.send_header(header, value)
-                self.end_headers()
+                self.send_header("Content-Disposition", _content_disposition(asset))
+                self._end_headers()
                 shutil.copyfileobj(handle, self.wfile)
         except OSError:
-            self._error(404)
+            self._send_not_found()
 
-    def _static(self, name: str) -> None:
+    def _send_static(self, name: str) -> None:
         content_type = _STATIC.get(name)
         if content_type is None:
-            self._error(404)
+            self._send_not_found()
             return
         data = files("sessiontrove").joinpath("static", name).read_bytes()
         self._send(200, content_type, data)
 
-    def _json(self, payload) -> None:
+    def _send_json(self, payload: JsonObject | list[JsonObject]) -> None:
         self._send(200, "application/json", json.dumps(payload).encode())
 
-    def _error(self, code: int) -> None:
-        self._send(code, "text/plain; charset=utf-8", b"not found")
+    def _send_not_found(self) -> None:
+        self._send(404, "text/plain; charset=utf-8", b"not found")
 
     def _send(self, code: int, content_type: str, body: bytes) -> None:
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        self._end_headers()
+        self.wfile.write(body)
+
+    def _end_headers(self) -> None:
         for name, value in _SECURITY_HEADERS.items():
             self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(body)
+
+
+def _content_disposition(asset: Asset) -> str:
+    """Return the header that shows images, audio, and PDFs in the page.
+
+    Every other type is offered as a download.
+    """
+    is_shown_inline = (
+        asset.content_type.startswith(("image/", "audio/"))
+        or asset.content_type == "application/pdf"
+    )
+    disposition = "inline" if is_shown_inline else "attachment"
+    return f"{disposition}; filename*=UTF-8''{quote(asset.name, safe='')}"
 
 
 def serve(root: Path, port: int = 0, *, open_browser: bool = True) -> int:
-    """Serve the archive until interrupted."""
-
+    """Serve the archive until Ctrl+C and return the exit code."""
     server = ViewerServer(root, port)
     print(f"viewing {server.root} at {server.url} (press Ctrl+C to stop)")
     if open_browser:

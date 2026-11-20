@@ -2,11 +2,27 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
 
-from sessiontrove.harness import resolve_directory
+from sessiontrove.harness import (
+    Harness,
+    SessionRef,
+    Source,
+    list_machine_dirs,
+    resolve_directory,
+)
+
+
+class ArchiveOnlyHarness(Harness):
+    """A harness that implements the archive side only."""
+
+    name = "archive-only"
+
+    def sources(self, home: Path, environ: Mapping[str, str]) -> Sequence[Source]:
+        return ()
 
 
 def test_resolve_directory_reads_the_variable() -> None:
@@ -24,3 +40,27 @@ def test_resolve_directory_falls_back_when_blank(environ: dict[str, str]) -> Non
     default = Path("/home/user/.agent")
 
     assert resolve_directory(environ, "AGENT_DIR", default) == default
+
+
+def test_archive_only_harness_has_no_sessions_to_view(tmp_path: Path) -> None:
+    """Without a reader, a harness finds nothing and serves no attachment."""
+    harness = ArchiveOnlyHarness()
+
+    assert harness.find(tmp_path) == []
+    assert harness.asset(SessionRef(tmp_path / "session.jsonl"), "file.dat") is None
+    with pytest.raises(NotImplementedError, match="must implement parse"):
+        harness.parse(SessionRef(tmp_path / "session.jsonl"))
+
+
+def test_list_machine_dirs_starts_with_the_root(tmp_path: Path) -> None:
+    """The root comes first without a machine name, then its real directories."""
+    (tmp_path / "mac").mkdir()
+    (tmp_path / "linux").mkdir()
+    (tmp_path / "notes.txt").write_text("not a machine", encoding="utf-8")
+    (tmp_path / "link").symlink_to(tmp_path / "mac", target_is_directory=True)
+
+    assert list_machine_dirs(tmp_path) == [
+        ("", tmp_path),
+        ("linux", tmp_path / "linux"),
+        ("mac", tmp_path / "mac"),
+    ]
