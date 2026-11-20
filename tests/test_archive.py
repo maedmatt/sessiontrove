@@ -345,6 +345,15 @@ def test_sqlite_source_without_a_log_leaves_its_directory_unchanged(
     assert archive(destination, machine, harnesses).num_copied == {"agent": 1}
     assert archive(destination, machine, harnesses).num_copied == {"agent": 0}
     assert list_files(store) == {"conversation.db"}
+    copied = destination / machine / "agent/store/conversation.db"
+    assert tuple(copied.read_bytes()[18:20]) == (1, 1)
+    os.chmod(copied.parent, 0o500)
+    try:
+        with closing(sqlite3.connect(f"{copied.as_uri()}?mode=ro", uri=True)) as reader:
+            assert reader.execute("select count(*) from steps").fetchone() == (0,)
+    finally:
+        os.chmod(copied.parent, 0o700)
+    assert list_files(copied.parent) == {"conversation.db"}
 
 
 def _write_rollback_database(path: Path) -> None:
@@ -553,6 +562,100 @@ def test_single_file_source_behind_a_symlink_is_matched_by_its_own_name(
     assert (tmp_path / "archive" / machine / "agent/history.jsonl").is_file()
 
 
+def test_replaced_sqlite_snapshot_loses_the_log_files_of_the_old_one(
+    tmp_path: Path,
+    machine: str,
+    write: Callable[..., None],
+    list_files: Callable[[Path], set[str]],
+    make_harness: Callable[..., Harness],
+) -> None:
+    """Log files next to an archived database are removed when it is replaced."""
+    store = tmp_path / "store"
+    store.mkdir()
+    _write_rollback_database(store / "conversation.db")
+    harnesses = (make_harness("agent", _sqlite_source(store)),)
+    destination = tmp_path / "archive"
+    archive(destination, machine, harnesses)
+    archived = destination / machine / "agent/store"
+    write(archived / "conversation.db-wal", "left by a reader")
+    write(archived / "conversation.db-shm", "left by a reader")
+
+    with closing(sqlite3.connect(store / "conversation.db")) as writer:
+        writer.execute("insert into steps values ('second')")
+        writer.commit()
+    assert archive(destination, machine, harnesses).num_copied == {"agent": 1}
+
+    assert list_files(archived) == {"conversation.db"}
+
+
+def test_excluded_directory_is_not_read(
+    tmp_path: Path,
+    machine: str,
+    write: Callable[..., None],
+    list_files: Callable[[Path], set[str]],
+    make_harness: Callable[..., Harness],
+) -> None:
+    """A directory excluded by a glob ending in a slash and star may be unreadable."""
+    if os.geteuid() == 0:
+        pytest.skip("root can read every file")
+    root = tmp_path / "brain"
+    write(root / "one/logs/transcript.jsonl")
+    write(root / "one/scratch/locked/secret.txt")
+    os.chmod(root / "one/scratch/locked", 0o000)
+    source = Source(path=root, target=Path("brain"), exclude_patterns=("*/scratch/*",))
+    destination = tmp_path / "archive"
+
+    try:
+        report = archive(destination, machine, (make_harness("agent", source),))
+    finally:
+        os.chmod(root / "one/scratch/locked", 0o700)
+
+    assert report.failures == []
+    assert list_files(destination / machine / "agent") == {
+        "brain/one/logs/transcript.jsonl"
+    }
+
+
+def test_dry_run_agrees_with_a_real_run_on_whole_second_times(
+    tmp_path: Path,
+    machine: str,
+    write: Callable[..., None],
+    make_harness: Callable[..., Harness],
+) -> None:
+    """A dry run counts a same-size rewrite that a real run would copy."""
+    session = tmp_path / "sessions/session.jsonl"
+    write(session, "AAAA")
+    os.utime(session, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    harnesses = (make_harness("agent", _jsonl_source(session.parent)),)
+    destination = tmp_path / "archive"
+    archive(destination, machine, harnesses)
+    session.write_text("BBBB", encoding="utf-8")
+    os.utime(session, ns=(1_700_000_001_500_000_000, 1_700_000_001_500_000_000))
+
+    dry = archive(destination, machine, harnesses, dry_run=True)
+
+    assert dry.num_copied == {"agent": 1}
+    assert archive(destination, machine, harnesses).num_copied == {"agent": 1}
+
+
+def test_stale_probe_file_in_the_machine_directory_is_removed(
+    tmp_path: Path,
+    machine: str,
+    write: Callable[..., None],
+    make_harness: Callable[..., Harness],
+) -> None:
+    """A temporary file that a killed run left in the machine directory goes."""
+    write(tmp_path / "sessions/session.jsonl")
+    machine_dir = tmp_path / "archive" / machine
+    write(machine_dir / ".sessiontrove-stale", "")
+    os.utime(machine_dir / ".sessiontrove-stale", (0, 0))
+    harnesses = (make_harness("agent", _jsonl_source(tmp_path / "sessions")),)
+
+    archive(tmp_path / "archive", machine, harnesses)
+
+    assert os.listdir(machine_dir) == ["agent"]
+
+
 def test_dry_run_counts_files_and_writes_nothing(
     tmp_path: Path,
     machine: str,
@@ -632,6 +735,22 @@ def test_destination_cannot_contain_a_source(
     root = tmp_path / "archive" / machine / "store/sessions"
     write(root / "session.jsonl")
     harnesses = (make_harness("agent", _jsonl_source(root)),)
+
+    with pytest.raises(ValueError, match="destination cannot contain"):
+        archive(tmp_path / "archive", machine, harnesses)
+
+
+def test_symlinked_source_inside_the_archive_is_rejected(
+    tmp_path: Path,
+    machine: str,
+    write: Callable[..., None],
+    make_harness: Callable[..., Harness],
+) -> None:
+    """A source path that links into the machine directory is rejected."""
+    inside = tmp_path / "archive" / machine / "agent/sessions"
+    write(inside / "session.jsonl")
+    (tmp_path / "link").symlink_to(inside)
+    harnesses = (make_harness("agent", _jsonl_source(tmp_path / "link")),)
 
     with pytest.raises(ValueError, match="destination cannot contain"):
         archive(tmp_path / "archive", machine, harnesses)

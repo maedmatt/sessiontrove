@@ -81,9 +81,8 @@ class _Run:
     machine_dir: Path
     dry_run: bool
 
-    mtime_step_ns: int | None = None
-    """Step in which the archive filesystem stores times. None in a dry run,
-    which cannot write the probe file and guesses the step for each file."""
+    mtime_step_ns: int = 1
+    """Step in which the archive filesystem stores modification times."""
 
     prepared_dirs: set[Path] = field(default_factory=set)
     """Archive directories that exist, hold no symlink, and were cleaned."""
@@ -124,8 +123,11 @@ def archive(
     if not present:
         return report
     run = _Run(machine_dir=report.machine_dir, dry_run=dry_run)
-    if not dry_run:
+    if dry_run:
+        run.mtime_step_ns = _estimate_mtime_step(report.machine_dir)
+    else:
         _create_machine_dir(destination, report)
+        _remove_stale_temporaries(report.machine_dir)
         run.mtime_step_ns = _measure_mtime_step(report.machine_dir)
         run.prepared_dirs.add(report.machine_dir)
 
@@ -226,10 +228,15 @@ def _read_identity(path: Path) -> tuple[int, int] | None:
     return status.st_dev, status.st_ino
 
 
-def _read_ancestor_identities(path: Path) -> set[tuple[int, int] | None]:
-    """Return the identity of ``path`` and of each directory that contains it."""
+def _read_ancestor_identities(path: Path) -> set[tuple[int, int]]:
+    """Return the identity of ``path`` and of each directory that contains it.
+
+    Symlinks in ``path`` are resolved first. Paths that do not exist yet have
+    no identity and are left out.
+    """
     real_path = Path(os.path.realpath(path))
-    return {_read_identity(candidate) for candidate in (real_path, *real_path.parents)}
+    identities = (_read_identity(item) for item in (real_path, *real_path.parents))
+    return {identity for identity in identities if identity is not None}
 
 
 def _check_destination(
@@ -244,11 +251,12 @@ def _check_destination(
     machine_identity = _read_identity(machine_dir)
     for _, source in sources:
         root = _absolute(source.path)
-        if not os.path.isdir(root):
+        root_identity = _read_identity(root)
+        if root_identity is None or not os.path.isdir(root):
             continue
-        if _read_identity(root) in archive_identities:
+        if root_identity in archive_identities:
             raise ValueError(f"destination cannot be inside {root}")
-        if machine_identity in _read_ancestor_identities(root.parent):
+        if machine_identity in _read_ancestor_identities(root):
             raise ValueError(f"destination cannot contain {root}")
 
 
@@ -278,6 +286,24 @@ def _measure_mtime_step(directory: Path) -> int:
     return _guess_mtime_step(stored_ns)
 
 
+def _estimate_mtime_step(machine_dir: Path) -> int:
+    """Return the time step of the archive filesystem without writing to it.
+
+    A dry run cannot write the probe file. It takes the smallest step that the
+    times of the machine directory and of its entries allow, which is exact
+    as soon as one of them has a time between two coarse steps.
+    """
+    try:
+        with os.scandir(machine_dir) as entries:
+            stored = [
+                entry.stat(follow_symlinks=False).st_mtime_ns for entry in entries
+            ]
+        stored.append(os.lstat(machine_dir).st_mtime_ns)
+    except OSError:
+        return 1
+    return min(_guess_mtime_step(stored_ns) for stored_ns in stored)
+
+
 def _guess_mtime_step(stored_ns: int) -> int:
     """Return the largest known step that the stored time is a multiple of."""
     return max(step for step in _MTIME_STEPS_NS if stored_ns % step == 0)
@@ -295,6 +321,18 @@ def _is_selected(relative: Path, source: Source) -> bool:
     """Return whether the patterns of ``source`` select the file at ``relative``."""
     return _matches_any(relative, source.patterns) and not _matches_any(
         relative, source.exclude_patterns
+    )
+
+
+def _is_excluded_dir(relative: Path, source: Source) -> bool:
+    """Return whether every file below the directory at ``relative`` is excluded.
+
+    That holds when the directory matches an exclude glob without its final
+    ``/*``, because ``*`` matches the rest of any path below it.
+    """
+    return any(
+        glob.endswith("/*") and fnmatch.fnmatch(relative.as_posix(), glob[:-2])
+        for glob in source.exclude_patterns
     )
 
 
@@ -328,7 +366,8 @@ def _list_files(
         dirnames[:] = sorted(
             name
             for name in dirnames
-            if _has_file_type(current / name, stat.S_ISDIR, record_failure)
+            if not _is_excluded_dir((current / name).relative_to(root), source)
+            and _has_file_type(current / name, stat.S_ISDIR, record_failure)
         )
         for filename in sorted(filenames):
             path = current / filename
@@ -344,7 +383,7 @@ def _find_write_ahead_log(database: Path) -> Path | None:
     """Return the write-ahead log of a SQLite database if it holds any data."""
     wal = database.with_name(database.name + "-wal")
     try:
-        return wal if os.stat(wal).st_size > 0 else None
+        return wal if os.lstat(wal).st_size > 0 else None
     except (FileNotFoundError, NotADirectoryError):
         return None
 
@@ -356,13 +395,15 @@ def _read_stamp(
 
     A SQLite database can have recent changes in a write-ahead log, and its
     snapshot can differ in size from the database file. Its stamp is the newer
-    time of the database and the log, and has no size.
+    time of the database and the log, and has no size. On an archive
+    filesystem that stores times in steps of a second or more, a second write
+    within the same step is therefore copied only after the next write.
     """
     status = os.lstat(source)
     if kind == "file":
         return status.st_size, status.st_mtime_ns
     wal = _find_write_ahead_log(source)
-    wal_mtime_ns = os.stat(wal).st_mtime_ns if wal is not None else 0
+    wal_mtime_ns = os.lstat(wal).st_mtime_ns if wal is not None else 0
     return None, max(status.st_mtime_ns, wal_mtime_ns)
 
 
@@ -391,8 +432,7 @@ def _is_unchanged(
     size, mtime_ns = _read_stamp(source, kind)
     if size is not None and size != archived.st_size:
         return False
-    step_ns = run.mtime_step_ns or _guess_mtime_step(archived.st_mtime_ns)
-    return _is_same_mtime(mtime_ns, archived.st_mtime_ns, step_ns)
+    return _is_same_mtime(mtime_ns, archived.st_mtime_ns, run.mtime_step_ns)
 
 
 def _copy(
@@ -415,6 +455,11 @@ def _copy(
             mtime_ns = _copy_bytes(source, temporary)
         os.utime(temporary, ns=(mtime_ns, mtime_ns))
         os.replace(temporary, destination)
+    if kind == "sqlite":
+        # Log files that an earlier reader of the archived copy left behind
+        # belong to the replaced snapshot and would corrupt the new one.
+        for suffix in _SQLITE_COMPANION_SUFFIXES:
+            destination.with_name(destination.name + suffix).unlink(missing_ok=True)
     return True
 
 
@@ -443,15 +488,18 @@ def _remove_stale_temporaries(directory: Path) -> None:
     """Delete the temporary files that a killed run left in ``directory``."""
     oldest_kept_s = time.time() - _STALE_TEMPORARY_AGE_S
     with os.scandir(directory) as entries:
-        stale = [
-            entry.path
-            for entry in entries
-            if entry.name.startswith(_TEMPORARY_PREFIX)
-            and entry.is_file(follow_symlinks=False)
-            and entry.stat(follow_symlinks=False).st_mtime < oldest_kept_s
-        ]
-    for path in stale:
-        os.unlink(path)
+        names = [entry.name for entry in entries]
+    for name in names:
+        if not name.startswith(_TEMPORARY_PREFIX):
+            continue
+        path = directory / name
+        try:
+            status = os.lstat(path)
+            if stat.S_ISREG(status.st_mode) and status.st_mtime < oldest_kept_s:
+                os.unlink(path)
+        except FileNotFoundError:
+            # Another run removed the file first.
+            continue
 
 
 @contextmanager
@@ -509,7 +557,8 @@ def _copy_bytes_once(reader: BinaryIO, temporary: Path) -> tuple[int, bool]:
 
 def _read_sqlite_mode(database: Path) -> Literal["empty", "rollback", "wal"]:
     """Return the journal mode in the header of a SQLite database file."""
-    with open(database, "rb") as handle:
+    descriptor = os.open(database, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    with open(descriptor, "rb") as handle:
         header = handle.read(20)
     if not header:
         return "empty"
@@ -523,15 +572,20 @@ def _snapshot_sqlite(source: Path, temporary: Path) -> int:
     """Copy a SQLite database and return the modification time the copy matches.
 
     A database in write-ahead mode whose log is empty is complete in its one
-    file, and its bytes are copied without SQLite touching its directory. Every
+    file. Its bytes are copied without SQLite touching its directory, and only
+    the journal mode in the header of the copy is changed. Every
     other database is read through the SQLite backup API, which waits for a
     transaction to end and merges the log into the copy. SQLite may update the
     ``-shm`` index file next to a database that has a log. The database and
     its log are opened read-only and stay as they are.
     """
     mode = _read_sqlite_mode(source)
-    if mode == "empty" or (mode == "wal" and _find_write_ahead_log(source) is None):
-        return _copy_bytes(source, temporary, must_be_stable=True)
+    if mode == "empty":
+        return _copy_bytes(source, temporary)
+    if mode == "wal" and _find_write_ahead_log(source) is None:
+        mtime_ns = _copy_bytes(source, temporary, must_be_stable=True)
+        _leave_write_ahead_mode(temporary)
+        return mtime_ns
     _, mtime_ns = _read_stamp(source, "sqlite")
     deadline_s = time.monotonic() + _SQLITE_LOCK_TIMEOUT_S
 
@@ -548,7 +602,15 @@ def _snapshot_sqlite(source: Path, temporary: Path) -> int:
         closing(sqlite3.connect(temporary)) as writer,
     ):
         reader.backup(writer, progress=stop_when_locked)
-        # A snapshot marked as write-ahead mode would get log files of its own
-        # in the archive the first time something opens it.
-        writer.execute("pragma journal_mode=delete")
+    _leave_write_ahead_mode(temporary)
     return mtime_ns
+
+
+def _leave_write_ahead_mode(snapshot: Path) -> None:
+    """Mark an archived database copy as a plain single-file database.
+
+    A copy marked as write-ahead mode gets log files of its own the first time
+    something opens it, and cannot be opened in a read-only archive.
+    """
+    with closing(sqlite3.connect(snapshot)) as connection:
+        connection.execute("pragma journal_mode=delete")

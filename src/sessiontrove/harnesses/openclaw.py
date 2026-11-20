@@ -22,7 +22,7 @@ class OpenClaw(Harness):
             "OPENCLAW_STATE_DIR", host.home / ".openclaw"
         )
         agents_dir = state_dir / "agents"
-        if not _is_real_directory(agents_dir):
+        if not os.path.isdir(agents_dir):
             return ()
         return tuple(
             Source(
@@ -31,17 +31,27 @@ class OpenClaw(Harness):
                 exclude_patterns=_TEMPORARY_PATTERNS,
             )
             for agent_dir in sorted(agents_dir.iterdir(), key=lambda path: path.name)
-            if _is_real_directory(agent_dir)
-            and _is_real_directory(agent_dir / "sessions")
+            if _has_sessions(agent_dir)
         )
 
 
-def _is_real_directory(path: Path) -> bool:
-    """Return whether ``path`` is a directory and not a symlink to one."""
+def _has_sessions(agent_dir: Path) -> bool:
+    """Return whether an agent directory has a ``sessions`` directory of its own.
+
+    A linked agent directory or a linked ``sessions`` directory is skipped,
+    because it would archive the sessions of another agent a second time. An
+    agent directory that cannot be read counts as having sessions, so that the
+    archive reports it instead of hiding it.
+    """
+    sessions_dir = agent_dir / "sessions"
+    if os.path.islink(agent_dir) or os.path.islink(sessions_dir):
+        return False
     try:
-        return stat.S_ISDIR(os.lstat(path).st_mode)
+        return stat.S_ISDIR(os.lstat(sessions_dir).st_mode)
     except (FileNotFoundError, NotADirectoryError):
         return False
+    except OSError:
+        return True
 
 
 HARNESS = OpenClaw()

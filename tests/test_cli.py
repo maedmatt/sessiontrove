@@ -109,6 +109,25 @@ def test_failed_file_gives_exit_code_1_after_the_other_files(
     assert "pi: 1 files updated\n" in captured.out
 
 
+def test_failures_alone_do_not_claim_that_no_sessions_exist(
+    tmp_path: Path, session_harness: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """When the only source cannot be read, the error names that source."""
+    if os.geteuid() == 0:
+        pytest.skip("root can read every file")
+    os.chmod(session_harness.parent.parent, 0o000)
+
+    try:
+        code = main(["archive", str(tmp_path / "archive"), "--machine", "m"])
+    finally:
+        os.chmod(session_harness.parent.parent, 0o700)
+
+    assert code == 1
+    assert capsys.readouterr().err == (
+        f"error: pi: {session_harness.parent}: Permission denied\n"
+    )
+
+
 def test_fails_when_no_harness_has_sessions(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

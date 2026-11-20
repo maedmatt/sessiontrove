@@ -14,6 +14,8 @@ class Antigravity(Harness):
     The CLI keeps each conversation as one SQLite database under
     ``conversations`` and writes the transcript, the step outputs, and the
     uploaded files of that conversation under ``brain/<conversation id>``.
+    ``implicit`` holds background context that the user did not start, and is
+    left out on purpose.
     """
 
     name = "antigravity"
@@ -26,6 +28,12 @@ class Antigravity(Harness):
                 target=Path("conversations"),
                 patterns=("*.db",),
                 kind="sqlite",
+            ),
+            Source(
+                path=cli_dir / "conversations",
+                target=Path("conversations"),
+                # Older versions stored a conversation as a protobuf file.
+                patterns=("*.pb",),
             ),
             Source(
                 path=cli_dir / "conversation_summaries.db",

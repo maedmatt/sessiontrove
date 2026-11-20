@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from pathlib import Path
+
+import pytest
 
 from sessiontrove.archive import archive
 from sessiontrove.harness import Host, Source
@@ -81,3 +84,39 @@ def test_defaults_to_the_state_directory_under_home(tmp_path: Path) -> None:
 def test_no_sources_without_an_agents_directory(tmp_path: Path) -> None:
     """A machine without OpenClaw has no sources."""
     assert HARNESS.sources(Host(home=tmp_path)) == ()
+
+
+def test_unreadable_agent_is_reported_and_the_other_agents_are_archived(
+    tmp_path: Path, machine: str, write: Callable[..., None]
+) -> None:
+    """One agent directory without permission does not hide the healthy agents."""
+    if os.geteuid() == 0:
+        pytest.skip("root can read every file")
+    agents = tmp_path / ".openclaw/agents"
+    write(agents / "bad/sessions/session.jsonl")
+    write(agents / "good/sessions/session.jsonl")
+    os.chmod(agents / "bad", 0o000)
+
+    try:
+        report = archive(
+            tmp_path / "archive", machine, (HARNESS,), host=Host(home=tmp_path)
+        )
+    finally:
+        os.chmod(agents / "bad", 0o700)
+
+    assert report.num_copied == {"openclaw": 1}
+    assert [failure.path for failure in report.failures] == [agents / "bad/sessions"]
+
+
+def test_linked_agents_directory_is_followed_and_linked_agents_are_skipped(
+    tmp_path: Path, write: Callable[..., None]
+) -> None:
+    """The agents directory may be a link, and a linked agent is not a source."""
+    write(tmp_path / "moved/main/sessions/session.jsonl")
+    (tmp_path / ".openclaw").mkdir()
+    (tmp_path / ".openclaw/agents").symlink_to(tmp_path / "moved")
+    (tmp_path / "moved/alias").symlink_to(tmp_path / "moved/main")
+
+    sources = HARNESS.sources(Host(home=tmp_path))
+
+    assert [source.target for source in sources] == [Path("agents/main/sessions")]
