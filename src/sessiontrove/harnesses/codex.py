@@ -241,13 +241,26 @@ def _read_preview(handle: TextIO) -> str:
         record = parse_json_line(line)
         if record is None or record.get("type") != "event_msg":
             continue
-        payload = record.get("payload") or {}
-        if payload.get("type") != "user_message":
-            continue
-        text = " ".join(str(payload.get("message") or "").split())
+        payload = record.get("payload")
+        text = " ".join(_read_user_text(payload).split())
         if text and not text.startswith("<"):
             return text[:_PREVIEW_CHARS]
     return ""
+
+
+def _read_user_text(payload: Any) -> str:
+    """Return the text of a user message event in either format, or ``""``."""
+    if not isinstance(payload, dict):
+        return ""
+    if payload.get("type") == "user_message":
+        return str(payload.get("message") or "")
+    item = payload.get("item")
+    if payload.get("type") != "item_completed" or not isinstance(item, dict):
+        return ""
+    if item.get("type") != "UserMessage":
+        return ""
+    parts = [_convert_message_part(part) for part in item.get("content") or []]
+    return " ".join(str(part.get("text") or "") for part in parts)
 
 
 def _convert_envelope(
@@ -292,9 +305,35 @@ def _convert_event(payload: JsonObject, context: JsonObject) -> list[JsonObject]
                 "parts": [{"type": "text", "text": payload.get("message")}],
             }
         ]
+    if kind == "item_completed":
+        return _convert_completed_item(payload.get("item"), context)
     if kind in _SKIPPED_EVENTS:
         return []
     return [{"kind": "custom", "customType": kind, "raw": payload}]
+
+
+def _convert_completed_item(item: Any, context: JsonObject) -> list[JsonObject]:
+    """Return the viewer records for the item of an ``item_completed`` event.
+
+    Codex versions since October 2025 write user and agent messages as items
+    and no longer write ``user_message`` and ``agent_message`` events. Every
+    other item repeats a ``response_item`` envelope and is skipped.
+    """
+    if not isinstance(item, dict):
+        return []
+    parts = [_convert_message_part(part) for part in item.get("content") or []]
+    if item.get("type") == "UserMessage":
+        return [{"kind": "user", "parts": parts}]
+    if item.get("type") == "AgentMessage":
+        return [{"kind": "assistant", "model": context["model"], "parts": parts}]
+    return []
+
+
+def _convert_message_part(part: Any) -> JsonObject:
+    """Return the viewer part for one content part of a message item."""
+    if isinstance(part, dict) and part.get("type") in ("text", "Text"):
+        return {"type": "text", "text": part.get("text")}
+    return {"type": "unknown", "raw": part}
 
 
 def _convert_item(

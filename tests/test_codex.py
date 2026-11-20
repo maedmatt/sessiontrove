@@ -357,3 +357,52 @@ def test_parse_handles_newer_multi_agent_rollouts(tmp_path: Path) -> None:
     assert parsed["records"][0]["customType"] == "inter-agent message"
     assert parsed["records"][1]["parts"][0]["name"] == "tool_search"
     assert parsed["records"][2]["toolName"] == "tool_search"
+
+
+def completed_item(item: dict) -> dict:
+    return envelope("event_msg", {"type": "item_completed", "item": item})
+
+
+def test_find_and_parse_read_messages_written_as_items(tmp_path: Path) -> None:
+    """Rollouts that write messages as completed items show both sides."""
+    path = tmp_path / "codex/sessions/2026/11/20/rollout-items.jsonl"
+    user_item = {
+        "type": "UserMessage",
+        "content": [
+            {"type": "text", "text": " run  the tests ", "text_elements": []},
+            {"type": "local_image", "path": "/tmp/shot.png"},
+        ],
+    }
+    agent_item = {
+        "type": "AgentMessage",
+        "phase": "final_answer",
+        "content": [{"type": "Text", "text": "All tests pass."}],
+    }
+    command_item = {"type": "CommandExecution", "command": ["pytest"]}
+    write_lines(
+        path,
+        [
+            META,
+            completed_item(user_item),
+            completed_item(command_item),
+            completed_item(agent_item),
+        ],
+    )
+
+    [(summary, session)] = HARNESS.find(tmp_path)
+    records = HARNESS.parse(session)["records"]
+
+    assert summary["preview"] == "run the tests"
+    assert [(record["kind"], record["parts"]) for record in records] == [
+        (
+            "user",
+            [
+                {"type": "text", "text": " run  the tests "},
+                {
+                    "type": "unknown",
+                    "raw": {"type": "local_image", "path": "/tmp/shot.png"},
+                },
+            ],
+        ),
+        ("assistant", [{"type": "text", "text": "All tests pass."}]),
+    ]
