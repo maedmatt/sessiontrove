@@ -385,6 +385,7 @@ def test_find_and_parse_read_messages_written_as_items(tmp_path: Path) -> None:
             META,
             completed_item(user_item),
             completed_item(command_item),
+            envelope("token_usage_record", {"total_tokens": 12}),
             completed_item(agent_item),
         ],
     )

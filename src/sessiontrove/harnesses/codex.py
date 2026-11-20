@@ -61,7 +61,11 @@ _SKIPPED_EVENTS = {
     "image_generation_end",
 }
 _SKIPPED_ITEMS = {"message", "ghost_snapshot"}
-_SKIPPED_RECORDS = {"world_state", "inter_agent_communication_metadata"}
+_SKIPPED_RECORDS = {
+    "world_state",
+    "inter_agent_communication_metadata",
+    "token_usage_record",
+}
 
 
 class Codex(Harness):
