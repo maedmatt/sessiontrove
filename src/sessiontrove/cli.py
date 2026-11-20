@@ -127,7 +127,8 @@ def print_report(report: ArchiveReport, *, dry_run: bool) -> int:
         )
         print(f"error: {subject}: {failure.reason}", file=sys.stderr)
     if not report.num_copied:
-        print("error: no supported session stores found", file=sys.stderr)
+        if not report.failures:
+            print("error: no supported session stores found", file=sys.stderr)
         return 1
 
     print(f"archive: {report.machine_dir}")

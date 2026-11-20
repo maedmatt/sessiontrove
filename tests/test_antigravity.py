@@ -31,6 +31,8 @@ def test_archives_conversations_transcripts_and_history_only(
     cli_dir = home / ".gemini/antigravity-cli"
     _write_database(cli_dir / "conversations/one.db")
     write(cli_dir / "conversations/one.db-wal", "write-ahead log")
+    write(cli_dir / "conversations/legacy.pb")
+    write(cli_dir / "implicit/background.pb", "not started by the user")
     _write_database(cli_dir / "conversation_summaries.db")
     write(cli_dir / "brain/one/.system_generated/logs/transcript.jsonl")
     write(cli_dir / "brain/one/.system_generated/steps/3/output.txt")
@@ -45,13 +47,14 @@ def test_archives_conversations_transcripts_and_history_only(
     report = archive(destination, machine, (HARNESS,), host=Host(home=home))
 
     assert report.failures == []
-    assert report.num_copied == {"antigravity": 7}
+    assert report.num_copied == {"antigravity": 8}
     assert list_files(destination / machine / "antigravity") == {
         "annotations/one.pbtxt",
         "brain/one/.system_generated/logs/transcript.jsonl",
         "brain/one/.system_generated/steps/3/output.txt",
         "brain/one/.user_uploaded/photo.png",
         "conversation_summaries.db",
+        "conversations/legacy.pb",
         "conversations/one.db",
         "history.jsonl",
     }

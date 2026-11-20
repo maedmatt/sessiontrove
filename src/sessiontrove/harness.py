@@ -57,7 +57,7 @@ class Host:
         override = self.environ.get(variable, "").strip()
         if not override:
             return default
-        if override == "~" or override.startswith("~/"):
+        if override == "~" or override.startswith(("~/", "~\\")):
             return self.home / override[2:]
         return Path(override)
 
@@ -80,7 +80,11 @@ class Source:
     """
 
     exclude_patterns: tuple[str, ...] = ()
-    """Globs for files to skip, with the matching rules of ``patterns``."""
+    """Globs for files to skip, with the matching rules of ``patterns``.
+
+    A glob that ends in ``/*`` excludes whole directories. Such a directory is
+    not read at all, so it may be large or unreadable.
+    """
 
     kind: Literal["file", "sqlite"] = "file"
     """How a selected file is copied.
