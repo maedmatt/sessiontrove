@@ -29,7 +29,7 @@ def test_archives_rollouts_history_and_thread_names_only(
     write: Callable[..., None],
     list_files: Callable[[Path], set[str]],
 ) -> None:
-    """Plain and compressed rollouts and both index files are copied; secrets are not."""
+    """Plain and compressed rollouts and both indexes are copied; secrets are not."""
     home = tmp_path / "home"
     write(home / ".codex/sessions/2026/08/24/rollout.jsonl")
     write(home / ".codex/sessions/2026/06/22/rollout.jsonl.zst")

@@ -29,7 +29,7 @@ dev = [
 src = ["src"]  # Lets the import sorter recognize first-party imports.
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F", "I", "B", "C90"]
+select = ["E4", "E501", "E7", "E9", "F", "I", "B", "C90"]
 ignore = ["B011"]
 
 [tool.ruff.lint.mccabe]
