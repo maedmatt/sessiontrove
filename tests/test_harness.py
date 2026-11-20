@@ -64,3 +64,10 @@ def test_list_machine_dirs_starts_with_the_root(tmp_path: Path) -> None:
         ("linux", tmp_path / "linux"),
         ("mac", tmp_path / "mac"),
     ]
+
+
+@pytest.mark.parametrize("target", ["/etc/sessions", "../other-harness", "a/../../b"])
+def test_source_target_stays_inside_the_harness_directory(target: str) -> None:
+    """A target that is absolute or climbs with ``..`` is rejected."""
+    with pytest.raises(ValueError, match="target must be a relative path"):
+        Source(path=Path("/data"), target=Path(target), patterns=("*",))

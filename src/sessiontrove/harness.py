@@ -42,6 +42,13 @@ class Source:
     exclude_patterns: tuple[str, ...] = ()
     """Globs matched against the file name. A file is skipped when one matches."""
 
+    def __post_init__(self) -> None:
+        if self.target.is_absolute() or ".." in self.target.parts:
+            raise ValueError(
+                f"target must be a relative path without '..', got {self.target}. "
+                "It is joined to the directory of the harness in the archive."
+            )
+
 
 @dataclass(frozen=True, slots=True)
 class SessionRef:
