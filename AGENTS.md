@@ -1,13 +1,15 @@
 # Sessiontrove
 
-Sessiontrove copies the session files of coding-agent harnesses into a private archive. `README.md` describes the behavior and the steps to add a harness.
+Sessiontrove copies the session files of coding-agent harnesses into a private archive and shows the archive in a web viewer that runs on the same computer. `README.md` describes the behavior and the steps to add a harness.
 
 ## Layout
 
-- `src/sessiontrove/harness.py`: the `Harness` interface and the `Source` dataclass.
-- `src/sessiontrove/harnesses/`: one module per harness. Each module defines `HARNESS`.
+- `src/sessiontrove/harness.py`: the `Harness` interface and the `Source`, `SessionRef`, and `Asset` dataclasses. `sources()` serves the `archive` command. `find()`, `parse()`, and `asset()` serve the viewer.
+- `src/sessiontrove/harnesses/`: one module per harness. Each module defines `HARNESS`. Modules whose names start with an underscore hold code that several harnesses share.
 - `src/sessiontrove/registry.py`: loads every module in `harnesses/`.
 - `src/sessiontrove/archive.py`: copies the files that the harnesses name.
+- `src/sessiontrove/viewer.py`: the web server of the `view` command. It gets its harnesses from `registry.py`.
+- `src/sessiontrove/static/`: the viewer page.
 - `src/sessiontrove/cli.py`: the `sessiontrove` command.
 - `tests/test_<module>.py`: one test file per module. Shared builders are in `tests/conftest.py`.
 
@@ -18,6 +20,6 @@ Sessiontrove copies the session files of coding-agent harnesses into a private a
 - Run `make test` before opening a pull request.
 - The line length limit is 88 columns for code, comments, and docstrings. Code is indented with four spaces.
 - Avoid imports inside functions unless they are strictly necessary, for example to break a circular import.
-- A new harness is a new file in `src/sessiontrove/harnesses/` plus its test file. Do not add harness-specific code to `archive.py`, `registry.py`, or `cli.py`.
+- A new harness is a new file in `src/sessiontrove/harnesses/` plus its test file. Do not add harness-specific code to `archive.py`, `registry.py`, `viewer.py`, or `cli.py`.
 - The package has no runtime dependencies. Keep it that way unless the user agrees to add one.
 - Never read, copy, or commit real conversation archives into this repository. Tests build their inputs under `tmp_path`.
