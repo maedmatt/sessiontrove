@@ -180,7 +180,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def serve(root: Path, port: int = 0, open_browser: bool = True) -> int:
+def serve(root: Path, port: int = 0, *, open_browser: bool = True) -> int:
     """Serve the archive until interrupted."""
 
     server = ViewerServer(root, port)

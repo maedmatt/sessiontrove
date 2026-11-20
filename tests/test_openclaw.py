@@ -1,132 +1,84 @@
-import json
+"""Tests for the OpenClaw harness."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
 from pathlib import Path
 
-from sessiontrove import openclaw
+from sessiontrove.archive import archive
+from sessiontrove.harness import Source
+from sessiontrove.harnesses.openclaw import HARNESS
 
 
-def session_lines(session_id: str, text: str) -> list:
-    return [
-        {
-            "type": "session",
-            "version": 3,
-            "id": session_id,
-            "timestamp": "2026-08-20T10:00:00.000Z",
-            "cwd": "/home/kai/.openclaw/workspace",
-        },
-        {
-            "type": "message",
-            "id": "a",
-            "parentId": None,
-            "timestamp": "2026-08-20T10:01:00.000Z",
-            "message": {"role": "user", "content": text},
-        },
-    ]
+def test_archives_the_sessions_directory_of_every_agent(
+    tmp_path: Path,
+    machine: str,
+    write: Callable[..., None],
+    list_files: Callable[[Path], set[str]],
+) -> None:
+    """Each agent with a sessions directory is a source, without temporary files."""
+    state = tmp_path / "openclaw-state"
+    main_sessions = state / "agents/main/sessions"
+    worker_sessions = state / "agents/worker/sessions"
+    write(main_sessions / "sessions.json")
+    write(main_sessions / "session.jsonl")
+    write(main_sessions / "session.jsonl.reset.2026-08-24T18-00-00.000Z")
+    write(main_sessions / "session.jsonl.deleted.2026-08-24T18-00-00.000Z")
+    write(main_sessions / "session.trajectory.jsonl")
+    write(main_sessions / "session.trajectory-path.json")
+    write(main_sessions / ".usage-cost-cache.json")
+    write(main_sessions / "sessions.json.bak.repair")
+    write(main_sessions / "session.jsonl.migrated")
+    write(main_sessions / "session.jsonl.lock", "ephemeral")
+    write(main_sessions / ".usage-cost-cache.json.123.tmp", "ephemeral")
+    write(state / "agents/main/agent/auth-profiles.json", "secret")
+    write(state / "agents/main/agent/codex-home/sessions/rollout.jsonl", "duplicate")
+    write(worker_sessions / "worker.jsonl")
+    write(state / "agents/no-sessions/agent/runtime.json", "unrelated")
+    home = tmp_path / "home"
+    environ = {"OPENCLAW_STATE_DIR": str(state)}
 
-
-def write(path: Path, lines: list) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        "".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8"
-    )
-
-
-def test_find_walks_personas_and_labels_sessions(tmp_path: Path) -> None:
-    root = tmp_path / "archive"
-    main = root / "mac/openclaw/agents/main/sessions"
-    write(main / "s1.jsonl", session_lines("s1", "check the weather"))
-    write(main / "s2.jsonl", session_lines("s2", "unlabeled chat"))
-    (main / "sessions.json").write_text(
-        json.dumps(
-            {
-                "agent:main:cron:x": {"sessionId": "s1", "label": "Cron: umbrella"},
-                "agent:main:heartbeat": {"sessionId": "missing"},
-            }
+    assert HARNESS.sources(home, environ) == (
+        Source(
+            path=main_sessions,
+            target=Path("agents/main/sessions"),
+            patterns=("*",),
+            exclude_patterns=("*.lock", "*.tmp"),
         ),
-        encoding="utf-8",
-    )
-    write(
-        root / "mac/openclaw/agents/sable/sessions/s3.jsonl",
-        session_lines("s3", "hello sable"),
-    )
-    trajectory = main / "s1.trajectory.jsonl"
-    trajectory.write_text(
-        '{"traceSchema":"openclaw-trajectory","type":"session.started"}\n',
-        encoding="utf-8",
+        Source(
+            path=worker_sessions,
+            target=Path("agents/worker/sessions"),
+            patterns=("*",),
+            exclude_patterns=("*.lock", "*.tmp"),
+        ),
     )
 
-    found = openclaw.find(root)
+    destination = tmp_path / "archive"
+    num_copied = archive(destination, machine, (HARNESS,), home=home, environ=environ)
 
-    rows = [(s["id"], s["title"]) for s, _ in found]
-    assert rows == [
-        ("mac/openclaw/agents/main/sessions/s1.jsonl", "Cron: umbrella"),
-        ("mac/openclaw/agents/main/sessions/s2.jsonl", "main"),
-        ("mac/openclaw/agents/sable/sessions/s3.jsonl", "sable"),
-    ]
-    assert all(s["agent"] == "openclaw" for s, _ in found)
-    assert found[0][0]["preview"] == "check the weather"
-
-
-def test_find_hides_machine_initiated_sessions(tmp_path: Path) -> None:
-    root = tmp_path / "archive"
-    sessions = root / "mac/openclaw/agents/main/sessions"
-    write(sessions / "chat.jsonl", session_lines("s1", "real conversation"))
-    write(
-        sessions / "beat.jsonl",
-        session_lines("s2", "[OpenClaw heartbeat poll] Read HEARTBEAT.md"),
-    )
-    write(
-        sessions / "cron.jsonl",
-        session_lines("s3", "[cron:2419be77-a364] Run the umbrella check."),
-    )
-    write(
-        sessions / "supervisor.jsonl",
-        session_lines("s4", "[SUPERVISOR:ATTENTION] Process every item."),
-    )
-    write(
-        sessions / "control.jsonl",
-        session_lines("s5", "Control-plane task id: sable-supervisor-x"),
-    )
-
-    found = openclaw.find(root)
-
-    assert [s["id"] for s, _ in found] == [
-        "mac/openclaw/agents/main/sessions/chat.jsonl"
-    ]
-
-
-def test_parse_handles_string_content(tmp_path: Path) -> None:
-    session = tmp_path / "session.jsonl"
-    write(session, session_lines("s1", "plain string content"))
-
-    parsed = openclaw.parse(session)
-
-    assert parsed["agent"] == "openclaw"
-    user = parsed["records"][0]
-    assert user["kind"] == "user"
-    assert user["parts"] == [{"type": "text", "text": "plain string content"}]
-
-
-def test_parse_collapses_delivery_retry_duplicates(tmp_path: Path) -> None:
-    session = tmp_path / "session.jsonl"
-    header = session_lines("s1", "unused")[0]
-    message = {
-        "type": "message",
-        "id": "a",
-        "parentId": None,
-        "timestamp": "t1",
-        "message": {"role": "user", "content": "hello", "idempotencyKey": "k1"},
+    assert num_copied == {"openclaw": 10}
+    assert list_files(destination / machine / "openclaw") == {
+        "agents/main/sessions/.usage-cost-cache.json",
+        "agents/main/sessions/session.jsonl",
+        "agents/main/sessions/session.jsonl.deleted.2026-08-24T18-00-00.000Z",
+        "agents/main/sessions/session.jsonl.migrated",
+        "agents/main/sessions/session.jsonl.reset.2026-08-24T18-00-00.000Z",
+        "agents/main/sessions/session.trajectory-path.json",
+        "agents/main/sessions/session.trajectory.jsonl",
+        "agents/main/sessions/sessions.json",
+        "agents/main/sessions/sessions.json.bak.repair",
+        "agents/worker/sessions/worker.jsonl",
     }
-    duplicate = dict(message, id="b", parentId="a", timestamp="t2")
-    reply = {
-        "type": "message",
-        "id": "c",
-        "parentId": "b",
-        "timestamp": "t3",
-        "message": {"role": "assistant", "content": [{"type": "text", "text": "hi"}]},
-    }
-    write(session, [header, message, duplicate, reply])
 
-    parsed = openclaw.parse(session)
 
-    assert [record["id"] for record in parsed["records"]] == ["a", "c"]
-    assert parsed["records"][1]["parentId"] == "a"
+def test_defaults_to_the_state_directory_under_home(tmp_path: Path) -> None:
+    """Without ``OPENCLAW_STATE_DIR`` the agents are read from ``~/.openclaw``."""
+    sessions = tmp_path / ".openclaw/agents/main/sessions"
+    sessions.mkdir(parents=True)
+
+    assert [source.path for source in HARNESS.sources(tmp_path, {})] == [sessions]
+
+
+def test_no_sources_without_an_agents_directory(tmp_path: Path) -> None:
+    """A machine without OpenClaw has no sources."""
+    assert HARNESS.sources(tmp_path, {}) == ()

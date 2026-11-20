@@ -1,93 +1,53 @@
-import json
+"""Tests for the OMP harness."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
 from pathlib import Path
 
-from sessiontrove import omp
-
-LINES = [
-    {
-        "type": "title",
-        "v": 1,
-        "title": "Identify the AI model",
-        "source": "auto",
-        "pad": " ",
-    },
-    {
-        "type": "session",
-        "version": 3,
-        "id": "sess-1",
-        "timestamp": "2026-08-20T10:00:00.000Z",
-        "cwd": "/home/user/project",
-        "title": "Identify the AI model",
-        "titleSource": "auto",
-    },
-    {
-        "type": "message",
-        "id": "a",
-        "parentId": None,
-        "timestamp": "2026-08-20T10:01:00.000Z",
-        "message": {
-            "role": "user",
-            "content": [{"type": "text", "text": "which model are you?"}],
-        },
-    },
-]
+from sessiontrove.archive import archive
+from sessiontrove.harnesses.omp import HARNESS
 
 
-def write(path: Path, lines: list) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        "".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8"
+def test_sources_honor_the_agent_directory_variable(tmp_path: Path) -> None:
+    """``PI_CODING_AGENT_DIR`` moves the sessions and the blobs."""
+    agent_dir = tmp_path / "omp-agent"
+
+    sources = HARNESS.sources(
+        tmp_path / "home", {"PI_CODING_AGENT_DIR": str(agent_dir)}
     )
 
-
-def test_find_reads_the_omp_store_with_titles(tmp_path: Path) -> None:
-    root = tmp_path / "archive"
-    write(root / "mac/omp/sessions/project/a.jsonl", LINES)
-    attachment = root / "mac/omp/sessions/project/a-dir/notes.md"
-    attachment.parent.mkdir(parents=True)
-    attachment.write_text("sidecar attachment", encoding="utf-8")
-
-    found = omp.find(root)
-
-    assert [summary["id"] for summary, _ in found] == [
-        "mac/omp/sessions/project/a.jsonl"
+    assert [source.path for source in sources] == [
+        agent_dir / "sessions",
+        agent_dir / "blobs",
     ]
-    summary = found[0][0]
-    assert summary["agent"] == "omp"
-    assert summary["machine"] == "mac"
-    assert summary["title"] == "Identify the AI model"
-    assert summary["preview"] == "which model are you?"
 
 
-def test_find_hides_spawned_subagent_sessions(tmp_path: Path) -> None:
-    root = tmp_path / "archive"
-    write(root / "mac/omp/sessions/chat.jsonl", LINES)
-    subagent = [
-        LINES[1],
-        {
-            "type": "session_init",
-            "id": "i",
-            "parentId": None,
-            "timestamp": "t",
-            "task": "Complete the assignment below, thoroughly:",
-            "tools": ["read", "bash"],
-        },
-        LINES[2],
-    ]
-    write(root / "mac/omp/sessions/task.jsonl", subagent)
+def test_archives_sessions_and_blobs_without_lock_files(
+    tmp_path: Path,
+    machine: str,
+    write: Callable[..., None],
+    list_files: Callable[[Path], set[str]],
+) -> None:
+    """Every session file and blob is copied, lock files and other state are not."""
+    home = tmp_path / "home"
+    agent_dir = home / ".omp/agent"
+    write(agent_dir / "sessions/project/session.jsonl")
+    write(agent_dir / "sessions/project/session/worker.jsonl")
+    write(agent_dir / "sessions/project/session/worker.md")
+    write(agent_dir / "sessions/project/session/1.bash.log")
+    write(agent_dir / "sessions/project/session.jsonl.lock", "ephemeral")
+    write(agent_dir / "blobs/sha256")
+    write(agent_dir / "history.db", "not a conversation")
+    destination = tmp_path / "archive"
 
-    found = omp.find(root)
+    num_copied = archive(destination, machine, (HARNESS,), home=home, environ={})
 
-    assert [summary["id"] for summary, _ in found] == ["mac/omp/sessions/chat.jsonl"]
-
-
-def test_parse_keeps_the_title_and_agent(tmp_path: Path) -> None:
-    session = tmp_path / "session.jsonl"
-    write(session, LINES)
-
-    parsed = omp.parse(session)
-
-    assert parsed["agent"] == "omp"
-    assert parsed["meta"]["title"] == "Identify the AI model"
-    assert parsed["meta"]["session_id"] == "sess-1"
-    assert [record["kind"] for record in parsed["records"]] == ["user"]
+    assert num_copied == {"omp": 5}
+    assert list_files(destination / machine / "omp") == {
+        "sessions/project/session.jsonl",
+        "sessions/project/session/worker.jsonl",
+        "sessions/project/session/worker.md",
+        "sessions/project/session/1.bash.log",
+        "blobs/sha256",
+    }

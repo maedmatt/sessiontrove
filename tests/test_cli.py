@@ -1,19 +1,29 @@
+"""Tests for the command line in :mod:`sessiontrove.cli`."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
 from pathlib import Path
 
-from sessiontrove.archive import Source
+import pytest
+
 from sessiontrove.cli import main
+from sessiontrove.harness import Harness, Source
 
 
 def test_archive_command_archives_sessions_and_reports_updates(
-    tmp_path: Path, monkeypatch, capsys
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    write: Callable[..., None],
+    make_harness: Callable[..., Harness],
 ) -> None:
+    """The command copies the sessions and prints one line per harness."""
     session = tmp_path / "source/session.jsonl"
-    session.parent.mkdir()
-    session.write_text("conversation", encoding="utf-8")
-    source = Source("pi", session.parent, Path("sessions"), ("*.jsonl",))
+    write(session, "conversation")
+    source = Source(path=session.parent, target=Path("sessions"), patterns=("*.jsonl",))
     monkeypatch.setattr(
-        "sessiontrove.archive.default_sources",
-        lambda: (source,),
+        "sessiontrove.cli.load_harnesses", lambda: (make_harness("pi", source),)
     )
     destination = tmp_path / "archive"
 
@@ -23,10 +33,27 @@ def test_archive_command_archives_sessions_and_reports_updates(
     assert archived.read_text() == "conversation"
 
 
-def test_view_command_serves_the_archive(tmp_path: Path, monkeypatch) -> None:
-    calls = {}
+def test_archive_command_fails_when_no_harness_has_sessions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The command exits with 1 and an error when nothing can be archived."""
+    monkeypatch.setattr("sessiontrove.cli.load_harnesses", lambda: ())
 
-    def fake_serve(root: Path, port: int, open_browser: bool) -> int:
+    exit_code = main(["archive", str(tmp_path / "archive"), "--machine", "mac"])
+
+    assert exit_code == 1
+    assert capsys.readouterr().err == "error: no supported session stores found\n"
+
+
+def test_view_command_serves_the_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The view command passes the directory, port, and browser flag to the server."""
+    calls: dict[str, tuple[Path, int, bool]] = {}
+
+    def fake_serve(root: Path, port: int, *, open_browser: bool) -> int:
         calls["args"] = (root, port, open_browser)
         return 0
 
@@ -36,6 +63,9 @@ def test_view_command_serves_the_archive(tmp_path: Path, monkeypatch) -> None:
     assert calls["args"] == (tmp_path, 8123, False)
 
 
-def test_view_command_requires_an_existing_directory(tmp_path: Path, capsys) -> None:
+def test_view_command_requires_an_existing_directory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A missing archive directory exits with 1 and an error."""
     assert main(["view", str(tmp_path / "missing")]) == 1
     assert "not a directory" in capsys.readouterr().err
