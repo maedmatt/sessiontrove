@@ -1,72 +1,142 @@
 # Sessiontrove
 
-Sessiontrove copies local coding-agent conversations into one private archive. It keeps each agent's raw format, updates changed files, and never deletes an archived file when the original disappears.
+Sessiontrove copies the conversations that coding agents store on your computer into one private archive directory. It supports Claude Code, Codex, Pi, Oh My Pi, and OpenClaw. This README calls each of these programs a harness, which means the program that runs an agent and writes its sessions to disk.
 
-It does not upload, parse, or normalize conversations. 
+Sessiontrove copies every file in the format the harness wrote. It does not parse, convert, or upload conversations. Each run copies the files that are new or changed since the last run. Sessiontrove never deletes an archived file, so a conversation stays in the archive after the harness deletes the original.
 
->[!IMPORTANT] 
->**For now, its purpose is simple**: preserve your own conversations as source data you could later use to fine-tune future agents on how you work.
+> [!IMPORTANT]
+> The archive preserves your own conversations as source data that you could later use to fine-tune agents on how you work.
+
+## Install
+
+Sessiontrove needs [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer. Install the `sessiontrove` command from GitHub:
+
+```bash
+uv tool install git+https://github.com/maedmatt/sessiontrove
+```
+
+Update an installed copy with `uv tool upgrade sessiontrove`.
+
+To install from a clone of this repository, run `uv tool install .` in the clone. After you pull new commits, run `uv tool install --reinstall .` so that uv rebuilds the command.
 
 ## Use
 
-Sessiontrove requires Python 3.11 or newer. From this repository, run:
-
 ```bash
-uv run sessiontrove ~/Backups/agent-sessions --machine macbookpro-m4
-```
-
-The machine name creates a stable top-level directory, such as `agent-sessions/macbookpro-m4`, so several computers can share one archive. Use the same name on every run. Missing agents are skipped automatically. Archive directories use mode `0700`, and copied files use `0600`.
-
-To install the command:
-
-```bash
-uv tool install .
 sessiontrove ~/Backups/agent-sessions --machine macbookpro-m4
 ```
 
-## Supported agents
+The first argument is the archive directory. `--machine` names the computer the sessions come from. Sessiontrove puts everything under a directory with that name, so several computers can share one archive. Use the same name on every run from the same computer.
 
-| Agent | Session data |
+```
+agent-sessions/
+  macbookpro-m4/
+    claude-code/
+    codex/
+    pi/
+  linux-workstation/
+    codex/
+```
+
+Sessiontrove prints the number of files it copied for each harness and skips a harness that has no data on the computer:
+
+```
+claude-code: 12 files updated
+codex: 3 files updated
+```
+
+Sessiontrove sets mode `0700` on the archive and machine directories and mode `0600` on every copied file. It does not follow symbolic links. It refuses an archive directory that lies inside a directory it copies from.
+
+## Supported harnesses
+
+| Harness | Session data |
 | --- | --- |
 | Claude Code | Project transcripts and `history.jsonl` under `$CLAUDE_CONFIG_DIR` or `~/.claude` |
 | Codex | `~/.codex/sessions`, `~/.codex/archived_sessions`, and `~/.codex/history.jsonl` |
-| Oh My Pi (OMP) | `sessions` and referenced media `blobs` under `$PI_CODING_AGENT_DIR` or `~/.omp/agent` |
-| OpenClaw | Every agent's `sessions` directory under `$OPENCLAW_STATE_DIR/agents` or `~/.openclaw/agents` |
+| Oh My Pi (OMP) | `sessions` and the media `blobs` that sessions reference, under `$PI_CODING_AGENT_DIR` or `~/.omp/agent` |
+| OpenClaw | The `sessions` directory of every agent under `$OPENCLAW_STATE_DIR/agents` or `~/.openclaw/agents` |
 | Pi | `~/.pi/agent/sessions` |
 
-Claude and Codex history files hold long-lived user prompts; project and rollout files hold the full transcripts. OpenClaw archives include its session index, transcripts, reset and deleted sessions, trajectories, caches, and migration or repair artifacts. Temporary and lock files are skipped.
+The Claude Code and Codex `history.jsonl` files hold the prompts you typed. The project and rollout files hold the full transcripts. Codex compresses finished rollouts to `.jsonl.zst` files, and Sessiontrove copies both the plain and the compressed files. For OpenClaw, Sessiontrove copies the whole `sessions` directory: the session index, transcripts, reset and deleted sessions, trajectories, caches, and migration or repair files. For OMP and OpenClaw it skips `*.lock` and `*.tmp` files.
 
 ### Keep Claude Code transcripts
 
-Claude Code deletes local transcripts after 30 days by default. Sessiontrove cannot archive a transcript that Claude Code has already deleted. 
+Claude Code deletes local transcripts after 30 days by default. Sessiontrove cannot archive a transcript that Claude Code has already deleted.
+
 > [!WARNING]
-> Set a long retention period in `~/.claude/settings.json` before relying on the archive:
+> Set a long retention period in `~/.claude/settings.json` before you rely on the archive.
+
 ```json
 {
   "cleanupPeriodDays": 36500
 }
 ```
-`36500` keeps transcripts for roughly 100 years. Claude Code has no "forever" value: the minimum is `1`, and `0` is invalid. See the official [`cleanupPeriodDays`](https://code.claude.com/docs/en/settings-reference#cleanupperioddays) reference.
+
+`36500` keeps transcripts for about 100 years. Claude Code has no value that means forever. The minimum is `1`, and `0` is invalid. See the [`cleanupPeriodDays`](https://code.claude.com/docs/en/settings-reference#cleanupperioddays) reference.
 
 ### Keep Codex history
 
-Codex has no documented retention setting for full rollout files. Its separate prompt history is saved without a size limit by default. To make that behavior explicit, use this in `~/.codex/config.toml`:
+Codex documents no retention setting for the full rollout files. By default it saves the prompt history in `history.jsonl` without a size limit. To state that default in `~/.codex/config.toml`:
 
 ```toml
 [history]
 persistence = "save-all"
 ```
 
-Do not set `history.max_bytes` if you want to retain every prompt: Codex drops the oldest entries when that limit is reached. This setting controls `history.jsonl`, not the full rollouts under `sessions` and `archived_sessions`. See the official [Codex configuration reference](https://developers.openai.com/codex/config-reference).
+Leave `history.max_bytes` unset if you want to keep every prompt, because Codex drops the oldest entries when the file reaches that limit. The `[history]` settings apply to `history.jsonl` only, not to the rollouts under `sessions` and `archived_sessions`. See the [Codex configuration reference](https://developers.openai.com/codex/config-reference).
+
+## Add a harness
+
+Each harness is one module in `src/sessiontrove/harnesses/`. To support a new harness, add one file there. No other file changes, because Sessiontrove loads every module in that directory.
+
+As an example, suppose a harness named Example keeps its sessions as `.jsonl` files under `~/.example/sessions`, and the variable `EXAMPLE_HOME` can move that directory. Its module is `src/sessiontrove/harnesses/example.py`:
+
+```python
+"""Example harness."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+from sessiontrove.harness import Harness, Source, resolve_directory
+
+
+class Example(Harness):
+    """Session transcripts of Example."""
+
+    name = "example"
+
+    def sources(self, home: Path, environ: Mapping[str, str]) -> Sequence[Source]:
+        example_dir = resolve_directory(environ, "EXAMPLE_HOME", home / ".example")
+        return (
+            Source(
+                path=example_dir / "sessions",
+                target=Path("sessions"),
+                patterns=("*.jsonl",),
+            ),
+        )
+
+
+HARNESS = Example()
+```
+
+The module has three parts:
+
+- `name` is the directory of the harness inside `<archive>/<machine>`. It may contain letters, numbers, dots, dashes, and underscores.
+- `sources()` returns one `Source` for each file or directory tree to copy. `path` is the location on the computer, `target` is the location inside the directory of the harness, and `patterns` are globs matched against file names. `exclude_patterns` is optional and lists globs for files to skip. Sessiontrove skips a `Source` whose `path` does not exist.
+- `HARNESS` is the instance that Sessiontrove loads. A module without it fails with an error that names the module.
+
+Sessiontrove does not load a module whose name starts with an underscore. Use such a module for code that several harnesses share.
+
+Add `tests/test_example.py` next to the other harness tests. `tests/test_pi.py` is the shortest one to copy.
 
 ## Development
 
 ```bash
-uv run ruff check .
-uv run ruff format --check .
-uv run pytest
+make check   # ruff format, ruff check, ty, and pyright
+make test    # pytest
 ```
 
-Conversation archives can contain prompts, code, tool output, local paths, and secrets. Keep them outside this repository and do not make them public.
+Conversation archives can contain prompts, code, tool output, local paths, and secrets. Keep them outside this repository and do not publish them.
 
 Sessiontrove is available under the [MIT License](LICENSE).
