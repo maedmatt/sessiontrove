@@ -18,10 +18,12 @@ uv tool install git+https://github.com/maedmatt/sessiontrove
 Then run it:
 
 ```bash
-sessiontrove ~/Backups/agent-sessions --machine macbookpro-m4
+sessiontrove archive ~/Backups/agent-sessions --machine macbookpro-m4
 ```
 
-The machine name creates a stable top-level directory, such as `agent-sessions/macbookpro-m4`, so several computers can share one archive. Use the same name on every run. Missing agents are skipped automatically. Archive directories use mode `0700`, and copied files use `0600`.
+The machine name creates a stable top-level directory, such as `agent-sessions/macbookpro-m4`, so several computers can share one archive. Use the same name on every run; without `--machine`, the hostname is used. Missing agents are skipped automatically. Archive directories use mode `0700`, and copied files use `0600`.
+
+`--dry-run` counts the files a run would copy and writes nothing. `--harness codex` archives one agent only and can be repeated. A file that cannot be read is reported on stderr and the run continues with the rest; the exit code is then `1`.
 
 `uv tool upgrade sessiontrove` updates an installed copy. From a clone of this repository, `uv run sessiontrove ...` runs it without installing, and `uv tool install --reinstall .` installs your local changes.
 
@@ -29,13 +31,14 @@ The machine name creates a stable top-level directory, such as `agent-sessions/m
 
 | Agent | Session data |
 | --- | --- |
-| Claude Code | Project transcripts and `history.jsonl` under `$CLAUDE_CONFIG_DIR` or `~/.claude` |
-| Codex | `~/.codex/sessions`, `~/.codex/archived_sessions`, and `~/.codex/history.jsonl` |
+| Antigravity CLI | Conversation databases, `brain` transcripts and step outputs, annotations, and `history.jsonl` under `~/.gemini/antigravity-cli` |
+| Claude Code | Project transcripts with their `tool-results`, and `history.jsonl`, under `$CLAUDE_CONFIG_DIR` or `~/.claude` |
+| Codex | `sessions`, `archived_sessions`, `history.jsonl`, and the thread-name index `session_index.jsonl` under `$CODEX_HOME` or `~/.codex` |
 | Oh My Pi (OMP) | `sessions` and referenced media `blobs` under `$PI_CODING_AGENT_DIR` or `~/.omp/agent` |
 | OpenClaw | Every agent's `sessions` directory under `$OPENCLAW_STATE_DIR/agents` or `~/.openclaw/agents` |
-| Pi | `~/.pi/agent/sessions` |
+| Pi | `sessions` under `$PI_CODING_AGENT_DIR` or `~/.pi/agent` |
 
-Claude and Codex history files hold long-lived user prompts; project and rollout files hold the full transcripts. Codex compresses finished rollouts to `.jsonl.zst`, and both forms are archived. OpenClaw archives include its session index, transcripts, reset and deleted sessions, trajectories, caches, and migration or repair artifacts. Temporary and lock files are skipped.
+Claude and Codex history files hold long-lived user prompts; project and rollout files hold the full transcripts. Codex compresses finished rollouts to `.jsonl.zst`, and both forms are archived. Antigravity keeps each conversation in a SQLite database, which is copied as a consistent snapshot even while the CLI is running. Pi and OMP read the same `PI_CODING_AGENT_DIR` and `PI_CODING_AGENT_SESSION_DIR` variables; if you set one, both tools share that directory and it is archived for both. OpenClaw archives include its session index, transcripts, reset and deleted sessions, trajectories, caches, and migration or repair artifacts. Temporary and lock files are skipped.
 
 ### Keep Claude Code transcripts
 
@@ -69,10 +72,10 @@ Each agent is one module in `src/sessiontrove/harnesses/`, and Sessiontrove load
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
-from sessiontrove.harness import Harness, Source, resolve_directory
+from sessiontrove.harness import Harness, Host, Source
 
 
 class Example(Harness):
@@ -80,8 +83,8 @@ class Example(Harness):
 
     name = "example"
 
-    def sources(self, home: Path, environ: Mapping[str, str]) -> Sequence[Source]:
-        example_dir = resolve_directory(environ, "EXAMPLE_HOME", home / ".example")
+    def sources(self, host: Host) -> Sequence[Source]:
+        example_dir = host.resolve_directory("EXAMPLE_HOME", host.home / ".example")
         return (
             Source(
                 path=example_dir / "sessions",
@@ -94,7 +97,7 @@ class Example(Harness):
 HARNESS = Example()
 ```
 
-`name` is the agent's directory inside `<archive>/<machine>`. Each `Source` is a file or directory tree to copy: `path` on this computer, `target` inside the agent's directory, and `patterns` matched against file names, with optional `exclude_patterns`. Sources that do not exist are skipped. Modules whose names start with an underscore are not loaded, so shared code can live there. `tests/test_pi.py` is the shortest test to copy.
+`name` is the agent's directory inside `<archive>/<machine>`. `host` gives the home directory, the environment, and the platform of the computer. Each `Source` is a file or directory tree to copy: `path` on this computer, `target` inside the agent's directory, and optional `patterns` and `exclude_patterns`. A pattern without `/` is matched against the file name, and one with `/` against the path below `path`. `kind="sqlite"` marks files that are SQLite databases, so they are copied as consistent snapshots. Sources that do not exist are skipped. Modules whose names start with an underscore are not loaded, so shared code can live there. `tests/test_pi.py` is the shortest test to copy, and `harnesses/antigravity.py` shows every option in use.
 
 ## Development
 
