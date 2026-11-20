@@ -40,4 +40,4 @@ jobs:
           enable-cache: false
       - run: uv run --python ${{ matrix.python-version }} pytest
       - run: uv run --python ${{ matrix.python-version }} sessiontrove --help
-      - run: uv tool install . && sessiontrove --help
+      - run: uv tool run --from . sessiontrove --help
