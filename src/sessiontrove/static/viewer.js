@@ -158,9 +158,11 @@ async function openSession(id) {
   state.session = session;
   history.replaceState(null, "", "#" + encodeURIComponent(id));
   indexRecords(session);
-  state.activeLeaf = session.records.length
-    ? session.records[session.records.length - 1].id
-    : null;
+  state.activeLeaf = session.byId.has(session.meta.current_node)
+    ? session.meta.current_node
+    : session.records.length
+      ? session.records[session.records.length - 1].id
+      : null;
   $("placeholder").hidden = true;
   $("session").hidden = false;
   renderSessionList();
@@ -554,6 +556,8 @@ function appendParts(target, parts, markdown) {
       );
     } else if (part.type === "image") {
       target.append(renderImage(part));
+    } else if (part.type === "attachment") {
+      target.append(renderAttachment(part));
     } else {
       target.append(collapsible("unknown content", rawPre(part.raw ?? part)));
     }
@@ -773,15 +777,69 @@ function renderArguments(args) {
   return rawPre(args);
 }
 
+function assetURL(part) {
+  if (!state.session || typeof part.file !== "string") return "";
+  const query = new URLSearchParams({
+    session: state.session.id,
+    file: part.file,
+  });
+  return `/api/asset?${query}`;
+}
+
+function fmtBytes(value) {
+  if (typeof value !== "number" || value < 0) return "";
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 ** 2) return `${(value / 1024).toFixed(1)} KB`;
+  return `${(value / 1024 ** 2).toFixed(1)} MB`;
+}
+
 function renderImage(part) {
   const mime = String(part.mimeType || "");
-  if (!/^image\/[a-z0-9.+-]+$/i.test(mime) || typeof part.data !== "string") {
-    return collapsible("image (not shown)", rawPre({ mimeType: part.mimeType }));
+  let src = assetURL(part);
+  if (!src && /^image\/[a-z0-9.+-]+$/i.test(mime) && typeof part.data === "string") {
+    src = `data:${mime};base64,${part.data.replace(/[^A-Za-z0-9+/=]/g, "")}`;
+  }
+  if (!src || !/^image\/[a-z0-9.+-]+$/i.test(mime)) {
+    return renderAttachment({ ...part, type: "attachment" });
   }
   const img = el("img", "attachment");
-  img.alt = "attached image";
-  img.src = `data:${mime};base64,${part.data.replace(/[^A-Za-z0-9+/=]/g, "")}`;
-  return collapsible("image", img);
+  img.alt = part.name || "attached image";
+  img.loading = "lazy";
+  img.src = src;
+  const link = el("a", "attachment-image");
+  link.href = src;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.append(img);
+  const details = collapsible(part.name || "image", link);
+  details.open = true;
+  return details;
+}
+
+function renderAttachment(part) {
+  const box = el("div", "attachment-file");
+  const url = assetURL(part);
+  const name = part.name || "attachment";
+  if (url) {
+    const link = el("a", "attachment-name", name);
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    box.append(link);
+  } else {
+    box.append(el("span", "attachment-name", name));
+  }
+  const details = [part.mimeType, fmtBytes(part.size)].filter(Boolean);
+  if (!url) details.push("not included in export");
+  if (details.length) box.append(el("span", "attachment-meta", details.join(" · ")));
+  if (url && String(part.mimeType || "").startsWith("audio/")) {
+    const audio = el("audio", "attachment-audio");
+    audio.controls = true;
+    audio.preload = "none";
+    audio.src = url;
+    box.append(audio);
+  }
+  return box;
 }
 
 /* Start */

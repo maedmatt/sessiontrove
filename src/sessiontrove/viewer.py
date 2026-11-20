@@ -1,21 +1,24 @@
 """Read-only localhost viewer for archived sessions.
 
-The server binds to 127.0.0.1 only and answers GET requests. Session
-files are addressed by ids taken from the server's own archive scan, so
-client input never reaches the filesystem and traversal is impossible.
+The server binds to 127.0.0.1 only and answers GET requests. Sessions
+are addressed by ids from the server's own scan, and readers validate
+attachment names before any archived file is served.
 """
 
 import json
+import os
+import shutil
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
-from . import claude_code, codex, omp, openclaw, pi
+from . import chatgpt, claude_code, codex, omp, openclaw, pi
 
 READERS = {
+    "chatgpt": chatgpt,
     "claude-code": claude_code,
     "codex": codex,
     "omp": omp,
@@ -35,7 +38,7 @@ _STATIC = {
 _SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'none'; style-src 'self'; script-src 'self'; "
-        "img-src 'self' data:; font-src 'self'; connect-src 'self'"
+        "img-src 'self' data:; media-src 'self'; font-src 'self'; connect-src 'self'"
     ),
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
@@ -49,7 +52,7 @@ class ViewerServer(ThreadingHTTPServer):
     def __init__(self, root: Path, port: int = 0) -> None:
         super().__init__(("127.0.0.1", port), _Handler)
         self.root = Path(root)
-        self.paths: dict[str, tuple[str, Path]] = {}
+        self.paths: dict[str, tuple[str, object]] = {}
         self.lock = threading.Lock()
 
     @property
@@ -70,7 +73,7 @@ class ViewerServer(ThreadingHTTPServer):
             self.paths = paths
         return summaries
 
-    def lookup(self, session_id: str) -> tuple[str, Path] | None:
+    def lookup(self, session_id: str) -> tuple[str, object] | None:
         with self.lock:
             known = session_id in self.paths
         if not known:
@@ -96,6 +99,9 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(self.server.sessions())
             elif url.path == "/api/session":
                 self._session(parse_qs(url.query).get("id", [""])[0])
+            elif url.path == "/api/asset":
+                query = parse_qs(url.query)
+                self._asset(query.get("session", [""])[0], query.get("file", [""])[0])
             else:
                 self._error(404)
         except (BrokenPipeError, ConnectionResetError):
@@ -114,6 +120,41 @@ class _Handler(BaseHTTPRequestHandler):
             return
         parsed["id"] = session_id
         self._json(parsed)
+
+    def _asset(self, session_id: str, filename: str) -> None:
+        entry = self.server.lookup(session_id)
+        if entry is None:
+            self._error(404)
+            return
+        agent, source = entry
+        resolver = getattr(READERS[agent], "asset", None)
+        resolved = resolver(source, filename) if resolver else None
+        if resolved is None:
+            self._error(404)
+            return
+        path, content_type, name = resolved
+        try:
+            with open(path, "rb") as handle:
+                size = os.fstat(handle.fileno()).st_size
+                disposition = (
+                    "inline"
+                    if content_type.startswith(("image/", "audio/"))
+                    or content_type == "application/pdf"
+                    else "attachment"
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(size))
+                self.send_header(
+                    "Content-Disposition",
+                    f"{disposition}; filename*=UTF-8''{quote(name, safe='')}",
+                )
+                for header, value in _SECURITY_HEADERS.items():
+                    self.send_header(header, value)
+                self.end_headers()
+                shutil.copyfileobj(handle, self.wfile)
+        except OSError:
+            self._error(404)
 
     def _static(self, name: str) -> None:
         content_type = _STATIC.get(name)

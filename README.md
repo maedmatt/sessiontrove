@@ -46,10 +46,22 @@ opened, symlinks are ignored, and files outside the archive are never served.
 It serves no external resources and makes no network requests beyond your own
 localhost.
 
+A downloaded ChatGPT data export can also be viewed directly. Point the viewer
+at the directory containing `conversations-000.json`, its parent, or an archive
+root containing `chatGPT/<export-date>`:
+
+```bash
+sessiontrove view ~/Downloads/chatgpt-export
+```
+
+Images present in the export are shown in the conversation. Audio files get a
+local player, while PDFs and other attachments get local open or download
+links. This only reads the export; the `archive` command does not copy it yet.
+
 The interface is agent-neutral: each agent has a small reader that adapts its
-native session format to the records the viewer renders. Pi, Claude Code,
-Codex, OMP, and OpenClaw readers exist today; further agents can be added the
-same way. OMP and OpenClaw store Pi-format sessions, so their readers share
+native session format to the records the viewer renders. ChatGPT, Pi, Claude
+Code, Codex, OMP, and OpenClaw readers exist today; further agents can be added
+the same way. OMP and OpenClaw store Pi-format sessions, so their readers share
 the Pi core. When an archive holds several machines, a selector in the sidebar
 narrows the list to one.
 
@@ -57,6 +69,7 @@ narrows the list to one.
 
 | Agent | Session data |
 | --- | --- |
+| ChatGPT | Downloaded data exports containing `conversations-*.json`; viewed directly |
 | Claude Code | Project transcripts and `history.jsonl` under `$CLAUDE_CONFIG_DIR` or `~/.claude` |
 | Codex | `~/.codex/sessions`, `~/.codex/archived_sessions`, `~/.codex/history.jsonl`, and the thread-name index `~/.codex/session_index.jsonl` |
 | Oh My Pi (OMP) | `sessions` under `$PI_CODING_AGENT_DIR` or `~/.omp/agent` |

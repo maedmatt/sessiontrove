@@ -2,6 +2,7 @@ import json
 import threading
 from http.client import HTTPConnection
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
@@ -135,6 +136,81 @@ def test_rejects_traversal_symlinks_and_unknown_paths(server: ViewerServer) -> N
 
     _, _, body = get(server, "/api/sessions")
     assert "link.jsonl" not in body.decode()
+
+
+def test_serves_chatgpt_exports_and_their_assets(tmp_path: Path) -> None:
+    export = tmp_path / "export"
+    export.mkdir()
+    conversation = {
+        "id": "chat-1",
+        "title": "Exported chat",
+        "create_time": 1721391525.0,
+        "current_node": "u1",
+        "mapping": {
+            "u1": {
+                "id": "u1",
+                "parent": None,
+                "message": {
+                    "author": {"role": "user"},
+                    "create_time": 1721391525.0,
+                    "content": {
+                        "content_type": "multimodal_text",
+                        "parts": [
+                            {
+                                "content_type": "image_asset_pointer",
+                                "asset_pointer": "file-service://file-image",
+                            },
+                            "hello",
+                        ],
+                    },
+                    "metadata": {},
+                },
+            }
+        },
+    }
+    (export / "conversations-000.json").write_text(
+        json.dumps([conversation]), encoding="utf-8"
+    )
+    (export / "conversation_asset_file_names.json").write_text(
+        json.dumps({"file-image.dat": "photo.png"}), encoding="utf-8"
+    )
+    image = b"\x89PNG\r\n\x1a\nimage"
+    (export / "file-image.dat").write_bytes(image)
+
+    server = ViewerServer(export)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        status, _, body = get(server, "/api/sessions")
+        assert status == 200
+        sessions = json.loads(body)
+        assert len(sessions) == 1
+        assert sessions[0]["agent"] == "chatgpt"
+        session_id = sessions[0]["id"]
+
+        status, _, body = get(server, f"/api/session?id={quote(session_id)}")
+        assert status == 200
+        assert json.loads(body)["records"][0]["parts"][0]["file"] == "file-image.dat"
+
+        asset_url = (
+            f"/api/asset?session={quote(session_id)}&file={quote('file-image.dat')}"
+        )
+        status, headers, body = get(server, asset_url)
+        assert status == 200
+        assert headers["Content-Type"] == "image/png"
+        assert "photo.png" in headers["Content-Disposition"]
+        assert body == image
+
+        for path in (
+            f"/api/asset?session={quote(session_id)}&file=../outside.dat",
+            f"/api/asset?session={quote(session_id)}&file=user.json",
+            "/api/asset?session=unknown&file=file-image.dat",
+        ):
+            assert get(server, path)[0] == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
 
 
 def test_viewing_never_modifies_the_archive(

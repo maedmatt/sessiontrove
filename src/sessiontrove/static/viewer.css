@@ -33,6 +33,7 @@
   --tag-codex: #b5bd68;
   --tag-omp: #a48ac2;
   --tag-openclaw: #d0b344;
+  --tag-chatgpt: #74aa9c;
   --muted: color-mix(in srgb, var(--text) 60%, transparent);
   --faint: color-mix(in srgb, var(--text) 38%, transparent);
   --border: color-mix(in srgb, var(--text) 16%, transparent);
@@ -54,6 +55,7 @@
     --tag-codex: #5f6a2f;
     --tag-omp: #5e4380;
     --tag-openclaw: #6d5a0e;
+    --tag-chatgpt: #287e6c;
   }
 }
 
@@ -168,6 +170,7 @@ button:hover { color: var(--text); }
 .filter-chip[data-agent="codex"].active { color: var(--tag-codex); }
 .filter-chip[data-agent="omp"].active { color: var(--tag-omp); }
 .filter-chip[data-agent="openclaw"].active { color: var(--tag-openclaw); }
+.filter-chip[data-agent="chatgpt"].active { color: var(--tag-chatgpt); }
 
 #machine {
   width: 100%;
@@ -228,6 +231,7 @@ button:hover { color: var(--text); }
 .session-agent[data-agent="codex"] { color: var(--tag-codex); }
 .session-agent[data-agent="omp"] { color: var(--tag-omp); }
 .session-agent[data-agent="openclaw"] { color: var(--tag-openclaw); }
+.session-agent[data-agent="chatgpt"] { color: var(--tag-chatgpt); }
 .session-age {
   color: var(--faint);
   font-size: 11px;
@@ -524,6 +528,20 @@ img.attachment {
   max-height: 400px;
   border: 1px solid var(--border);
 }
+.attachment-image { display: inline-block; }
+.attachment-file {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  margin: 6px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  background: var(--inset);
+}
+.attachment-name { overflow-wrap: anywhere; }
+.attachment-meta { color: var(--faint); font-size: 11px; }
+.attachment-audio { max-width: 100%; margin-top: 4px; }
 
 /* Markdown */
 
