@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import stat
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -36,7 +38,10 @@ class OpenClaw(Harness):
 
 def _is_real_directory(path: Path) -> bool:
     """Return whether ``path`` is a directory and not a symlink to one."""
-    return path.is_dir() and not path.is_symlink()
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
 
 
 HARNESS = OpenClaw()
