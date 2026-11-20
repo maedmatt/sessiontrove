@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
-from sessiontrove.harness import Harness, Source, resolve_directory
+from sessiontrove.harness import Harness, Host, Source
 
 _TEMPORARY_PATTERNS = ("*.lock", "*.tmp")
 
@@ -15,8 +15,10 @@ class OpenClaw(Harness):
 
     name = "openclaw"
 
-    def sources(self, home: Path, environ: Mapping[str, str]) -> Sequence[Source]:
-        state_dir = resolve_directory(environ, "OPENCLAW_STATE_DIR", home / ".openclaw")
+    def sources(self, host: Host) -> Sequence[Source]:
+        state_dir = host.resolve_directory(
+            "OPENCLAW_STATE_DIR", host.home / ".openclaw"
+        )
         agents_dir = state_dir / "agents"
         if not _is_real_directory(agents_dir):
             return ()
@@ -24,7 +26,6 @@ class OpenClaw(Harness):
             Source(
                 path=agent_dir / "sessions",
                 target=Path("agents") / agent_dir.name / "sessions",
-                patterns=("*",),
                 exclude_patterns=_TEMPORARY_PATTERNS,
             )
             for agent_dir in sorted(agents_dir.iterdir(), key=lambda path: path.name)

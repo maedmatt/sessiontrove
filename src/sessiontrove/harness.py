@@ -10,10 +10,40 @@ module of that package.
 
 from __future__ import annotations
 
+import os
+import re
+import sys
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
+
+_SAFE_DIRECTORY_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Host:
+    """The computer whose sessions are archived, as a harness sees it."""
+
+    home: Path
+    """Home directory of the user."""
+
+    environ: Mapping[str, str] = field(default_factory=dict)
+    """Environment variables. Some harnesses read one that moves their data."""
+
+    platform: str = sys.platform
+    """Value of ``sys.platform``, for harnesses whose data location depends on it."""
+
+    @classmethod
+    def current(cls) -> Host:
+        """Return the host that this process runs on."""
+        return cls(home=Path.home(), environ=os.environ, platform=sys.platform)
+
+    def resolve_directory(self, variable: str, default: Path) -> Path:
+        """Return the directory that ``variable`` names, or ``default`` if blank."""
+        override = self.environ.get(variable, "").strip()
+        return Path(override or default).expanduser()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -26,11 +56,23 @@ class Source:
     target: Path
     """Location in the archive, relative to ``<archive>/<machine>/<harness name>``."""
 
-    patterns: tuple[str, ...]
-    """Globs matched against the file name. A file is copied when one matches."""
+    patterns: tuple[str, ...] = ("*",)
+    """Globs that select the files to copy.
+
+    A glob without ``/`` is matched against the file name. A glob with ``/`` is
+    matched against the path relative to ``path``, and ``*`` also matches ``/``.
+    """
 
     exclude_patterns: tuple[str, ...] = ()
-    """Globs matched against the file name. A file is skipped when one matches."""
+    """Globs for files to skip, with the matching rules of ``patterns``."""
+
+    kind: Literal["file", "sqlite"] = "file"
+    """How a selected file is copied.
+
+    ``file`` copies the bytes. ``sqlite`` treats each selected file as a SQLite
+    database and copies it with the SQLite backup API, which includes the
+    changes that are still in the write-ahead log.
+    """
 
     def __post_init__(self) -> None:
         if self.target.is_absolute() or ".." in self.target.parts:
@@ -47,17 +89,14 @@ class Harness(ABC):
     """Directory of the harness inside ``<archive>/<machine>``, such as ``codex``."""
 
     @abstractmethod
-    def sources(self, home: Path, environ: Mapping[str, str]) -> Sequence[Source]:
-        """Return every place where this harness stores session data.
-
-        Args:
-          home: Home directory of the user whose sessions are archived.
-          environ: Environment variables. Some harnesses read a variable that
-            moves their data directory.
-        """
+    def sources(self, host: Host) -> Sequence[Source]:
+        """Return every place where this harness stores session data on ``host``."""
 
 
-def resolve_directory(environ: Mapping[str, str], variable: str, default: Path) -> Path:
-    """Return the directory that ``variable`` names, or ``default`` when it is blank."""
-    override = environ.get(variable, "").strip()
-    return Path(override or default).expanduser()
+def check_directory_name(label: str, name: str) -> None:
+    """Raise unless ``name`` is safe to use as a single directory name."""
+    if not _SAFE_DIRECTORY_NAME.fullmatch(name):
+        raise ValueError(
+            f"{label} must start with a letter or number and contain only "
+            "letters, numbers, dots, dashes, and underscores"
+        )

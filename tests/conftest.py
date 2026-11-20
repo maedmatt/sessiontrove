@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
 
-from sessiontrove.harness import Harness, Source
+from sessiontrove.harness import Harness, Host, Source
 
 MACHINE = "macbookpro-m4"
 
@@ -19,7 +19,7 @@ class StubHarness(Harness):
         self.name = name
         self._sources = sources
 
-    def sources(self, home: Path, environ: Mapping[str, str]) -> Sequence[Source]:
+    def sources(self, host: Host) -> Sequence[Source]:
         return self._sources
 
 

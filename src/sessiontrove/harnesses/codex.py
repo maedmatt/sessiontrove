@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
-from sessiontrove.harness import Harness, Source
+from sessiontrove.harness import Harness, Host, Source
 
 # Codex compresses a finished rollout with zstd and keeps the name of the
 # uncompressed file as a prefix.
@@ -13,12 +13,12 @@ _ROLLOUT_PATTERNS = ("*.jsonl", "*.jsonl.zst")
 
 
 class Codex(Harness):
-    """Current and archived rollouts, and the prompt history, of Codex."""
+    """Rollouts, the prompt history, and the thread names of Codex."""
 
     name = "codex"
 
-    def sources(self, home: Path, environ: Mapping[str, str]) -> Sequence[Source]:
-        codex_dir = home / ".codex"
+    def sources(self, host: Host) -> Sequence[Source]:
+        codex_dir = host.resolve_directory("CODEX_HOME", host.home / ".codex")
         return (
             Source(
                 path=codex_dir / "sessions",
@@ -30,10 +30,10 @@ class Codex(Harness):
                 target=Path("archived_sessions"),
                 patterns=_ROLLOUT_PATTERNS,
             ),
+            Source(path=codex_dir / "history.jsonl", target=Path("history.jsonl")),
             Source(
-                path=codex_dir / "history.jsonl",
-                target=Path("history.jsonl"),
-                patterns=("*.jsonl",),
+                path=codex_dir / "session_index.jsonl",
+                target=Path("session_index.jsonl"),
             ),
         )
 
