@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import signal
 from collections.abc import Callable
 from pathlib import Path
 
@@ -151,3 +152,19 @@ def test_view_command_requires_an_existing_directory(
     """A missing archive directory exits with 1 and an error."""
     assert main(["view", str(tmp_path / "missing")]) == 1
     assert "not a directory" in capsys.readouterr().err
+
+
+def test_termination_signal_becomes_an_exit(
+    tmp_path: Path, session_harness: Path
+) -> None:
+    """SIGTERM raises ``SystemExit``, so temporary files are cleaned up."""
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        main(["archive", str(tmp_path / "archive"), "--machine", "m", "--dry-run"])
+        handler = signal.getsignal(signal.SIGTERM)
+        assert callable(handler)
+        with pytest.raises(SystemExit) as exit_info:
+            handler(signal.SIGTERM, None)
+        assert exit_info.value.code == 128 + signal.SIGTERM
+    finally:
+        signal.signal(signal.SIGTERM, previous)

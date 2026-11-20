@@ -45,6 +45,15 @@ def test_resolve_directory_falls_back_when_blank(environ: dict[str, str]) -> Non
     )
 
 
+def test_resolve_directory_expands_a_tilde_to_the_home_of_the_host() -> None:
+    """A leading ``~`` stands for the home of the host, not of the process."""
+    host = Host(home=Path("/fake/home"), environ={"AGENT_DIR": "~/.agent-alt"})
+
+    assert host.resolve_directory("AGENT_DIR", Path("/unused")) == Path(
+        "/fake/home/.agent-alt"
+    )
+
+
 def test_current_host_uses_the_home_of_the_user() -> None:
     """The current host points at the real home directory."""
     assert Host.current().home == Path.home()

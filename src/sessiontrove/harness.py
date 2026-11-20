@@ -50,9 +50,16 @@ class Host:
         return cls(home=Path.home(), environ=os.environ, platform=sys.platform)
 
     def resolve_directory(self, variable: str, default: Path) -> Path:
-        """Return the directory that ``variable`` names, or ``default`` if blank."""
+        """Return the directory that ``variable`` names, or ``default`` if blank.
+
+        A leading ``~`` in the variable stands for ``home``.
+        """
         override = self.environ.get(variable, "").strip()
-        return Path(override or default).expanduser()
+        if not override:
+            return default
+        if override == "~" or override.startswith("~/"):
+            return self.home / override[2:]
+        return Path(override)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

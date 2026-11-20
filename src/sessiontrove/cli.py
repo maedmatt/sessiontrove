@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import signal
 import socket
 import sys
 from importlib.metadata import version
@@ -62,6 +63,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     args = parser.parse_args(argv)
+    exit_on_termination_signals()
     if args.command == "view":
         return run_view(args.archive, args.port, open_browser=not args.no_browser)
     return run_archive(
@@ -89,6 +91,17 @@ def run_archive(
         print(f"error: {error}", file=sys.stderr)
         return 1
     return print_report(report, dry_run=dry_run)
+
+
+def exit_on_termination_signals() -> None:
+    """Turn SIGTERM and SIGHUP into an exit that deletes temporary files."""
+
+    def exit_with_signal_code(signal_number: int, frame: object) -> None:
+        raise SystemExit(128 + signal_number)
+
+    for name in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), exit_with_signal_code)
 
 
 def read_hostname() -> str:
