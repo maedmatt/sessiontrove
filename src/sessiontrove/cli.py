@@ -13,7 +13,9 @@ from sessiontrove.registry import load_harnesses
 def main(argv: list[str] | None = None) -> int:
     """Parse the command line, run the archive, and return the exit code."""
     parser = argparse.ArgumentParser(
-        description="Archive local coding-agent sessions without changing the originals."
+        description=(
+            "Archive local coding-agent sessions without changing the originals."
+        )
     )
     parser.add_argument(
         "destination", type=Path, help="private shared archive directory"
