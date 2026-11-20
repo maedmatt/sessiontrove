@@ -3,12 +3,21 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from collections.abc import Callable
 from pathlib import Path
+
+import pytest
 
 from sessiontrove.archive import archive
 from sessiontrove.harness import Host, JsonObject, SessionRef
 from sessiontrove.harnesses.codex import HARNESS
+
+if sys.version_info >= (3, 14):
+    from compression import zstd
+else:
+    from backports import zstd
 
 META: JsonObject = {
     "timestamp": "2026-08-20T10:00:00.000Z",
@@ -25,12 +34,24 @@ def envelope(kind: str, payload: dict) -> dict:
     return {"timestamp": "2026-08-20T10:01:00.000Z", "type": kind, "payload": payload}
 
 
+def join_lines(lines: list) -> str:
+    return "".join(
+        (line if isinstance(line, str) else json.dumps(line)) + "\n" for line in lines
+    )
+
+
 def write_lines(path: Path, lines: list) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = "\n".join(
-        line if isinstance(line, str) else json.dumps(line) for line in lines
-    )
-    path.write_text(text + "\n", encoding="utf-8")
+    path.write_text(join_lines(lines), encoding="utf-8")
+
+
+def write_compressed_lines(path: Path, lines: list) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(zstd.compress(join_lines(lines).encode()))
+
+
+def user_message(text: str) -> dict:
+    return envelope("event_msg", {"type": "user_message", "message": text})
 
 
 def test_sources_honor_the_codex_home_variable(tmp_path: Path) -> None:
@@ -117,6 +138,75 @@ def test_find_discovers_rollouts_in_both_stores(tmp_path: Path) -> None:
     assert summary["cwd"] == "/home/user/project"
     assert summary["preview"] == "explain this repo"
     assert summary["title"] == "Explain the repo"
+
+
+def test_find_lists_compressed_rollouts(tmp_path: Path) -> None:
+    """A rollout that Codex compressed is listed with its preview."""
+    root = tmp_path / "archive"
+    write_compressed_lines(
+        root / "mac/codex/sessions/2026/06/22/rollout-1.jsonl.zst",
+        [META, user_message("explain this repo")],
+    )
+
+    found = HARNESS.find(root)
+
+    assert len(found) == 1
+    summary = found[0][0]
+    assert summary["id"] == "mac/codex/sessions/2026/06/22/rollout-1.jsonl.zst"
+    assert summary["name"] == "rollout-1"
+    assert summary["session_id"] == "sess-1"
+    assert summary["preview"] == "explain this repo"
+
+
+@pytest.mark.parametrize(
+    ("plain_mtime_s", "compressed_mtime_s", "expected"),
+    [
+        (100, 200, "rollout-1.jsonl.zst"),
+        (200, 100, "rollout-1.jsonl"),
+        (100, 100, "rollout-1.jsonl.zst"),
+    ],
+)
+def test_find_lists_one_file_of_a_plain_and_compressed_pair(
+    tmp_path: Path, plain_mtime_s: int, compressed_mtime_s: int, expected: str
+) -> None:
+    """Of a rollout archived in both forms, the file modified last is listed."""
+    sessions = tmp_path / "archive/mac/codex/sessions"
+    write_lines(sessions / "rollout-1.jsonl", [META])
+    write_compressed_lines(sessions / "rollout-1.jsonl.zst", [META])
+    os.utime(sessions / "rollout-1.jsonl", (plain_mtime_s, plain_mtime_s))
+    os.utime(sessions / "rollout-1.jsonl.zst", (compressed_mtime_s, compressed_mtime_s))
+
+    found = HARNESS.find(tmp_path / "archive")
+
+    assert [session.path.name for _, session in found] == [expected]
+
+
+def test_parse_reads_a_compressed_rollout_like_a_plain_one(tmp_path: Path) -> None:
+    """The same lines give the same records, compressed or not."""
+    lines = [META, user_message("hello"), "not json", envelope("compacted", {})]
+    write_lines(tmp_path / "rollout.jsonl", lines)
+    write_compressed_lines(tmp_path / "rollout.jsonl.zst", lines)
+
+    plain = HARNESS.parse(SessionRef(tmp_path / "rollout.jsonl"))
+    compressed = HARNESS.parse(SessionRef(tmp_path / "rollout.jsonl.zst"))
+
+    assert len(plain["records"]) == 3
+    assert compressed == plain
+
+
+@pytest.mark.parametrize("damage", ["not zstd data", "truncated"])
+def test_damaged_compressed_rollout_is_skipped_and_cannot_be_parsed(
+    tmp_path: Path, damage: str
+) -> None:
+    """A compressed rollout that cannot be read is not listed and raises OSError."""
+    path = tmp_path / "archive/mac/codex/sessions/rollout-1.jsonl.zst"
+    write_compressed_lines(path, [META] + [user_message("hello")] * 200)
+    data = path.read_bytes()
+    path.write_bytes(b"not zstd data" if damage == "not zstd data" else data[:40])
+
+    assert HARNESS.find(tmp_path / "archive") == []
+    with pytest.raises(OSError, match="cannot decompress"):
+        HARNESS.parse(SessionRef(path))
 
 
 def test_parse_maps_and_deduplicates_the_two_streams(tmp_path: Path) -> None:

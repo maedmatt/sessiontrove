@@ -18,8 +18,10 @@ def parse_json_line(line: str) -> JsonObject | None:
     return record if isinstance(record, dict) else None
 
 
-def list_jsonl_files(directory: Path) -> list[Path]:
-    """Return the ``.jsonl`` files below ``directory`` in name order.
+def list_jsonl_files(
+    directory: Path, *, suffixes: tuple[str, ...] = (".jsonl",)
+) -> list[Path]:
+    """Return the files below ``directory`` that end in a suffix, in name order.
 
     Symlinks are skipped, both as files and as directories.
     """
@@ -32,6 +34,6 @@ def list_jsonl_files(directory: Path) -> list[Path]:
         )
         for filename in sorted(filenames):
             path = parent / filename
-            if filename.endswith(".jsonl") and not path.is_symlink() and path.is_file():
+            if filename.endswith(suffixes) and not path.is_symlink() and path.is_file():
                 files.append(path)
     return files

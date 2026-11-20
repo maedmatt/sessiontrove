@@ -1,17 +1,20 @@
 """Codex harness.
 
 A Codex rollout is a ``.jsonl`` file of envelopes with the keys ``timestamp``,
-``type``, and ``payload``, in the order they happened. Codex writes many things
-twice: a ``response_item`` envelope repeats an ``event_msg`` envelope. The
-viewer takes message text from ``event_msg`` and takes reasoning and tool calls
-from ``response_item``.
+``type``, and ``payload``, in the order they happened. Codex compresses a
+finished rollout to a ``.jsonl.zst`` file, and the viewer reads both forms.
+Codex writes many things twice: a ``response_item`` envelope repeats an
+``event_msg`` envelope. The viewer takes message text from ``event_msg`` and
+takes reasoning and tool calls from ``response_item``.
 """
 
 from __future__ import annotations
 
 import json
 import os
-from collections.abc import Sequence
+import sys
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -25,9 +28,17 @@ from sessiontrove.harness import (
 )
 from sessiontrove.harnesses._jsonl import list_jsonl_files, parse_json_line
 
+# The standard library reads zstd from Python 3.14 on. Older versions use the
+# backport of that module, which has the same interface.
+if sys.version_info >= (3, 14):
+    from compression import zstd
+else:
+    from backports import zstd
+
 # Codex compresses a finished rollout with zstd and keeps the name of the
 # uncompressed file as a prefix.
 _ROLLOUT_PATTERNS = ("*.jsonl", "*.jsonl.zst")
+_ROLLOUT_SUFFIXES = (".jsonl", ".jsonl.zst")
 
 _LINE_LIMIT = 65536
 _PREVIEW_RECORDS = 50
@@ -103,7 +114,7 @@ class Codex(Harness):
         tool_names: dict[Any, Any] = {}
         context: JsonObject = {"model": None, "effort": None}
         last_id: str | None = None
-        with open(session.path, encoding="utf-8", errors="replace") as handle:
+        with _open_rollout(session.path) as handle:
             for number, line in enumerate(handle, start=1):
                 line = line.strip()
                 if not line:
@@ -135,19 +146,55 @@ class Codex(Harness):
 
 
 def _list_rollout_files(codex_dir: Path) -> list[Path]:
-    """Return the uncompressed rollout files of the current and archived sessions."""
-    files: list[Path] = []
+    """Return the rollout files of the current and archived sessions.
+
+    Codex compresses a finished rollout, and the archive keeps the plain file
+    that it copied before. Of such a pair, only the file that was modified last
+    is returned, and the compressed one when both have the same time.
+    """
+    newest: dict[Path, Path] = {}
     for rollout_dir in _ROLLOUT_DIRS:
         directory = codex_dir / rollout_dir
-        if directory.is_dir() and not directory.is_symlink():
-            files += list_jsonl_files(directory)
-    return files
+        if not directory.is_dir() or directory.is_symlink():
+            continue
+        for path in list_jsonl_files(directory, suffixes=_ROLLOUT_SUFFIXES):
+            plain = path.with_name(path.name.removesuffix(".zst"))
+            other = newest.get(plain)
+            if other is None or _read_mtime_ns(path) >= _read_mtime_ns(other):
+                newest[plain] = path
+    return list(newest.values())
+
+
+def _read_mtime_ns(path: Path) -> int:
+    """Return the modification time of ``path``, or 0 when it cannot be read."""
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+@contextmanager
+def _open_rollout(path: Path) -> Generator[TextIO, None, None]:
+    """Open a plain or compressed rollout as text, one decompressed line at a time.
+
+    Raises:
+      OSError: The file cannot be read, or its compressed data is damaged.
+    """
+    try:
+        if path.name.endswith(".zst"):
+            with zstd.open(path, "rt", encoding="utf-8", errors="replace") as handle:
+                yield handle
+        else:
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                yield handle
+    except (EOFError, zstd.ZstdError) as error:
+        raise OSError(f"cannot decompress {path}: {error}") from error
 
 
 def _summarize(path: Path) -> JsonObject | None:
     """Return the session list row of one rollout, or None when it is not a chat."""
     try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
+        with _open_rollout(path) as handle:
             header = parse_json_line(handle.readline(_LINE_LIMIT))
             if header is None or header.get("type") != "session_meta":
                 return None
@@ -160,7 +207,7 @@ def _summarize(path: Path) -> JsonObject | None:
     except OSError:
         return None
     return {
-        "name": path.stem,
+        "name": path.name.removesuffix(".zst").removesuffix(".jsonl"),
         "session_id": payload.get("id"),
         "cwd": payload.get("cwd"),
         "started": payload.get("timestamp") or header.get("timestamp"),

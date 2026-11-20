@@ -80,7 +80,7 @@ narrows the list to one.
 | OpenClaw | Every agent's `sessions` directory under `$OPENCLAW_STATE_DIR/agents` or `~/.openclaw/agents` |
 | Pi | `sessions` under `$PI_CODING_AGENT_DIR` or `~/.pi/agent` |
 
-Claude and Codex history files hold long-lived user prompts; project and rollout files hold the full transcripts. Codex compresses finished rollouts to `.jsonl.zst`, and both forms are archived; the viewer lists only the uncompressed ones. Antigravity keeps each conversation in a SQLite database, which is copied as a consistent snapshot even while the CLI is running. Pi and OMP read the same `PI_CODING_AGENT_DIR` and `PI_CODING_AGENT_SESSION_DIR` variables; if you set one, both tools share that directory and it is archived for both. OpenClaw archives include its session index, transcripts, reset and deleted sessions, trajectories, caches, and migration or repair artifacts. Temporary and lock files are skipped.
+Claude and Codex history files hold long-lived user prompts; project and rollout files hold the full transcripts. Codex compresses finished rollouts to `.jsonl.zst`, and both forms are archived. Antigravity keeps each conversation in a SQLite database, which is copied as a consistent snapshot even while the CLI is running. Pi and OMP read the same `PI_CODING_AGENT_DIR` and `PI_CODING_AGENT_SESSION_DIR` variables; if you set one, both tools share that directory and it is archived for both. OpenClaw archives include its session index, transcripts, reset and deleted sessions, trajectories, caches, and migration or repair artifacts. Temporary and lock files are skipped.
 
 ### Keep Claude Code transcripts
 
