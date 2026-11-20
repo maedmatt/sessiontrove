@@ -15,9 +15,10 @@ def test_archives_rollouts_and_history_only(
     write: Callable[..., None],
     list_files: Callable[[Path], set[str]],
 ) -> None:
-    """Current and archived rollouts and the history are copied, secrets are not."""
+    """Plain and compressed rollouts and the history are copied, secrets are not."""
     home = tmp_path / "home"
     write(home / ".codex/sessions/2026/08/24/rollout.jsonl")
+    write(home / ".codex/sessions/2026/06/22/rollout.jsonl.zst")
     write(home / ".codex/archived_sessions/archived.jsonl")
     write(home / ".codex/history.jsonl", '{"text":"old prompt"}\n')
     write(home / ".codex/session_index.jsonl", "not a conversation")
@@ -26,9 +27,10 @@ def test_archives_rollouts_and_history_only(
 
     num_copied = archive(destination, machine, (HARNESS,), home=home, environ={})
 
-    assert num_copied == {"codex": 3}
+    assert num_copied == {"codex": 4}
     assert list_files(destination / machine / "codex") == {
         "archived_sessions/archived.jsonl",
         "history.jsonl",
+        "sessions/2026/06/22/rollout.jsonl.zst",
         "sessions/2026/08/24/rollout.jsonl",
     }
