@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -11,29 +12,103 @@ from sessiontrove.cli import main
 from sessiontrove.harness import Harness, Source
 
 
-def test_archive_command_archives_sessions_and_reports_updates(
+@pytest.fixture
+def session_harness(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
     write: Callable[..., None],
     make_harness: Callable[..., Harness],
-) -> None:
-    """The command copies the sessions and prints one line per harness."""
+) -> Path:
+    """Register one harness named pi with one session and return the session."""
     session = tmp_path / "source/session.jsonl"
     write(session, "conversation")
-    source = Source(path=session.parent, target=Path("sessions"), patterns=("*.jsonl",))
+    source = Source(path=session.parent, target=Path("sessions"))
     monkeypatch.setattr(
         "sessiontrove.cli.load_harnesses", lambda: (make_harness("pi", source),)
     )
+    return session
+
+
+def test_archive_copies_sessions_and_reports_updates(
+    tmp_path: Path, session_harness: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The command copies the sessions and prints one line per harness."""
     destination = tmp_path / "archive"
 
     assert main(["archive", str(destination), "--machine", "macbookpro-m4"]) == 0
-    assert capsys.readouterr().out == "pi: 1 files updated\n"
+
+    assert capsys.readouterr().out == (
+        f"archive: {destination}/macbookpro-m4\npi: 1 files updated\n"
+    )
     archived = destination / "macbookpro-m4/pi/sessions/session.jsonl"
     assert archived.read_text() == "conversation"
 
 
-def test_archive_command_fails_when_no_harness_has_sessions(
+def test_machine_defaults_to_the_hostname(
+    tmp_path: Path, session_harness: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without ``--machine`` the hostname without its domain names the directory."""
+    monkeypatch.setattr("socket.gethostname", lambda: "workstation.example.org")
+    destination = tmp_path / "archive"
+
+    assert main(["archive", str(destination)]) == 0
+    assert (destination / "workstation/pi/sessions/session.jsonl").is_file()
+
+
+def test_unusable_hostname_asks_for_a_machine_name(
+    tmp_path: Path,
+    session_harness: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A hostname that is not a safe directory name fails with a hint."""
+    monkeypatch.setattr("socket.gethostname", lambda: "my laptop")
+
+    assert main(["archive", str(tmp_path / "archive")]) == 1
+    assert "Pass a name with --machine" in capsys.readouterr().err
+
+
+def test_dry_run_reports_and_writes_nothing(
+    tmp_path: Path, session_harness: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``--dry-run`` prints the files to update and creates no archive."""
+    destination = tmp_path / "archive"
+
+    assert main(["archive", str(destination), "--machine", "m", "--dry-run"]) == 0
+    assert "pi: 1 files to update\n" in capsys.readouterr().out
+    assert not destination.exists()
+
+
+def test_unknown_harness_filter_fails(
+    tmp_path: Path, session_harness: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``--harness`` with an unknown name exits with 1 and names the harnesses."""
+    arguments = ["archive", str(tmp_path / "archive"), "--harness", "cursor"]
+
+    assert main(arguments) == 1
+    assert capsys.readouterr().err == (
+        "error: unknown harness: cursor. Available harnesses: pi.\n"
+    )
+
+
+def test_failed_file_gives_exit_code_1_after_the_other_files(
+    tmp_path: Path, session_harness: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A file that cannot be read is printed as an error and the run exits with 1."""
+    if os.geteuid() == 0:
+        pytest.skip("root can read every file")
+    locked = session_harness.with_name("locked.jsonl")
+    locked.write_text("conversation", encoding="utf-8")
+    os.chmod(locked, 0o000)
+
+    assert main(["archive", str(tmp_path / "archive"), "--machine", "m"]) == 1
+
+    captured = capsys.readouterr()
+    assert captured.err == f"error: pi: {locked}: Permission denied\n"
+    assert "pi: 1 files updated\n" in captured.out
+
+
+def test_fails_when_no_harness_has_sessions(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -41,10 +116,17 @@ def test_archive_command_fails_when_no_harness_has_sessions(
     """The command exits with 1 and an error when nothing can be archived."""
     monkeypatch.setattr("sessiontrove.cli.load_harnesses", lambda: ())
 
-    exit_code = main(["archive", str(tmp_path / "archive"), "--machine", "mac"])
-
-    assert exit_code == 1
+    assert main(["archive", str(tmp_path / "archive"), "--machine", "m"]) == 1
     assert capsys.readouterr().err == "error: no supported session stores found\n"
+
+
+def test_version_flag_prints_the_version(capsys: pytest.CaptureFixture[str]) -> None:
+    """``--version`` prints the program name and a version number."""
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--version"])
+
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().out.startswith("sessiontrove ")
 
 
 def test_view_command_serves_the_archive(

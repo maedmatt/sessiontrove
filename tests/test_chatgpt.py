@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from sessiontrove.harness import Asset
+from sessiontrove.harness import Asset, Host
 from sessiontrove.harnesses.chatgpt import HARNESS
 
 PNG = b"\x89PNG\r\n\x1a\nimage"
@@ -13,7 +13,7 @@ PNG = b"\x89PNG\r\n\x1a\nimage"
 
 def test_has_no_sources(tmp_path: Path) -> None:
     """The archive command copies nothing for ChatGPT."""
-    assert HARNESS.sources(tmp_path, {}) == ()
+    assert HARNESS.sources(Host(home=tmp_path)) == ()
 
 
 def make_export(root: Path) -> Path:

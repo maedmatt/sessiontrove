@@ -1,18 +1,19 @@
-"""Tests for the helpers in :mod:`sessiontrove.harness`."""
+"""Tests for the interface in :mod:`sessiontrove.harness`."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 
 from sessiontrove.harness import (
     Harness,
+    Host,
     SessionRef,
     Source,
+    check_directory_name,
     list_machine_dirs,
-    resolve_directory,
 )
 
 
@@ -21,15 +22,15 @@ class ArchiveOnlyHarness(Harness):
 
     name = "archive-only"
 
-    def sources(self, home: Path, environ: Mapping[str, str]) -> Sequence[Source]:
+    def sources(self, host: Host) -> Sequence[Source]:
         return ()
 
 
 def test_resolve_directory_reads_the_variable() -> None:
     """A set variable names the directory."""
-    environ = {"AGENT_DIR": "/data/agent"}
+    host = Host(home=Path("/home/user"), environ={"AGENT_DIR": "/data/agent"})
 
-    assert resolve_directory(environ, "AGENT_DIR", Path("/home/user/.agent")) == Path(
+    assert host.resolve_directory("AGENT_DIR", host.home / ".agent") == Path(
         "/data/agent"
     )
 
@@ -37,9 +38,16 @@ def test_resolve_directory_reads_the_variable() -> None:
 @pytest.mark.parametrize("environ", [{}, {"AGENT_DIR": ""}, {"AGENT_DIR": "  "}])
 def test_resolve_directory_falls_back_when_blank(environ: dict[str, str]) -> None:
     """An unset or blank variable gives the default directory."""
-    default = Path("/home/user/.agent")
+    host = Host(home=Path("/home/user"), environ=environ)
 
-    assert resolve_directory(environ, "AGENT_DIR", default) == default
+    assert host.resolve_directory("AGENT_DIR", host.home / ".agent") == Path(
+        "/home/user/.agent"
+    )
+
+
+def test_current_host_uses_the_home_of_the_user() -> None:
+    """The current host points at the real home directory."""
+    assert Host.current().home == Path.home()
 
 
 def test_archive_only_harness_has_no_sessions_to_view(tmp_path: Path) -> None:
@@ -70,4 +78,11 @@ def test_list_machine_dirs_starts_with_the_root(tmp_path: Path) -> None:
 def test_source_target_stays_inside_the_harness_directory(target: str) -> None:
     """A target that is absolute or climbs with ``..`` is rejected."""
     with pytest.raises(ValueError, match="target must be a relative path"):
-        Source(path=Path("/data"), target=Path(target), patterns=("*",))
+        Source(path=Path("/data"), target=Path(target))
+
+
+@pytest.mark.parametrize("name", ["", ".hidden", "_private", "a/b", "a b"])
+def test_check_directory_name_rejects_unsafe_names(name: str) -> None:
+    """A name must start with a letter or number and hold no separator."""
+    with pytest.raises(ValueError, match="machine must start with a letter or number"):
+        check_directory_name("machine", name)

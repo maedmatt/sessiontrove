@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import socket
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
-from sessiontrove.archive import archive
-from sessiontrove.registry import load_harnesses
+from sessiontrove.archive import ArchiveReport, archive
+from sessiontrove.harness import check_directory_name
+from sessiontrove.registry import load_harnesses, select_harnesses
 from sessiontrove.viewer import serve
 
 
@@ -17,19 +20,34 @@ def main(argv: list[str] | None = None) -> int:
         prog="sessiontrove",
         description="Archive and view local coding-agent sessions.",
     )
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {version('sessiontrove')}"
+    )
     commands = parser.add_subparsers(dest="command", required=True)
 
     archiver = commands.add_parser(
         "archive",
-        help="copy local sessions into a private archive without changing them",
+        help="copy new and changed sessions into the archive",
+        description="Copy new and changed sessions without changing the originals.",
     )
     archiver.add_argument(
         "destination", type=Path, help="private shared archive directory"
     )
     archiver.add_argument(
         "--machine",
-        required=True,
-        help="stable name for this machine, such as macbookpro-m4",
+        help="directory name for this machine in the archive (default: the hostname)",
+    )
+    archiver.add_argument(
+        "--harness",
+        action="append",
+        dest="harness_names",
+        metavar="NAME",
+        help="archive only this harness; repeat for several (default: all)",
+    )
+    archiver.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="count the files a run would copy, and write nothing",
     )
 
     viewer = commands.add_parser(
@@ -44,25 +62,66 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     args = parser.parse_args(argv)
-    if args.command == "archive":
-        return run_archive(args.destination, args.machine)
-    return run_view(args.archive, args.port, open_browser=not args.no_browser)
+    if args.command == "view":
+        return run_view(args.archive, args.port, open_browser=not args.no_browser)
+    return run_archive(
+        args.destination, args.machine, args.harness_names, dry_run=args.dry_run
+    )
 
 
-def run_archive(destination: Path, machine: str) -> int:
-    """Archive every harness, print one line per harness, and return the exit code."""
+def run_archive(
+    destination: Path,
+    machine: str | None,
+    harness_names: list[str] | None,
+    *,
+    dry_run: bool = False,
+) -> int:
+    """Archive the selected harnesses, print the outcome, and return the exit code."""
     try:
-        num_copied = archive(destination, machine, load_harnesses())
+        harnesses = select_harnesses(load_harnesses(), harness_names)
+        report = archive(
+            destination,
+            read_hostname() if machine is None else machine,
+            harnesses,
+            dry_run=dry_run,
+        )
     except (OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
+    return print_report(report, dry_run=dry_run)
 
-    if not num_copied:
+
+def read_hostname() -> str:
+    """Return the hostname without its domain, for use as the machine name."""
+    hostname = socket.gethostname().split(".")[0]
+    try:
+        check_directory_name("machine", hostname)
+    except ValueError:
+        raise ValueError(
+            f"the hostname {hostname!r} cannot be used as the machine name. "
+            "Pass a name with --machine."
+        ) from None
+    return hostname
+
+
+def print_report(report: ArchiveReport, *, dry_run: bool) -> int:
+    """Print one line per harness, then warnings and failures, and return the code."""
+    for warning in report.warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+    for failure in report.failures:
+        subject = (
+            f"{failure.harness}: {failure.path}" if failure.path else failure.harness
+        )
+        print(f"error: {subject}: {failure.reason}", file=sys.stderr)
+    if not report.num_copied:
         print("error: no supported session stores found", file=sys.stderr)
         return 1
-    for name, count in sorted(num_copied.items()):
-        print(f"{name}: {count} files updated")
-    return 0
+
+    print(f"archive: {report.machine_dir}")
+    outcome = "files to update" if dry_run else "files updated"
+    for name, count in sorted(report.num_copied.items()):
+        print(f"{name}: {count} {outcome}")
+    return 1 if report.failures else 0
 
 
 def run_view(root: Path, port: int, *, open_browser: bool) -> int:

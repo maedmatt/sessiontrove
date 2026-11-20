@@ -11,12 +11,19 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sessiontrove.harness import Asset, Harness, JsonObject, SessionRef, Source
+from sessiontrove.harness import (
+    Asset,
+    Harness,
+    Host,
+    JsonObject,
+    SessionRef,
+    Source,
+)
 
 _PREVIEW_CHARS = 160
 
@@ -36,7 +43,7 @@ class ChatGpt(Harness):
 
     name = "chatgpt"
 
-    def sources(self, home: Path, environ: Mapping[str, str]) -> Sequence[Source]:
+    def sources(self, host: Host) -> Sequence[Source]:
         return ()
 
     def find(self, root: Path) -> list[tuple[JsonObject, SessionRef]]:

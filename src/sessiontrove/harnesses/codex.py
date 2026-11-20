@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, TextIO
 
 from sessiontrove.harness import (
     Harness,
+    Host,
     JsonObject,
     SessionRef,
     Source,
@@ -53,12 +54,12 @@ _SKIPPED_RECORDS = {"world_state", "inter_agent_communication_metadata"}
 
 
 class Codex(Harness):
-    """Rollouts, the prompt history, and the thread-name index of Codex."""
+    """Rollouts, the prompt history, and the thread names of Codex."""
 
     name = "codex"
 
-    def sources(self, home: Path, environ: Mapping[str, str]) -> Sequence[Source]:
-        codex_dir = home / ".codex"
+    def sources(self, host: Host) -> Sequence[Source]:
+        codex_dir = host.resolve_directory("CODEX_HOME", host.home / ".codex")
         return (
             Source(
                 path=codex_dir / "sessions",
@@ -70,15 +71,10 @@ class Codex(Harness):
                 target=Path("archived_sessions"),
                 patterns=_ROLLOUT_PATTERNS,
             ),
-            Source(
-                path=codex_dir / "history.jsonl",
-                target=Path("history.jsonl"),
-                patterns=("*.jsonl",),
-            ),
+            Source(path=codex_dir / "history.jsonl", target=Path("history.jsonl")),
             Source(
                 path=codex_dir / "session_index.jsonl",
                 target=Path("session_index.jsonl"),
-                patterns=("*.jsonl",),
             ),
         )
 

@@ -6,41 +6,41 @@ which the shared Pi-format reader understands.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
-from sessiontrove.harness import (
-    Harness,
-    JsonObject,
-    SessionRef,
-    Source,
-    resolve_directory,
-)
+from sessiontrove.harness import Harness, Host, JsonObject, SessionRef, Source
 from sessiontrove.harnesses import _pi_format
 
 _TEMPORARY_PATTERNS = ("*.lock", "*.tmp")
 
 
 class Omp(Harness):
-    """Session directories of OMP and the media blobs that sessions reference."""
+    """Session directories of OMP and the media blobs that sessions reference.
+
+    OMP is a fork of Pi and reads the same two variables as Pi. When one of
+    them is set, Pi and OMP store their sessions in the same directory, and
+    both harnesses archive that directory.
+    """
 
     name = "omp"
 
-    def sources(self, home: Path, environ: Mapping[str, str]) -> Sequence[Source]:
-        agent_dir = resolve_directory(
-            environ, "PI_CODING_AGENT_DIR", home / ".omp/agent"
+    def sources(self, host: Host) -> Sequence[Source]:
+        agent_dir = host.resolve_directory(
+            "PI_CODING_AGENT_DIR", host.home / ".omp/agent"
+        )
+        sessions_dir = host.resolve_directory(
+            "PI_CODING_AGENT_SESSION_DIR", agent_dir / "sessions"
         )
         return (
             Source(
-                path=agent_dir / "sessions",
+                path=sessions_dir,
                 target=Path("sessions"),
-                patterns=("*",),
                 exclude_patterns=_TEMPORARY_PATTERNS,
             ),
             Source(
                 path=agent_dir / "blobs",
                 target=Path("blobs"),
-                patterns=("*",),
                 exclude_patterns=_TEMPORARY_PATTERNS,
             ),
         )

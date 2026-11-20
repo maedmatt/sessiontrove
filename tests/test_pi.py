@@ -6,8 +6,10 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+
 from sessiontrove.archive import archive
-from sessiontrove.harness import SessionRef
+from sessiontrove.harness import Host, SessionRef
 from sessiontrove.harnesses.pi import HARNESS
 
 HEADER = {
@@ -38,6 +40,24 @@ def message(id: str, parent: str | None, role: str, content: list, **extra) -> d
     }
 
 
+@pytest.mark.parametrize(
+    ("environ", "expected"),
+    [
+        ({}, "home/.pi/agent/sessions"),
+        ({"PI_CODING_AGENT_DIR": "{tmp}/agent"}, "agent/sessions"),
+        ({"PI_CODING_AGENT_SESSION_DIR": "{tmp}/elsewhere"}, "elsewhere"),
+    ],
+)
+def test_sources_honor_the_directory_variables(
+    tmp_path: Path, environ: dict[str, str], expected: str
+) -> None:
+    """The agent directory and the session directory can each be moved."""
+    environ = {key: value.format(tmp=tmp_path) for key, value in environ.items()}
+    host = Host(home=tmp_path / "home", environ=environ)
+
+    assert [source.path for source in HARNESS.sources(host)] == [tmp_path / expected]
+
+
 def test_archives_sessions_only(
     tmp_path: Path,
     machine: str,
@@ -50,9 +70,9 @@ def test_archives_sessions_only(
     write(home / ".pi/agent/settings.json", "not a conversation")
     destination = tmp_path / "archive"
 
-    num_copied = archive(destination, machine, (HARNESS,), home=home, environ={})
+    report = archive(destination, machine, (HARNESS,), host=Host(home=home))
 
-    assert num_copied == {"pi": 1}
+    assert report.num_copied == {"pi": 1}
     assert list_files(destination / machine / "pi") == {
         "sessions/project/session.jsonl"
     }

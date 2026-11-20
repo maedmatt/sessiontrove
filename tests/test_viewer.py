@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Generator, Iterator, Mapping, Sequence
+from collections.abc import Generator, Iterator, Sequence
 from contextlib import contextmanager
 from http.client import HTTPConnection
 from pathlib import Path
@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 import pytest
 
-from sessiontrove.harness import Harness, JsonObject, SessionRef, Source
+from sessiontrove.harness import Harness, Host, JsonObject, SessionRef, Source
 from sessiontrove.viewer import ViewerServer
 
 SESSION_LINES = [
@@ -93,7 +93,7 @@ class NotesHarness(Harness):
 
     name = "notes"
 
-    def sources(self, home: Path, environ: Mapping[str, str]) -> Sequence[Source]:
+    def sources(self, host: Host) -> Sequence[Source]:
         return ()
 
     def find(self, root: Path) -> list[tuple[JsonObject, SessionRef]]:

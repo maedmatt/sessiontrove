@@ -15,16 +15,16 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
 from sessiontrove.harness import (
     Harness,
+    Host,
     JsonObject,
     SessionRef,
     Source,
     list_machine_dirs,
-    resolve_directory,
 )
 from sessiontrove.harnesses import _pi_format
 from sessiontrove.harnesses._jsonl import parse_json_line
@@ -45,8 +45,10 @@ class OpenClaw(Harness):
 
     name = "openclaw"
 
-    def sources(self, home: Path, environ: Mapping[str, str]) -> Sequence[Source]:
-        state_dir = resolve_directory(environ, "OPENCLAW_STATE_DIR", home / ".openclaw")
+    def sources(self, host: Host) -> Sequence[Source]:
+        state_dir = host.resolve_directory(
+            "OPENCLAW_STATE_DIR", host.home / ".openclaw"
+        )
         agents_dir = state_dir / "agents"
         if not _is_real_directory(agents_dir):
             return ()
@@ -54,7 +56,6 @@ class OpenClaw(Harness):
             Source(
                 path=agent_dir / "sessions",
                 target=Path("agents") / agent_dir.name / "sessions",
-                patterns=("*",),
                 exclude_patterns=_TEMPORARY_PATTERNS,
             )
             for agent_dir in sorted(agents_dir.iterdir(), key=lambda path: path.name)
