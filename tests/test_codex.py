@@ -1,0 +1,34 @@
+"""Tests for the Codex harness."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+
+from sessiontrove.archive import archive
+from sessiontrove.harnesses.codex import HARNESS
+
+
+def test_archives_rollouts_and_history_only(
+    tmp_path: Path,
+    machine: str,
+    write: Callable[..., None],
+    list_files: Callable[[Path], set[str]],
+) -> None:
+    """Current and archived rollouts and the history are copied, secrets are not."""
+    home = tmp_path / "home"
+    write(home / ".codex/sessions/2026/08/24/rollout.jsonl")
+    write(home / ".codex/archived_sessions/archived.jsonl")
+    write(home / ".codex/history.jsonl", '{"text":"old prompt"}\n')
+    write(home / ".codex/session_index.jsonl", "not a conversation")
+    write(home / ".codex/auth.json", "secret")
+    destination = tmp_path / "archive"
+
+    num_copied = archive(destination, machine, (HARNESS,), home=home, environ={})
+
+    assert num_copied == {"codex": 3}
+    assert list_files(destination / machine / "codex") == {
+        "archived_sessions/archived.jsonl",
+        "history.jsonl",
+        "sessions/2026/08/24/rollout.jsonl",
+    }

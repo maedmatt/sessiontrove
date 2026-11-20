@@ -1,151 +1,134 @@
-"""Archive local coding-agent sessions."""
+"""Copy the session files of each harness into a per-machine archive."""
+
+from __future__ import annotations
 
 import fnmatch
 import os
 import re
 import shutil
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from sessiontrove.harness import Harness, Source
 
-@dataclass(frozen=True, slots=True)
-class Source:
-    agent: str
-    path: Path
-    target: Path
-    patterns: tuple[str, ...]
-    exclude_patterns: tuple[str, ...] = ()
+_SAFE_DIRECTORY_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
-_SAFE_MACHINE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+def archive(
+    destination: Path,
+    machine: str,
+    harnesses: Sequence[Harness],
+    *,
+    home: Path | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> dict[str, int]:
+    """Copy changed session files and return the number copied per harness.
 
+    Files go to ``destination/machine/<harness name>``. A file is copied when
+    its size or modification time differs from the archived copy. Nothing is
+    ever deleted from the archive. A harness without any session data on this
+    machine is left out of the result.
 
-def default_sources(
-    home: Path | None = None, environ: Mapping[str, str] | None = None
-) -> tuple[Source, ...]:
-    """Return the known session locations for the current user."""
-
+    Args:
+      destination: Archive directory, created with mode 0700 when missing.
+      machine: Directory name that keeps this machine apart from the others.
+      harnesses: Harnesses whose sessions are copied.
+      home: Home directory that the harnesses search. Defaults to the home of
+        the current user.
+      environ: Environment that the harnesses read. Defaults to ``os.environ``.
+    """
+    _check_directory_name("machine", machine)
+    for harness in harnesses:
+        _check_directory_name(f"harness name {harness.name!r}", harness.name)
     home = (home or Path.home()).expanduser()
     environ = os.environ if environ is None else environ
-    claude_home = Path(environ.get("CLAUDE_CONFIG_DIR", home / ".claude")).expanduser()
-    omp_override = environ.get("PI_CODING_AGENT_DIR", "").strip()
-    omp_home = Path(omp_override or home / ".omp/agent").expanduser()
-    openclaw_override = environ.get("OPENCLAW_STATE_DIR", "").strip()
-    openclaw_home = Path(openclaw_override or home / ".openclaw").expanduser()
-    openclaw_agents = openclaw_home / "agents"
-    openclaw_sources = []
-    if openclaw_agents.is_dir() and not openclaw_agents.is_symlink():
-        for agent_path in sorted(openclaw_agents.iterdir(), key=lambda path: path.name):
-            sessions = agent_path / "sessions"
-            if (
-                agent_path.is_dir()
-                and not agent_path.is_symlink()
-                and sessions.is_dir()
-                and not sessions.is_symlink()
-            ):
-                openclaw_sources.append(
-                    Source(
-                        "openclaw",
-                        sessions,
-                        Path("agents") / agent_path.name / "sessions",
-                        ("*",),
-                        ("*.lock", "*.tmp"),
-                    )
-                )
+    sources = [
+        (harness.name, source)
+        for harness in harnesses
+        for source in harness.sources(home, environ)
+    ]
+    destination = _absolute(destination)
+    for _, source in sources:
+        root = _absolute(source.path)
+        if root.is_dir() and (destination == root or destination.is_relative_to(root)):
+            raise ValueError(f"destination cannot be inside {root}")
 
-    return (
-        Source(
-            "claude-code",
-            claude_home / "projects",
-            Path("projects"),
-            ("*.jsonl", "agent-*.meta.json"),
-        ),
-        Source(
-            "claude-code",
-            claude_home / "history.jsonl",
-            Path("history.jsonl"),
-            ("*.jsonl",),
-        ),
-        Source("codex", home / ".codex/sessions", Path("sessions"), ("*.jsonl",)),
-        Source(
-            "codex",
-            home / ".codex/archived_sessions",
-            Path("archived_sessions"),
-            ("*.jsonl",),
-        ),
-        Source(
-            "codex",
-            home / ".codex/history.jsonl",
-            Path("history.jsonl"),
-            ("*.jsonl",),
-        ),
-        Source(
-            "pi",
-            home / ".pi/agent/sessions",
-            Path("sessions"),
-            ("*.jsonl",),
-        ),
-        Source(
-            "omp",
-            omp_home / "sessions",
-            Path("sessions"),
-            ("*",),
-            ("*.lock", "*.tmp"),
-        ),
-        Source(
-            "omp",
-            omp_home / "blobs",
-            Path("blobs"),
-            ("*",),
-            ("*.lock", "*.tmp"),
-        ),
-        *openclaw_sources,
-    )
+    machine_dir = _create_machine_dir(destination, machine)
+    num_copied: dict[str, int] = {}
+    for name, source in sources:
+        if not _absolute(source.path).exists():
+            continue
+        num_copied.setdefault(name, 0)
+        for path, relative in _list_files(source):
+            num_copied[name] += _copy(path, machine_dir / name / relative)
+    return num_copied
+
+
+def _check_directory_name(label: str, name: str) -> None:
+    """Raise unless ``name`` is safe to use as a single directory name."""
+    if not _SAFE_DIRECTORY_NAME.fullmatch(name):
+        raise ValueError(
+            f"{label} must contain only letters, numbers, dots, dashes, and underscores"
+        )
 
 
 def _absolute(path: Path) -> Path:
+    """Return ``path`` as an absolute path without resolving symlinks."""
     return Path(os.path.abspath(path.expanduser()))
 
 
-def _matches(relative: Path, source: Source) -> bool:
-    return any(
-        fnmatch.fnmatch(relative.name, pattern) for pattern in source.patterns
-    ) and not any(
-        fnmatch.fnmatch(relative.name, pattern) for pattern in source.exclude_patterns
+def _create_machine_dir(destination: Path, machine: str) -> Path:
+    """Create the archive and machine directories, readable by the owner only."""
+    destination.mkdir(parents=True, exist_ok=True)
+    os.chmod(destination, 0o700)
+    machine_dir = destination / machine
+    machine_dir.mkdir(exist_ok=True)
+    os.chmod(machine_dir, 0o700)
+    return machine_dir
+
+
+def _matches(filename: str, source: Source) -> bool:
+    """Return whether the patterns of ``source`` select ``filename``."""
+    is_included = any(fnmatch.fnmatch(filename, glob) for glob in source.patterns)
+    is_excluded = any(
+        fnmatch.fnmatch(filename, glob) for glob in source.exclude_patterns
     )
+    return is_included and not is_excluded
 
 
-def _files(source: Source) -> list[tuple[Path, Path]]:
+def _list_files(source: Source) -> list[tuple[Path, Path]]:
+    """Return ``(file, archive location)`` pairs for the files of one source.
+
+    The archive location is relative to the directory of the harness. Symlinks
+    are skipped, both as files and as directories.
+    """
     root = _absolute(source.path)
     if root.is_symlink():
         return []
     if root.is_file():
-        relative = Path(root.name)
-        return [(root, source.target)] if _matches(relative, source) else []
+        return [(root, source.target)] if _matches(root.name, source) else []
     if not root.is_dir():
         return []
 
-    selected = []
-    for directory, names, filenames in os.walk(root, followlinks=False):
+    selected: list[tuple[Path, Path]] = []
+    for directory, dirnames, filenames in os.walk(root, followlinks=False):
         current = Path(directory)
-        names[:] = sorted(name for name in names if not (current / name).is_symlink())
+        # Assigning in place stops os.walk from descending into symlinks.
+        dirnames[:] = sorted(
+            name for name in dirnames if not (current / name).is_symlink()
+        )
         for filename in sorted(filenames):
             path = current / filename
             if path.is_symlink() or not path.is_file():
                 continue
-            relative = path.relative_to(root)
-            if _matches(relative, source):
-                selected.append((path, source.target / relative))
+            if _matches(filename, source):
+                selected.append((path, source.target / path.relative_to(root)))
     return selected
 
 
-def _prepare(destination: Path) -> None:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-
-
-def _unchanged(source: Path, destination: Path) -> bool:
+def _is_unchanged(source: Path, destination: Path) -> bool:
+    """Return whether the archived copy has the size and mtime of the source."""
     if destination.is_symlink() or not destination.is_file():
         return False
     left = source.stat(follow_symlinks=False)
@@ -154,9 +137,14 @@ def _unchanged(source: Path, destination: Path) -> bool:
 
 
 def _copy(source: Path, destination: Path) -> bool:
-    if _unchanged(source, destination):
+    """Copy one file with mode 0600 and return whether a copy was made.
+
+    The file is written under a temporary name and then renamed, so an
+    interrupted run never leaves a partial file under the final name.
+    """
+    if _is_unchanged(source, destination):
         return False
-    _prepare(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
     temporary: str | None = None
     try:
         with NamedTemporaryFile(
@@ -171,38 +159,3 @@ def _copy(source: Path, destination: Path) -> bool:
     finally:
         if temporary is not None:
             Path(temporary).unlink(missing_ok=True)
-
-
-def archive(
-    destination: Path,
-    machine: str,
-    sources: Sequence[Source] | None = None,
-) -> dict[str, int]:
-    """Archive changed session files under one machine directory."""
-
-    if not _SAFE_MACHINE.fullmatch(machine):
-        raise ValueError(
-            "machine must contain only letters, numbers, dots, dashes, and underscores"
-        )
-    destination = _absolute(destination)
-    sources = default_sources() if sources is None else sources
-    for source in sources:
-        root = _absolute(source.path)
-        if root.is_dir() and (destination == root or destination.is_relative_to(root)):
-            raise ValueError(f"destination cannot be inside {root}")
-
-    destination.mkdir(parents=True, exist_ok=True)
-    os.chmod(destination, 0o700)
-    machine_destination = destination / machine
-    machine_destination.mkdir(exist_ok=True)
-    os.chmod(machine_destination, 0o700)
-
-    results: dict[str, int] = {}
-    for source in sources:
-        if not _absolute(source.path).exists():
-            continue
-        results.setdefault(source.agent, 0)
-        for path, relative in _files(source):
-            target = machine_destination / source.agent / relative
-            results[source.agent] += _copy(path, target)
-    return results
