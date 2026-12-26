@@ -39,7 +39,7 @@ sessiontrove archive
 
 The machine name creates a stable top-level directory, such as `agent-sessions/macbookpro-m4`, so several computers can share one archive. Use the same name on every run; without `--machine`, the hostname is used. Missing agents are skipped automatically. Archive directories use mode `0700`, and copied files use `0600`.
 
-`--dry-run` counts the files a run would copy and writes nothing. `--harness codex` archives one agent only and can be repeated. `--json` prints the report as JSON. A file that cannot be read is reported on stderr and the run continues with the rest; the exit code is then `1`.
+`--dry-run` counts the files a run would copy and writes nothing. `--agent codex` archives one agent only and can be repeated. `--json` prints the report as JSON. A file that cannot be read is reported on stderr and the run continues with the rest; the exit code is then `1`.
 
 `uv tool upgrade sessiontrove` updates an installed copy. From a clone of this repository, `uv run sessiontrove ...` runs it without installing, and `uv tool install --reinstall .` installs your local changes.
 

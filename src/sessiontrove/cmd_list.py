@@ -3,18 +3,16 @@
 from __future__ import annotations
 
 import os
-import sys
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from sessiontrove.archive_query import (
     IndexedSession,
-    filter_sessions,
-    format_freshness_warning,
-    load_indexed_sessions,
-    require_archive_dir,
-    resolve_archive_path,
+    check_non_negative,
+    emit_freshness_warning,
+    error_exit_code,
+    load_filtered_archive,
 )
 from sessiontrove.harness import Harness
 from sessiontrove.registry import load_harnesses
@@ -42,57 +40,45 @@ def run_list(
     limit: int,
     as_json: bool,
 ) -> int:
-    """List recent archived sessions, newest first, and return the exit code."""
-    if limit < 0:
-        print(
-            f"error: --limit must be 0 or greater, got {limit}. Use 0 for no limit.",
-            file=sys.stderr,
-        )
-        return 1
+    """List recent archived sessions, newest activity first, and return exit code."""
     try:
-        root = require_archive_dir(resolve_archive_path(explicit_archive))
-        indexed, harnesses = load_indexed_sessions(root)
-        filtered = filter_sessions(
-            indexed,
-            agents=agents,
-            project=project,
-            since=since,
-            known_agents=tuple(harnesses),
+        check_non_negative("--limit", limit)
+        loaded = load_filtered_archive(
+            explicit_archive, agents=agents, project=project, since=since
         )
     except (OSError, ValueError) as error:
-        print(f"error: {error}", file=sys.stderr)
-        return 1
+        return error_exit_code(error)
 
-    shown = filtered[:limit] if limit > 0 else filtered
-    turn_counts = _count_turns_many(shown, harnesses)
+    shown = loaded.filtered[:limit] if limit > 0 else loaded.filtered
+    turn_counts = _count_turns_many(shown, loaded.harnesses)
     has_filters = bool(agents or project or since)
     next_cmd = _next_command(
         shown, has_filters=has_filters, explicit_archive=explicit_archive
     )
     if as_json:
-        _print_json(root, indexed, filtered, shown, turn_counts, next_cmd)
+        _print_json(
+            loaded.root, loaded.indexed, loaded.filtered, shown, turn_counts, next_cmd
+        )
     else:
         _print_text(
-            root,
-            indexed,
-            filtered,
+            loaded.root,
+            loaded.indexed,
+            loaded.filtered,
             shown,
             turn_counts,
             next_cmd,
             has_filters=has_filters,
         )
-    warning = format_freshness_warning(
-        root, [item.session for item in indexed], explicit_archive=explicit_archive
+    emit_freshness_warning(
+        loaded.root, loaded.indexed, explicit_archive=explicit_archive
     )
-    if warning is not None:
-        print(warning, file=sys.stderr)
     return 0
 
 
 def _count_turns_many(
     items: Sequence[IndexedSession], harnesses: Mapping[str, Harness]
 ) -> list[int | None]:
-    """Count user-started turns for each displayed session."""
+    """Count turns for each displayed session."""
     if not items:
         return []
     if len(items) < _PARALLEL_THRESHOLD:
@@ -169,7 +155,7 @@ def _print_text(
     for item, num_turns in zip(shown, turn_counts, strict=True):
         session = item.session
         short_id = sanitize_line(item.short_id)
-        date_str = format_timestamp(item.started_at, session.started)
+        date_str = format_timestamp(item.activity_at, item.activity_raw)
         agent = sanitize_line(session.agent or "-")
         turns_str = f"{num_turns}t" if num_turns is not None else "-"
         cwd = sanitize_line(session.cwd or "-")
@@ -209,6 +195,7 @@ def _print_json(
                 "agent": item.session.agent,
                 "machine": item.session.machine,
                 "started": item.session.started,
+                "updated": item.session.updated,
                 "cwd": item.session.cwd,
                 "title": item.session.title,
                 "preview": item.session.preview,

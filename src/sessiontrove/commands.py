@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, cast
 
 import tyro
 from tyro.conf import (
@@ -19,33 +19,41 @@ from tyro.conf import (
 
 from sessiontrove.text_format import DEFAULT_MAX_CHARS
 
+SUBCOMMAND_SUMMARIES: dict[str, str] = {
+    "archive": "Copy new and changed coding-agent sessions into the archive.",
+    "list": "List recent archived sessions, newest activity first.",
+    "search": "Search archived sessions and print matching turns with snippets.",
+    "show": "Show the conversation of one archived session.",
+    "view": "Browse an archive read-only in the web viewer.",
+}
+
 SUBCOMMAND_DESCRIPTIONS: dict[str, str] = {
     "archive": (
-        "Copy new and changed coding-agent sessions into the archive.\n\n"
+        f"{SUBCOMMAND_SUMMARIES['archive']}\n\n"
         "Examples:\n"
         "  sessiontrove archive\n"
-        "  sessiontrove archive --harness codex --dry-run"
+        "  sessiontrove archive --agent codex --dry-run"
     ),
     "list": (
-        "List recent archived sessions, newest first.\n\n"
+        f"{SUBCOMMAND_SUMMARIES['list']}\n\n"
         "Examples:\n"
         "  sessiontrove list --limit 10\n"
         "  sessiontrove list --agent codex --since 7d"
     ),
     "search": (
-        "Search archived sessions and print matching turns with snippets.\n\n"
+        f"{SUBCOMMAND_SUMMARIES['search']}\n\n"
         "Examples:\n"
         '  sessiontrove search "rate limit" --since 30d\n'
         '  sessiontrove search "pytest failed" --tools --project .'
     ),
     "show": (
-        "Show the conversation of one archived session.\n\n"
+        f"{SUBCOMMAND_SUMMARIES['show']}\n\n"
         "Examples:\n"
         "  sessiontrove show a1b2c3d4\n"
         "  sessiontrove show a1b2c3d4 --turns 12-15 --tools"
     ),
     "view": (
-        "Browse an archive read-only in the web viewer.\n\n"
+        f"{SUBCOMMAND_SUMMARIES['view']}\n\n"
         "Examples:\n"
         "  sessiontrove view\n"
         "  sessiontrove view --port 8123 --no-browser"
@@ -57,13 +65,14 @@ _ROOT_DESCRIPTION = (
     "Run 'sessiontrove --skill' for agent instructions or "
     "'sessiontrove --version' for the version."
 )
+_TYRO_CONFIG = (FlagCreatePairsOff, PositionalMetavarFromFieldName)
 
 
 @dataclass(frozen=True, kw_only=True)
 class ArchiveOptions:
     """Shared archive location option accepted by every command."""
 
-    archive: Annotated[Path | None, arg(metavar="PATH")] = None
+    archive: Annotated[Path | None, arg(metavar="PATH", help_behavior_hint="")] = None
     """Archive directory (default: SESSIONTROVE_ARCHIVE or ~/.sessiontrove)."""
 
 
@@ -71,19 +80,21 @@ class ArchiveOptions:
 class FilterOptions(ArchiveOptions):
     """Shared filtering and output options for ``list`` and ``search``."""
 
-    agent: Annotated[tuple[str, ...], UseAppendAction, arg(metavar="NAME")] = ()
+    agent: Annotated[
+        tuple[str, ...], UseAppendAction, arg(metavar="NAME", help_behavior_hint="")
+    ] = ()
     """Filter by agent name. Repeat for several."""
 
-    project: Annotated[str | None, arg(metavar="TEXT")] = None
+    project: Annotated[str | None, arg(metavar="TEXT", help_behavior_hint="")] = None
     """Filter by working directory (substring, '.', or resolved path)."""
 
-    since: Annotated[str | None, arg(metavar="WHEN")] = None
-    """Only sessions since a duration or date (e.g. 7d, 24h, 2026-12-01)."""
+    since: Annotated[str | None, arg(metavar="WHEN", help_behavior_hint="")] = None
+    """Only sessions active since a duration or date (e.g. 7d, 24h, 2026-12-01)."""
 
     limit: Annotated[int, arg(metavar="N")] = 20
     """Maximum results to show (0 for no limit)."""
 
-    json: bool = False
+    json: Annotated[bool, arg(help_behavior_hint="")] = False
     """Print JSON instead of text."""
 
 
@@ -91,22 +102,24 @@ class FilterOptions(ArchiveOptions):
 class ArchiveCommand(ArchiveOptions):
     """Copy new and changed sessions into the archive."""
 
-    machine: Annotated[str | None, arg(metavar="NAME")] = None
+    machine: Annotated[str | None, arg(metavar="NAME", help_behavior_hint="")] = None
     """Directory name for this machine in the archive (default: the hostname)."""
 
-    harness: Annotated[tuple[str, ...], UseAppendAction, arg(metavar="NAME")] = ()
-    """Archive only this harness. Repeat for several (default: all)."""
+    agent: Annotated[
+        tuple[str, ...], UseAppendAction, arg(metavar="NAME", help_behavior_hint="")
+    ] = ()
+    """Archive only this agent. Repeat for several (default: all)."""
 
-    dry_run: bool = False
+    dry_run: Annotated[bool, arg(help_behavior_hint="")] = False
     """Count the files a run would copy without writing anything."""
 
-    json: bool = False
+    json: Annotated[bool, arg(help_behavior_hint="")] = False
     """Print JSON instead of text."""
 
 
 @dataclass(frozen=True, kw_only=True)
 class ListCommand(FilterOptions):
-    """List recent archived sessions, newest first."""
+    """List recent archived sessions, newest activity first."""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -116,7 +129,7 @@ class SearchCommand(FilterOptions):
     text: Positional[str]
     """Words to match in any order; put double quotes around a phrase."""
 
-    tools: bool = False
+    tools: Annotated[bool, arg(help_behavior_hint="")] = False
     """Also search tool calls and tool output."""
 
 
@@ -127,22 +140,22 @@ class ShowCommand(ArchiveOptions):
     id: Positional[str]
     """Short session id, full native id, or any unique part of it."""
 
-    turns: Annotated[str | None, arg(metavar="RANGE")] = None
+    turns: Annotated[str | None, arg(metavar="RANGE", help_behavior_hint="")] = None
     """Turn number or range to show (e.g. 12, 12-15, 12-, -5)."""
 
-    tools: bool = False
+    tools: Annotated[bool, arg(help_behavior_hint="")] = False
     """Include tool calls and tool output."""
 
-    reasoning: bool = False
+    reasoning: Annotated[bool, arg(help_behavior_hint="")] = False
     """Include model reasoning blocks."""
 
-    full: bool = False
+    full: Annotated[bool, arg(help_behavior_hint="")] = False
     """Do not truncate tool inputs and outputs to 1000 characters."""
 
     max_chars: Annotated[int, arg(metavar="N")] = DEFAULT_MAX_CHARS
     """Stop after about N characters at a turn boundary (0 for all)."""
 
-    json: bool = False
+    json: Annotated[bool, arg(help_behavior_hint="")] = False
     """Print JSON instead of text."""
 
 
@@ -153,40 +166,59 @@ class ViewCommand(ArchiveOptions):
     port: Annotated[int, arg(metavar="PORT")] = 0
     """Port on 127.0.0.1 (0 picks an open port)."""
 
-    no_browser: bool = False
+    no_browser: Annotated[bool, arg(help_behavior_hint="")] = False
     """Print the URL without opening a browser."""
 
 
 type Command = (
     Annotated[
         ArchiveCommand,
-        subcommand("archive", description=SUBCOMMAND_DESCRIPTIONS["archive"]),
+        subcommand("archive", description=SUBCOMMAND_SUMMARIES["archive"]),
     ]
     | Annotated[
         ListCommand,
-        subcommand("list", description=SUBCOMMAND_DESCRIPTIONS["list"]),
+        subcommand("list", description=SUBCOMMAND_SUMMARIES["list"]),
     ]
     | Annotated[
         SearchCommand,
-        subcommand("search", description=SUBCOMMAND_DESCRIPTIONS["search"]),
+        subcommand("search", description=SUBCOMMAND_SUMMARIES["search"]),
     ]
     | Annotated[
         ShowCommand,
-        subcommand("show", description=SUBCOMMAND_DESCRIPTIONS["show"]),
+        subcommand("show", description=SUBCOMMAND_SUMMARIES["show"]),
     ]
     | Annotated[
         ViewCommand,
-        subcommand("view", description=SUBCOMMAND_DESCRIPTIONS["view"]),
+        subcommand("view", description=SUBCOMMAND_SUMMARIES["view"]),
     ]
 )
+
+_SUBCOMMAND_TYPES: dict[str, type[ArchiveOptions]] = {
+    "archive": ArchiveCommand,
+    "list": ListCommand,
+    "search": SearchCommand,
+    "show": ShowCommand,
+    "view": ViewCommand,
+}
 
 
 def parse_command(argv: Sequence[str]) -> Command:
     """Parse ``argv`` into one typed command dataclass using tyro."""
+    args = list(argv)
+    if args and args[0] in _SUBCOMMAND_TYPES:
+        name = args[0]
+        parsed = tyro.cli(
+            _SUBCOMMAND_TYPES[name],
+            args=args[1:],
+            prog=f"sessiontrove {name}",
+            description=SUBCOMMAND_DESCRIPTIONS[name],
+            config=_TYRO_CONFIG,
+        )
+        return cast(Command, parsed)
     return tyro.cli(
         Command,
-        args=list(argv),
+        args=args,
         prog="sessiontrove",
         description=_ROOT_DESCRIPTION,
-        config=(FlagCreatePairsOff, PositionalMetavarFromFieldName),
+        config=_TYRO_CONFIG,
     )

@@ -67,6 +67,10 @@ def test_list_orders_newest_first_counts_turns_and_prints_next(
         cwd="/work/alpha",
         messages=[("user", "older prompt"), ("assistant", "older reply")],
     )
+    os.utime(
+        archive / "laptop/pi/sessions/proj/old.jsonl",
+        (1_796_896_800.0, 1_796_896_800.0),
+    )
     _write_pi(
         archive,
         "new.jsonl",
@@ -78,6 +82,10 @@ def test_list_orders_newest_first_counts_turns_and_prints_next(
             ("assistant", "reply 1"),
             ("user", "second turn"),
         ],
+    )
+    os.utime(
+        archive / "laptop/pi/sessions/proj/new.jsonl",
+        (1_797_604_200.0, 1_797_604_200.0),
     )
 
     code = run_list(

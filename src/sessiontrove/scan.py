@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from sessiontrove.harness import Harness
+from sessiontrove.harnesses._common import timestamp_from_epoch
 from sessiontrove.records import Session
 
 
@@ -59,12 +60,14 @@ def scan_archive(root: Path, harnesses: Sequence[Harness]) -> list[Session]:
                         if session.key
                         else relative
                     )
+                    updated = session.updated or _file_updated(session.path)
                     found.append(
                         replace(
                             session,
                             id=session_id,
                             agent=harness.name,
                             machine=machine,
+                            updated=updated,
                         )
                     )
         except Exception as error:
@@ -86,3 +89,12 @@ def _harness_store_dirs(
         store_dir = base / harness.name
         if not store_dir.is_symlink() and store_dir.is_dir():
             yield machine, store_dir
+
+
+def _file_updated(path: Path) -> str | None:
+    """Return the ISO 8601 UTC modification time of ``path``, or None."""
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return None
+    return timestamp_from_epoch(mtime)

@@ -9,9 +9,13 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from sessiontrove.archive import ArchiveReport, archive
-from sessiontrove.archive_query import resolve_archive_path
-from sessiontrove.harness import check_directory_name
-from sessiontrove.registry import load_harnesses, select_harnesses
+from sessiontrove.archive_query import (
+    UsageError,
+    error_exit_code,
+    resolve_archive_path,
+)
+from sessiontrove.harness import Harness, check_directory_name
+from sessiontrove.registry import load_harnesses
 from sessiontrove.text_format import encode_json, format_cli_command
 
 
@@ -19,21 +23,19 @@ def run_archive(
     *,
     explicit_archive: Path | None,
     machine: str | None,
-    harness_names: Sequence[str],
+    agent_names: Sequence[str],
     dry_run: bool,
     as_json: bool,
 ) -> int:
-    """Archive selected harnesses, print the outcome, and return the exit code."""
+    """Archive selected agents, print the outcome, and return the exit code."""
     exit_on_termination_signals()
     destination = resolve_archive_path(explicit_archive)
-    selected_names = list(harness_names) if harness_names else None
     try:
-        harnesses = select_harnesses(load_harnesses(), selected_names)
-        machine_name = read_hostname() if machine is None else machine
+        harnesses = _select_agents(load_harnesses(), agent_names)
+        machine_name = _resolve_machine(machine)
         report = archive(destination, machine_name, harnesses, dry_run=dry_run)
     except (OSError, ValueError) as error:
-        print(f"error: {error}", file=sys.stderr)
-        return 1
+        return error_exit_code(error)
     if as_json:
         return _print_json_report(
             destination, report, dry_run=dry_run, explicit_archive=explicit_archive
@@ -65,8 +67,35 @@ def read_hostname() -> str:
     return hostname
 
 
+def _resolve_machine(machine: str | None) -> str:
+    """Validate explicit ``--machine`` (exit 2) or read the local hostname."""
+    if machine is None:
+        return read_hostname()
+    try:
+        check_directory_name("machine", machine)
+    except ValueError as error:
+        raise UsageError(str(error)) from None
+    return machine
+
+
+def _select_agents(
+    harnesses: tuple[Harness, ...], names: Sequence[str]
+) -> tuple[Harness, ...]:
+    """Select harnesses by ``--agent`` name, raising :class:`UsageError` on unknown."""
+    if not names:
+        return harnesses
+    known = {harness.name: harness for harness in harnesses}
+    unknown = sorted(set(names) - set(known))
+    if unknown:
+        available = ", ".join(sorted(known))
+        raise UsageError(
+            f"unknown agent: {', '.join(unknown)}. Available agents: {available}."
+        )
+    return tuple(known[name] for name in sorted(set(names)))
+
+
 def _print_text_report(report: ArchiveReport, *, dry_run: bool) -> int:
-    """Print one line per harness, then warnings and failures, and return the code."""
+    """Print one line per agent, then warnings and failures, and return the code."""
     for warning in report.warnings:
         print(f"warning: {warning}", file=sys.stderr)
     for failure in report.failures:
@@ -114,7 +143,7 @@ def _print_json_report(
         "archive": str(destination),
         "machine_dir": str(report.machine_dir),
         "dry_run": dry_run,
-        "harnesses": {
+        "agents": {
             name: {
                 "updated": count,
                 "previous_kept": report.num_previous_kept.get(name, 0),
@@ -124,7 +153,7 @@ def _print_json_report(
         "warnings": list(report.warnings),
         "failures": [
             {
-                "harness": failure.harness,
+                "agent": failure.harness,
                 "path": str(failure.path) if failure.path else None,
                 "reason": failure.reason,
             }

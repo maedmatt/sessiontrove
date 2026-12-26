@@ -9,8 +9,6 @@ before the server sends the file.
 from __future__ import annotations
 
 import errno
-import json
-import math
 import os
 import threading
 import time
@@ -26,6 +24,7 @@ from sessiontrove.harness import Asset, Harness
 from sessiontrove.records import Session, to_json
 from sessiontrove.registry import load_harnesses
 from sessiontrove.scan import scan_archive
+from sessiontrove.text_format import encode_json
 
 _WRITE_CHUNK_BYTES = 65536
 _ENOBUFS_BACKOFF_S = 0.01
@@ -76,7 +75,8 @@ class ViewerServer(ThreadingHTTPServer):
         found = scan_archive(self.root, self._harnesses)
         found.sort(
             key=lambda session: (
-                session.started if isinstance(session.started, str) else ""
+                session.updated or session.started or "",
+                session.started or "",
             ),
             reverse=True,
         )
@@ -195,7 +195,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(200, content_type, data)
 
     def _send_json(self, payload: dict[str, Any] | list[dict[str, Any]]) -> None:
-        self._send(200, "application/json", _encode_json(payload))
+        self._send(200, "application/json", encode_json(payload, indent=None).encode())
 
     def _send_not_found(self) -> None:
         self._send(404, "text/plain; charset=utf-8", b"not found")
@@ -211,25 +211,6 @@ class _Handler(BaseHTTPRequestHandler):
         for name, value in _SECURITY_HEADERS.items():
             self.send_header(name, value)
         self.end_headers()
-
-
-def _encode_json(payload: Any) -> bytes:
-    """Encode ``payload`` as strict JSON, turning non-finite floats into null."""
-    try:
-        return json.dumps(payload, allow_nan=False).encode()
-    except ValueError:
-        return json.dumps(_replace_non_finite(payload), allow_nan=False).encode()
-
-
-def _replace_non_finite(value: Any) -> Any:
-    """Replace ``NaN`` and ``Infinity`` floats recursively with None."""
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    if isinstance(value, dict):
-        return {key: _replace_non_finite(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_replace_non_finite(item) for item in value]
-    return value
 
 
 class _ByteSender(Protocol):

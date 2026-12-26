@@ -78,7 +78,8 @@ class OpenCode(Harness):
         try:
             with open_sqlite_readonly(db_path) as connection:
                 rows = connection.execute(
-                    "SELECT id, parent_id, directory, title, time_created FROM session"
+                    "SELECT id, parent_id, directory, title, time_created, "
+                    "time_updated FROM session"
                 ).fetchall()
                 previews = _read_previews(connection)
         except OSError, sqlite3.Error:
@@ -147,7 +148,7 @@ def _summarize_row(
     db_path: Path, row: tuple[Any, ...], previews: dict[str, str]
 ) -> Session | None:
     """Return the session row for one ``session`` table record, or None."""
-    session_id, parent_id, directory, title, time_created = row
+    session_id, parent_id, directory, title, time_created, time_updated = row
     if not isinstance(session_id, str) or not session_id or parent_id:
         return None
     return Session(
@@ -158,6 +159,7 @@ def _summarize_row(
         title=non_empty_str(title),
         preview=previews.get(session_id, ""),
         started=timestamp_from_epoch(time_created, milliseconds=True),
+        updated=timestamp_from_epoch(time_updated, milliseconds=True),
         cwd=non_empty_str(directory),
     )
 

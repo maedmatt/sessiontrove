@@ -160,6 +160,7 @@ def _summarize(shard: Path, conversation_id: str, conversation: JsonObject) -> S
         title=non_empty_str(conversation.get("title")),
         preview=_read_preview(conversation),
         started=timestamp_from_epoch(conversation.get("create_time")),
+        updated=timestamp_from_epoch(conversation.get("update_time")),
     )
 
 

@@ -101,12 +101,12 @@ def format_cli_command(
     return " ".join(shlex.quote(token) for token in tokens)
 
 
-def encode_json(payload: Any) -> str:
+def encode_json(payload: Any, *, indent: int | None = 2) -> str:
     """Serialize ``payload`` as strict JSON, replacing non-finite floats with null."""
     try:
-        return json.dumps(payload, allow_nan=False, indent=2)
+        return json.dumps(payload, allow_nan=False, indent=indent)
     except ValueError:
-        return json.dumps(_replace_non_finite(payload), allow_nan=False, indent=2)
+        return json.dumps(_replace_non_finite(payload), allow_nan=False, indent=indent)
 
 
 def _replace_non_finite(value: Any) -> Any:

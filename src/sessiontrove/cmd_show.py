@@ -6,11 +6,15 @@ import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from sessiontrove.archive_query import (
     AmbiguousSessionError,
     IndexedSession,
-    format_freshness_warning,
+    UsageError,
+    check_non_negative,
+    emit_freshness_warning,
+    error_exit_code,
     load_indexed_sessions,
     require_archive_dir,
     resolve_archive_path,
@@ -51,6 +55,7 @@ class _ShowConfig:
     turn_range: TurnRange | None
     render: RenderOptions
     max_chars: int
+    as_json: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,15 +79,9 @@ def run_show(
     as_json: bool,
 ) -> int:
     """Show one archived session within ``max_chars`` and return the exit code."""
-    if max_chars < 0:
-        print(
-            f"error: --max-chars must be 0 or greater, got {max_chars}. "
-            "Use 0 for no limit.",
-            file=sys.stderr,
-        )
-        return 1
     try:
-        turn_range = parse_turn_range(turns_spec) if turns_spec is not None else None
+        check_non_negative("--max-chars", max_chars)
+        turn_range = _parse_turns(turns_spec)
         root = require_archive_dir(resolve_archive_path(explicit_archive))
         indexed, harnesses = load_indexed_sessions(root)
         target = resolve_session_id(session_query, indexed)
@@ -90,21 +89,19 @@ def run_show(
         _print_ambiguous_error(error, explicit_archive=explicit_archive)
         return 1
     except (OSError, ValueError) as error:
-        print(f"error: {error}", file=sys.stderr)
-        return 1
+        return error_exit_code(error)
 
     harness = harnesses.get(target.session.agent or "")
     if harness is None:
-        print(
-            f"error: no reader registered for agent {target.session.agent!r}.",
-            file=sys.stderr,
+        return error_exit_code(
+            ValueError(f"no reader registered for agent {target.session.agent!r}.")
         )
-        return 1
     try:
         transcript = harness.parse(target.session)
     except OSError as error:
-        print(f"error: cannot read session {target.short_id}: {error}", file=sys.stderr)
-        return 1
+        return error_exit_code(
+            OSError(f"cannot read session {target.short_id}: {error}")
+        )
 
     all_turns = group_turns(transcript.records)
     selected = select_turns(all_turns, turn_range)
@@ -119,28 +116,37 @@ def run_show(
         turn_range=turn_range,
         render=render_options,
         max_chars=max_chars,
+        as_json=as_json,
     )
     rendered = tuple(render_turn(turn, render_options) for turn in selected)
     header_lines = _format_header(target, total_turns)
     bounded = _fit_within_budget(
         rendered,
+        root=root,
         all_turns=all_turns,
         target=target,
+        total_turns=total_turns,
         config=config,
-        header_len=len("\n".join(header_lines)) + 2,
+        header_lines=header_lines,
     )
 
     if as_json:
-        _print_json(root, target, total_turns, bounded)
+        print(encode_json(_build_json_payload(root, target, total_turns, bounded)))
     else:
         _print_text(header_lines, bounded, total_turns=total_turns, config=config)
 
-    warning = format_freshness_warning(
-        root, [item.session for item in indexed], explicit_archive=explicit_archive
-    )
-    if warning is not None:
-        print(warning, file=sys.stderr)
+    emit_freshness_warning(root, indexed, explicit_archive=explicit_archive)
     return 0
+
+
+def _parse_turns(turns_spec: str | None) -> TurnRange | None:
+    """Parse ``--turns``, mapping invalid ranges to :class:`UsageError`."""
+    if turns_spec is None:
+        return None
+    try:
+        return parse_turn_range(turns_spec)
+    except ValueError as error:
+        raise UsageError(str(error)) from None
 
 
 def _print_ambiguous_error(
@@ -149,7 +155,7 @@ def _print_ambiguous_error(
     """Print ambiguous session candidates and an example ``show`` command."""
     print(f"error: {error}", file=sys.stderr)
     for candidate in error.candidates[:_MAX_AMBIGUOUS_CANDIDATES]:
-        date_str = format_timestamp(candidate.started_at, candidate.session.started)
+        date_str = format_timestamp(candidate.activity_at, candidate.activity_raw)
         agent = sanitize_line(candidate.session.agent or "-")
         cwd = sanitize_line(candidate.session.cwd or "-")
         print(
@@ -168,12 +174,13 @@ def _print_ambiguous_error(
 def _format_header(target: IndexedSession, total_turns: int) -> list[str]:
     """Build the sanitized header lines for one session."""
     session = target.session
-    date_str = format_timestamp(target.started_at, session.started)
+    started_str = format_timestamp(target.started_at, session.started)
+    updated_str = format_timestamp(target.activity_at, target.activity_raw)
     lines = [
         f"session: {sanitize_line(target.short_id)} "
         f"({sanitize_line(target.native_id)})",
         f"agent: {sanitize_line(session.agent or '-')}  "
-        f"started: {date_str}  turns: {total_turns}",
+        f"started: {started_str}  updated: {updated_str}  turns: {total_turns}",
         f"cwd: {sanitize_line(session.cwd or '-')}",
     ]
     if session.title:
@@ -184,10 +191,12 @@ def _format_header(target: IndexedSession, total_turns: int) -> list[str]:
 def _fit_within_budget(
     turns: Sequence[RenderedTurn],
     *,
+    root: Path,
     all_turns: Sequence[Turn],
     target: IndexedSession,
+    total_turns: int,
     config: _ShowConfig,
-    header_len: int,
+    header_lines: Sequence[str],
 ) -> _BoundedOutput:
     """Trim ``turns`` to ``config.max_chars`` at a turn or message boundary."""
     if not turns:
@@ -196,45 +205,110 @@ def _fit_within_budget(
         next_cmd = _after_slice_command(turns[-1].number, all_turns, target, config)
         return _BoundedOutput(turns=tuple(turns), truncated=False, next_cmd=next_cmd)
 
-    budget = max(200, config.max_chars - header_len - 120)
+    def fits(candidate: _BoundedOutput) -> bool:
+        if config.as_json:
+            payload = _build_json_payload(root, target, total_turns, candidate)
+            return len(encode_json(payload)) <= config.max_chars
+        return len(_render_full_text(header_lines, candidate, total_turns, config)) <= (
+            config.max_chars
+        )
+
     kept: list[RenderedTurn] = []
-    used = 0
-    for turn in turns:
-        turn_len = len(format_turn_text(turn)) + 2
-        if used + turn_len <= budget:
+    for index, turn in enumerate(turns):
+        is_last = index == len(turns) - 1
+        if is_last:
+            trial_next = _after_slice_command(turn.number, all_turns, target, config)
+            trial = _BoundedOutput(
+                turns=(*kept, turn), truncated=False, next_cmd=trial_next
+            )
+        else:
+            trial_next = _continue_from_turn(turns[index + 1].number, target, config)
+            trial = _BoundedOutput(
+                turns=(*kept, turn), truncated=True, next_cmd=trial_next
+            )
+        if fits(trial):
             kept.append(turn)
-            used += turn_len
             continue
         if kept:
             next_cmd = _continue_from_turn(turn.number, target, config)
             return _BoundedOutput(turns=tuple(kept), truncated=True, next_cmd=next_cmd)
-        trimmed_turn = _trim_single_turn(turn, budget)
+        trimmed = _trim_single_turn(
+            turn,
+            root=root,
+            target=target,
+            total_turns=total_turns,
+            config=config,
+            header_lines=header_lines,
+        )
         next_cmd = _continue_oversized_turn(turn.number, target, config)
-        return _BoundedOutput(turns=(trimmed_turn,), truncated=True, next_cmd=next_cmd)
+        return _BoundedOutput(turns=(trimmed,), truncated=True, next_cmd=next_cmd)
 
     next_cmd = _after_slice_command(turns[-1].number, all_turns, target, config)
     return _BoundedOutput(turns=tuple(kept), truncated=False, next_cmd=next_cmd)
 
 
-def _trim_single_turn(turn: RenderedTurn, budget: int) -> RenderedTurn:
-    """Keep leading message blocks of one oversized turn within ``budget``."""
+def _trim_single_turn(
+    turn: RenderedTurn,
+    *,
+    root: Path,
+    target: IndexedSession,
+    total_turns: int,
+    config: _ShowConfig,
+    header_lines: Sequence[str],
+) -> RenderedTurn:
+    """Keep leading message blocks of one oversized turn within ``max_chars``."""
+    next_cmd = _continue_oversized_turn(turn.number, target, config)
+
+    def fits(blocks: Sequence[RenderedBlock]) -> bool:
+        candidate = _BoundedOutput(
+            turns=(
+                RenderedTurn(
+                    number=turn.number,
+                    blocks=tuple(blocks),
+                    omitted_tools=turn.omitted_tools,
+                ),
+            ),
+            truncated=True,
+            next_cmd=next_cmd,
+        )
+        if config.as_json:
+            payload = _build_json_payload(root, target, total_turns, candidate)
+            return len(encode_json(payload)) <= config.max_chars
+        return len(_render_full_text(header_lines, candidate, total_turns, config)) <= (
+            config.max_chars
+        )
+
     kept: list[RenderedBlock] = []
-    used = len(f"--- turn {turn.number} ---\n")
     for block in turn.blocks:
-        block_len = len(block.text) + 2
-        if used + block_len <= budget:
+        if fits((*kept, block)):
             kept.append(block)
-            used += block_len
             continue
         if not kept:
-            remaining = max(80, budget - used)
+            overhead = len(
+                _render_full_text(
+                    header_lines,
+                    _BoundedOutput(
+                        turns=(RenderedTurn(turn.number, (), turn.omitted_tools),),
+                        truncated=True,
+                        next_cmd=next_cmd,
+                    ),
+                    total_turns,
+                    config,
+                )
+            )
+            remaining = max(80, config.max_chars - overhead - 40)
             cut_text, _ = truncate_text(
                 block.text, remaining, hint="pass --max-chars 0"
             )
             kept.append(
                 RenderedBlock(
                     text=cut_text,
-                    data={**block.data, "truncated": True, "text_preview": cut_text},
+                    data={
+                        "role": block.data.get("role"),
+                        "timestamp": block.data.get("timestamp"),
+                        "truncated": True,
+                        "text_preview": cut_text,
+                    },
                 )
             )
         break
@@ -297,6 +371,34 @@ def _build_show_command(
     return format_cli_command(parts, explicit_archive=config.explicit_archive)
 
 
+def _render_full_text(
+    header_lines: Sequence[str],
+    bounded: _BoundedOutput,
+    total_turns: int,
+    config: _ShowConfig,
+) -> str:
+    """Render the complete text output of ``show`` as a single string."""
+    parts = ["\n".join(header_lines)]
+    if not bounded.turns:
+        if config.turn_range is not None:
+            parts.append(
+                f"No turns in range {config.turn_range.format()} "
+                f"(session has {total_turns} turns)."
+            )
+        else:
+            parts.append("No messages in session.")
+        return "\n\n".join(parts)
+    parts.extend(format_turn_text(turn) for turn in bounded.turns)
+    if bounded.truncated and bounded.next_cmd is not None:
+        parts.append(
+            f"[output reached --max-chars {config.max_chars}]\n"
+            f"Continue: {bounded.next_cmd}"
+        )
+    elif bounded.next_cmd is not None:
+        parts.append(f"Next: {bounded.next_cmd}")
+    return "\n\n".join(parts)
+
+
 def _print_text(
     header_lines: Sequence[str],
     bounded: _BoundedOutput,
@@ -305,35 +407,18 @@ def _print_text(
     config: _ShowConfig,
 ) -> None:
     """Print the formatted conversation and continuation command as plain text."""
-    print("\n".join(header_lines))
-    if not bounded.turns:
-        if config.turn_range is not None:
-            print(
-                f"\nNo turns in range {config.turn_range.format()} "
-                f"(session has {total_turns} turns)."
-            )
-        else:
-            print("\nNo messages in session.")
-        return
-    for turn in bounded.turns:
-        print()
-        print(format_turn_text(turn))
-    if bounded.truncated and bounded.next_cmd is not None:
-        print(f"\n[output reached --max-chars {config.max_chars}]")
-        print(f"Continue: {bounded.next_cmd}")
-    elif bounded.next_cmd is not None:
-        print(f"\nNext: {bounded.next_cmd}")
+    print(_render_full_text(header_lines, bounded, total_turns, config))
 
 
-def _print_json(
+def _build_json_payload(
     root: Path,
     target: IndexedSession,
     total_turns: int,
     bounded: _BoundedOutput,
-) -> None:
-    """Print the ``show`` payload as JSON."""
+) -> dict[str, Any]:
+    """Build the JSON payload for ``show --json``."""
     session = target.session
-    payload = {
+    return {
         "archive": str(root),
         "session": {
             "id": target.short_id,
@@ -341,6 +426,7 @@ def _print_json(
             "agent": session.agent,
             "machine": session.machine,
             "started": session.started,
+            "updated": session.updated,
             "cwd": session.cwd,
             "title": session.title,
             "total_turns": total_turns,
@@ -356,4 +442,3 @@ def _print_json(
         "truncated": bounded.truncated,
         "next": bounded.next_cmd,
     }
-    print(encode_json(payload))

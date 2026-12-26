@@ -80,7 +80,7 @@ def _dispatch(command: Any) -> int:
             mod.run_archive(
                 explicit_archive=command.archive,
                 machine=command.machine,
-                harness_names=command.harness,
+                agent_names=command.agent,
                 dry_run=command.dry_run,
                 as_json=command.json,
             )

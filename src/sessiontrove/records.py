@@ -45,6 +45,9 @@ class Session:
     started: str | None = None
     """ISO 8601 timestamp of when the session started."""
 
+    updated: str | None = None
+    """ISO 8601 timestamp of the session's last activity."""
+
     cwd: str | None = None
     """Working directory recorded for the session."""
 

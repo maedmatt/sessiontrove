@@ -35,7 +35,7 @@ Use `sessiontrove` when the user asks about a past conversation, an earlier desi
 | `sessiontrove list` | Recent sessions, newest first, with turn counts |
 | `sessiontrove search TEXT` | Case-insensitive word/phrase search; add `--tools` for tool calls/output |
 | `sessiontrove show ID` | Conversation of one session; use `--turns`, `--tools`, `--reasoning`, `--full` |
-| `sessiontrove archive` | Back up new and changed sessions (`--machine`, `--harness`, `--dry-run`) |
+| `sessiontrove archive` | Back up new and changed sessions (`--machine`, `--agent`, `--dry-run`) |
 | `sessiontrove view` | Open the read-only local web viewer (`--port`, `--no-browser`) |
 
 Add `--json` on `archive`, `list`, `search`, or `show` for structured JSON including the `next` command. Run `sessiontrove <command> --help` for full options.

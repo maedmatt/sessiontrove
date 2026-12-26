@@ -34,14 +34,14 @@ def test_run_archive_json_prints_report_and_next(
     code = run_archive(
         explicit_archive=destination,
         machine="m",
-        harness_names=(),
+        agent_names=(),
         dry_run=False,
         as_json=True,
     )
 
     assert code == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["harnesses"] == {"pi": {"updated": 1, "previous_kept": 0}}
+    assert payload["agents"] == {"pi": {"updated": 1, "previous_kept": 0}}
     assert payload["next"] == f"sessiontrove list --archive {destination}"
 
 

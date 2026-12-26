@@ -2,17 +2,16 @@
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from sessiontrove.archive_query import (
-    filter_sessions,
-    format_freshness_warning,
-    load_indexed_sessions,
-    require_archive_dir,
-    resolve_archive_path,
+    UsageError,
+    check_non_negative,
+    emit_freshness_warning,
+    error_exit_code,
+    load_filtered_archive,
 )
 from sessiontrove.search_engine import SearchHit, parse_search_query, search_sessions
 from sessiontrove.text_format import (
@@ -35,56 +34,41 @@ def run_search(
     as_json: bool,
 ) -> int:
     """Search archived sessions and print matching turns with snippets."""
-    if limit < 0:
-        print(
-            f"error: --limit must be 0 or greater, got {limit}. Use 0 for no limit.",
-            file=sys.stderr,
-        )
-        return 1
     try:
-        terms = parse_search_query(text)
-        root = require_archive_dir(resolve_archive_path(explicit_archive))
-        indexed, harnesses = load_indexed_sessions(root)
-        filtered = filter_sessions(
-            indexed,
-            agents=agents,
-            project=project,
-            since=since,
-            known_agents=tuple(harnesses),
+        check_non_negative("--limit", limit)
+        terms = _parse_query(text)
+        loaded = load_filtered_archive(
+            explicit_archive, agents=agents, project=project, since=since
         )
     except (OSError, ValueError) as error:
-        print(f"error: {error}", file=sys.stderr)
-        return 1
+        return error_exit_code(error)
 
     hits = search_sessions(
-        filtered, harnesses, terms=terms, include_tools=include_tools
+        loaded.filtered, loaded.harnesses, terms=terms, include_tools=include_tools
     )
     shown = hits[:limit] if limit > 0 else hits
+    active_filters = _active_filter_flags(agents, project, since)
     suggestions = _no_match_suggestions(
         terms=terms,
-        agents=agents,
-        project=project,
-        since=since,
+        active_filters=active_filters,
         include_tools=include_tools,
-        num_total=len(indexed),
-        num_filtered=len(filtered),
+        num_total=len(loaded.indexed),
+        num_filtered=len(loaded.filtered),
     )
     next_cmd = _next_command(
         shown,
         text=text,
-        agents=agents,
-        project=project,
-        since=since,
+        has_filters=bool(active_filters),
         include_tools=include_tools,
-        num_total=len(indexed),
+        num_total=len(loaded.indexed),
         explicit_archive=explicit_archive,
     )
     if as_json:
         _print_json(
-            root,
+            loaded.root,
             text=text,
             include_tools=include_tools,
-            num_searched=len(filtered),
+            num_searched=len(loaded.filtered),
             hits=hits,
             shown=shown,
             suggestions=suggestions,
@@ -93,30 +77,32 @@ def run_search(
     else:
         _print_text(
             text=text,
-            agents=agents,
-            project=project,
-            since=since,
+            filter_desc=_format_filter_summary(agents, project, since),
             include_tools=include_tools,
-            num_searched=len(filtered),
+            num_searched=len(loaded.filtered),
             hits=hits,
             shown=shown,
             suggestions=suggestions,
             next_cmd=next_cmd,
         )
-    warning = format_freshness_warning(
-        root, [item.session for item in indexed], explicit_archive=explicit_archive
+    emit_freshness_warning(
+        loaded.root, loaded.indexed, explicit_archive=explicit_archive
     )
-    if warning is not None:
-        print(warning, file=sys.stderr)
     return 0
+
+
+def _parse_query(text: str) -> tuple[str, ...]:
+    """Parse ``text`` into search terms, raising :class:`UsageError` when empty."""
+    try:
+        return parse_search_query(text)
+    except ValueError as error:
+        raise UsageError(str(error)) from None
 
 
 def _no_match_suggestions(
     *,
     terms: tuple[str, ...],
-    agents: Sequence[str],
-    project: str | None,
-    since: str | None,
+    active_filters: Sequence[str],
     include_tools: bool,
     num_total: int,
     num_filtered: int,
@@ -127,7 +113,6 @@ def _no_match_suggestions(
     suggestions: list[str] = []
     if len(terms) > 1 and num_filtered > 0:
         suggestions.append("try fewer words")
-    active_filters = _active_filter_flags(agents, project, since)
     if active_filters:
         suggestions.append(f"remove or broaden {', '.join(active_filters)}")
     if not include_tools and num_filtered > 0:
@@ -153,9 +138,7 @@ def _next_command(
     shown: Sequence[SearchHit],
     *,
     text: str,
-    agents: Sequence[str],
-    project: str | None,
-    since: str | None,
+    has_filters: bool,
     include_tools: bool,
     num_total: int,
     explicit_archive: Path | None,
@@ -173,7 +156,7 @@ def _next_command(
         return format_cli_command(
             ["search", text, "--tools"], explicit_archive=explicit_archive
         )
-    if agents or project is not None or since is not None:
+    if has_filters:
         return format_cli_command(["search", text], explicit_archive=explicit_archive)
     return None
 
@@ -181,9 +164,7 @@ def _next_command(
 def _print_text(
     *,
     text: str,
-    agents: Sequence[str],
-    project: str | None,
-    since: str | None,
+    filter_desc: str,
     include_tools: bool,
     num_searched: int,
     hits: Sequence[SearchHit],
@@ -194,10 +175,8 @@ def _print_text(
     """Print search hits or tailored no-match guidance as compact plain text."""
     if not shown:
         scope = "messages and tools" if include_tools else "messages"
-        filter_desc = _format_filter_summary(agents, project, since)
-        query_label = sanitize_line(text)
         print(
-            f"No matches for {query_label!r} in {scope} "
+            f"No matches for {sanitize_line(text)!r} in {scope} "
             f"across {num_searched} sessions{filter_desc}."
         )
         if suggestions:
@@ -210,7 +189,7 @@ def _print_text(
         session = hit.item.session
         short_id = sanitize_line(hit.item.short_id)
         agent = sanitize_line(session.agent or "-")
-        date_str = format_timestamp(hit.item.started_at, session.started)
+        date_str = format_timestamp(hit.item.activity_at, hit.item.activity_raw)
         cwd = sanitize_line(session.cwd or "-")
         print(f"{short_id}  t{hit.turn}  {agent}  {date_str}  {cwd}")
         print(f"  {hit.snippet}")
@@ -265,6 +244,7 @@ def _print_json(
                 "agent": hit.item.session.agent,
                 "machine": hit.item.session.machine,
                 "started": hit.item.session.started,
+                "updated": hit.item.session.updated,
                 "cwd": hit.item.session.cwd,
                 "snippet": hit.snippet,
             }

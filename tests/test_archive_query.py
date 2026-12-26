@@ -201,6 +201,36 @@ def test_filter_sessions_by_agent_project_and_since(
         )
 
 
+def test_since_matches_last_activity_not_start_time(tmp_path: Path) -> None:
+    """A session started long ago but updated recently matches ``--since``."""
+    now = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+    session = _session(
+        tmp_path,
+        archive_id="m/old-start.jsonl",
+        session_id="11112222",
+        started="2026-10-01T10:00:00Z",
+    )
+    indexed = [
+        IndexedSession(
+            session,
+            "11112222",
+            "11112222",
+            started_at=datetime(2026, 10, 1, 10, 0, tzinfo=UTC),
+            updated_at=datetime(2026, 12, 19, 12, 0, tzinfo=UTC),
+        )
+    ]
+
+    matched = filter_sessions(
+        indexed,
+        agents=(),
+        project=None,
+        since="7d",
+        known_agents=("codex",),
+        now=now,
+    )
+    assert [item.short_id for item in matched] == ["11112222"]
+
+
 def test_freshness_warning_only_when_archive_older_than_one_day(
     tmp_path: Path,
 ) -> None:

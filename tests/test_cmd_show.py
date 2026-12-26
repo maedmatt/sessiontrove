@@ -204,19 +204,21 @@ def test_show_bounds_output_at_turn_boundary_with_continuation_command(
             include_tools=False,
             include_reasoning=False,
             full=False,
-            max_chars=800,
+            max_chars=2500,
             as_json=True,
         )
         == 0
     )
-    payload = json.loads(capsys.readouterr().out)
+    raw = capsys.readouterr().out.strip()
+    assert len(raw) <= 2500
+    payload = json.loads(raw)
     assert payload["truncated"] is True
     shown_turns = [t["turn"] for t in payload["turns"]]
     assert shown_turns[0] == 1
     assert len(shown_turns) < 5
     next_turn = shown_turns[-1] + 1
     assert f"--turns {next_turn}-" in payload["next"]
-    assert "--max-chars 800" in payload["next"]
+    assert "--max-chars 2500" in payload["next"]
 
 
 def test_show_ambiguous_id_lists_candidates_on_stderr(

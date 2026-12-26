@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
@@ -31,14 +32,8 @@ _DURATION_UNITS: dict[str, str] = {
 }
 
 
-@dataclass(frozen=True, slots=True)
-class IndexedSession:
-    """One scanned session paired with its unique short id and parsed start time."""
-
-    session: Session
-    short_id: str
-    native_id: str
-    started_at: datetime | None
+class UsageError(ValueError):
+    """Raised for an invalid command-line option value (CLI exit code 2)."""
 
 
 class SessionNotFoundError(ValueError):
@@ -55,6 +50,38 @@ class AmbiguousSessionError(ValueError):
             f"session id {query!r} matches {len(self.candidates)} sessions. "
             "Pass a longer id from the list below."
         )
+
+
+@dataclass(frozen=True, slots=True)
+class IndexedSession:
+    """One scanned session paired with its unique short id and parsed timestamps."""
+
+    session: Session
+    short_id: str
+    native_id: str
+    started_at: datetime | None
+    updated_at: datetime | None = None
+
+    @property
+    def activity_at(self) -> datetime | None:
+        """Return last activity time, falling back to ``started_at``."""
+        return self.updated_at or self.started_at
+
+    @property
+    def activity_raw(self) -> str | None:
+        """Return raw ISO timestamp of last activity, falling back to ``started``."""
+        return self.session.updated or self.session.started
+
+
+@dataclass(frozen=True, slots=True)
+class LoadedArchive:
+    """Archive scan and filter result shared by reading commands."""
+
+    root: Path
+    explicit_archive: Path | None
+    indexed: list[IndexedSession]
+    filtered: list[IndexedSession]
+    harnesses: dict[str, Harness]
 
 
 def resolve_archive_path(
@@ -78,6 +105,14 @@ def require_archive_dir(path: Path) -> Path:
         f"archive not found at {path}. "
         "Run 'sessiontrove archive' to create one, or pass --archive PATH."
     )
+
+
+def check_non_negative(flag: str, value: int) -> None:
+    """Raise :class:`UsageError` when an integer option is negative."""
+    if value < 0:
+        raise UsageError(
+            f"{flag} must be 0 or greater, got {value}. Use 0 for no limit."
+        )
 
 
 def native_session_id(session: Session) -> str:
@@ -105,7 +140,7 @@ def parse_since(spec: str, *, now: datetime | None = None) -> datetime:
     if match:
         amount = int(match.group(1))
         if amount <= 0:
-            raise ValueError(
+            raise UsageError(
                 f"invalid --since duration {spec!r}: value must be positive. "
                 "Use e.g. 7d, 24h, or 2026-12-01."
             )
@@ -114,7 +149,7 @@ def parse_since(spec: str, *, now: datetime | None = None) -> datetime:
         return anchor - timedelta(**{unit: amount})
     parsed = parse_timestamp(cleaned)
     if parsed is None:
-        raise ValueError(
+        raise UsageError(
             f"invalid --since value {spec!r}. "
             "Use a duration like 7d or 24h, or a date like 2026-12-01."
         )
@@ -156,41 +191,90 @@ def _colliding_indices(values: Sequence[str]) -> list[int]:
 def load_indexed_sessions(
     archive_root: Path, harnesses: Sequence[Harness] | None = None
 ) -> tuple[list[IndexedSession], dict[str, Harness]]:
-    """Scan ``archive_root``, sort newest first, and attach unique short ids."""
+    """Scan ``archive_root``, sort newest activity first, and attach short ids."""
     loaded = tuple(load_harnesses()) if harnesses is None else tuple(harnesses)
     scanned = scan_archive(archive_root, loaded)
-    parsed_times = [parse_timestamp(session.started) for session in scanned]
+    started_times = [parse_timestamp(session.started) for session in scanned]
+    updated_times = [parse_timestamp(session.updated) for session in scanned]
+    epoch_min = datetime.min.replace(tzinfo=UTC)
     order = sorted(
         range(len(scanned)),
         key=lambda i: (
-            parsed_times[i] is not None,
-            parsed_times[i] or datetime.min.replace(tzinfo=UTC),
+            (updated_times[i] or started_times[i]) is not None,
+            updated_times[i] or started_times[i] or epoch_min,
+            started_times[i] or epoch_min,
             scanned[i].id or "",
         ),
         reverse=True,
     )
     ordered_sessions = [scanned[i] for i in order]
-    ordered_times = [parsed_times[i] for i in order]
     short_ids = assign_short_ids(ordered_sessions)
     indexed = [
         IndexedSession(
-            session=session,
-            short_id=short_id,
-            native_id=native_session_id(session),
-            started_at=started_at,
+            session=ordered_sessions[pos],
+            short_id=short_ids[pos],
+            native_id=native_session_id(ordered_sessions[pos]),
+            started_at=started_times[orig],
+            updated_at=updated_times[orig],
         )
-        for session, short_id, started_at in zip(
-            ordered_sessions, short_ids, ordered_times, strict=True
-        )
+        for pos, orig in enumerate(order)
     ]
     return indexed, {harness.name: harness for harness in loaded}
+
+
+def load_filtered_archive(
+    explicit_archive: Path | None,
+    *,
+    agents: Sequence[str] = (),
+    project: str | None = None,
+    since: str | None = None,
+) -> LoadedArchive:
+    """Resolve, scan, and filter an archive for ``list`` or ``search``."""
+    root = require_archive_dir(resolve_archive_path(explicit_archive))
+    indexed, harnesses = load_indexed_sessions(root)
+    filtered = filter_sessions(
+        indexed,
+        agents=agents,
+        project=project,
+        since=since,
+        known_agents=tuple(harnesses),
+    )
+    return LoadedArchive(
+        root=root,
+        explicit_archive=explicit_archive,
+        indexed=indexed,
+        filtered=filtered,
+        harnesses=harnesses,
+    )
+
+
+def emit_freshness_warning(
+    root: Path,
+    indexed: Sequence[IndexedSession],
+    *,
+    explicit_archive: Path | None,
+) -> None:
+    """Print the stale-archive note to stderr when the archive is older than a day."""
+    warning = format_freshness_warning(
+        root,
+        [item.session for item in indexed],
+        explicit_archive=explicit_archive,
+    )
+    if warning is not None:
+        print(warning, file=sys.stderr)
+
+
+def error_exit_code(error: Exception) -> int:
+    """Print ``error`` to stderr and return 2 for :class:`UsageError`, else 1."""
+    print(f"error: {error}", file=sys.stderr)
+    return 2 if isinstance(error, UsageError) else 1
 
 
 def resolve_session_id(query: str, indexed: Sequence[IndexedSession]) -> IndexedSession:
     """Resolve ``query`` against short id, native id, archive id, or unique part."""
     cleaned = query.strip()
     if not cleaned:
-        raise ValueError(
+        raise UsageError(
             "session id must not be empty. Run 'sessiontrove list' to see session ids."
         )
     lowered = cleaned.lower()
@@ -231,7 +315,8 @@ def filter_sessions(
     for item in indexed:
         if agent_filter is not None and item.session.agent not in agent_filter:
             continue
-        if cutoff is not None and (item.started_at is None or item.started_at < cutoff):
+        activity = item.activity_at
+        if cutoff is not None and (activity is None or activity < cutoff):
             continue
         if project_match is not None and not project_match(item.session.cwd):
             continue
@@ -249,7 +334,7 @@ def _validate_agents(
     unknown = sorted(set(agents) - known)
     if unknown:
         available = ", ".join(sorted(known))
-        raise ValueError(
+        raise UsageError(
             f"unknown agent: {', '.join(unknown)}. Available agents: {available}."
         )
     return frozenset(agents)
@@ -259,7 +344,7 @@ def _build_project_matcher(project: str) -> Callable[[str | None], bool]:
     """Return a matcher for ``--project`` (resolved path prefix or text substring)."""
     cleaned = project.strip()
     if not cleaned:
-        raise ValueError("--project must not be empty.")
+        raise UsageError("--project must not be empty.")
     expanded = os.path.expanduser(cleaned)
     is_path_like = (
         cleaned in (".", "..")

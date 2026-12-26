@@ -105,10 +105,15 @@ def test_skill_flag_prints_bounded_skill_with_front_matter(
 def test_progressive_help_exits_zero(
     argv: list[str], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Each command exposes progressive ``--help`` and exits 0."""
+    """Each command exposes progressive ``--help`` without ``(default: None)``."""
     assert main(argv) == 0
     out = capsys.readouterr().out
     assert "sessiontrove" in out
+    assert "(default: None)" not in out
+    if argv == ["--help"]:
+        assert "Examples:" not in out
+    else:
+        assert "Examples:" in out
 
 
 @pytest.mark.parametrize(
@@ -118,10 +123,22 @@ def test_progressive_help_exits_zero(
         ["search"],
         ["show"],
         ["list", "--unknown-flag"],
+        ["list", "--limit", "-1"],
+        ["list", "--since", "not-a-date"],
+        ["list", "--agent", "nonexistent"],
+        ["search", "   "],
+        ["show", "abc", "--turns", "15-12"],
+        ["show", "abc", "--max-chars", "-5"],
+        ["view", "--port", "70000"],
     ],
 )
-def test_wrong_usage_exits_with_code_two(argv: list[str]) -> None:
-    """Invalid subcommands, missing required args, or unknown flags exit 2."""
+def test_wrong_usage_exits_with_code_two(
+    argv: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Invalid subcommands, missing args, or wrong option values exit with 2."""
+    archive = tmp_path / "arc"
+    archive.mkdir()
+    monkeypatch.setenv("SESSIONTROVE_ARCHIVE", str(archive))
     assert main(argv) == 2
 
 
@@ -191,21 +208,21 @@ def test_dry_run_reports_and_writes_nothing(
     assert not destination.exists()
 
 
-def test_unknown_harness_filter_fails(
+def test_unknown_agent_filter_fails(
     tmp_path: Path, session_harness: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """``--harness`` with an unknown name exits with 1 and names the harnesses."""
+    """``--agent`` with an unknown name exits with 2 and names the agents."""
     arguments = [
         "archive",
         "--archive",
         str(tmp_path / "archive"),
-        "--harness",
+        "--agent",
         "cursor",
     ]
 
-    assert main(arguments) == 1
+    assert main(arguments) == 2
     assert capsys.readouterr().err == (
-        "error: unknown harness: cursor. Available harnesses: pi.\n"
+        "error: unknown agent: cursor. Available agents: pi.\n"
     )
 
 
