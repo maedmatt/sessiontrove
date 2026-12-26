@@ -123,11 +123,11 @@ def _leave_write_ahead_mode(snapshot: Path) -> None:
 def has_sqlite_data_loss(archived: Path, candidate: Path) -> bool:
     """Return whether ``candidate`` dropped any table or row from ``archived``.
 
-    Virtual, shadow, and internal ``sqlite_*`` tables are ignored. Duplicate
-    ``NULL`` values in a nullable primary key are matched by ``IS``, so
-    dropping one duplicate ``NULL`` key while another remains is not flagged.
-    Any error while opening or querying either database counts as data loss,
-    so the archived copy is kept when in doubt.
+    Virtual, shadow, and internal ``sqlite_*`` tables are ignored. Keys that
+    contain ``NULL`` are compared by row count per distinct key tuple, so
+    dropping one duplicate ``NULL`` key is flagged too. Any error while opening
+    or querying either database counts as data loss, so the archived copy is
+    kept when in doubt.
     """
     try:
         return _check_sqlite_data_loss(archived, candidate)
@@ -179,7 +179,31 @@ def _has_missing_rows(connection: sqlite3.Connection, table: str) -> bool:
         f"select 1 from candidate.{quoted_table} as cur where {match}"
         f") limit 1"
     )
-    return connection.execute(query).fetchone() is not None
+    if connection.execute(query).fetchone() is not None:
+        return True
+    return _has_fewer_null_keys(connection, quoted_table, archived_keys)
+
+
+def _has_fewer_null_keys(
+    connection: sqlite3.Connection,
+    quoted_table: str,
+    keys: tuple[str, ...],
+) -> bool:
+    """Return whether ``candidate`` has fewer rows for any key containing NULL."""
+    cols = ", ".join(_quote_identifier(col) for col in keys)
+    null_filter = " or ".join(f"{_quote_identifier(col)} is null" for col in keys)
+    archived_rows = connection.execute(
+        f"select {cols}, count(*) from main.{quoted_table} "
+        f"where {null_filter} group by {cols}"
+    ).fetchall()
+    if not archived_rows:
+        return False
+    candidate_rows = connection.execute(
+        f"select {cols}, count(*) from candidate.{quoted_table} "
+        f"where {null_filter} group by {cols}"
+    ).fetchall()
+    candidate_counts = {row[:-1]: row[-1] for row in candidate_rows}
+    return any(row[-1] > candidate_counts.get(row[:-1], 0) for row in archived_rows)
 
 
 def _key_columns(
