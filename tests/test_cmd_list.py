@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 
 from sessiontrove.cmd_list import run_list
+from sessiontrove.harnesses.pi import Pi
+from sessiontrove.records import Session, Transcript
 
 
 def _write_pi(
@@ -402,3 +404,52 @@ def test_list_marks_forked_pi_sessions_in_text_and_json(
     by_id = {row["id"]: row for row in payload["sessions"]}
     assert by_id["cf767da1"]["forked_from"] == "2073c0e8"
     assert "forked_from" not in by_id["2073c0e8"]
+
+
+def test_list_skips_unreadable_session_and_handles_overflow_date_and_surrogate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Damaged sessions are omitted with a skipped count; edge dates/surrogates work."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "good.jsonl",
+        session_id="sess-1111aaaa",
+        started="0001-01-01T00:00:00+01:00",
+        cwd="/work/repo",
+        messages=[("user", "ok \ud800 prompt")],
+    )
+    _write_pi(
+        archive,
+        "locked.jsonl",
+        session_id="sess-2222bbbb",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/repo",
+        messages=[("user", "secret")],
+    )
+    locked_path = archive / "laptop/pi/sessions/proj/locked.jsonl"
+    orig_parse = Pi.parse
+
+    def broken_parse(self: Pi, session: Session) -> Transcript:
+        if session.path == locked_path:
+            raise RuntimeError("corrupt transcript")
+        return orig_parse(self, session)
+
+    monkeypatch.setattr(Pi, "parse", broken_parse)
+    assert (
+        run_list(
+            explicit_archive=archive,
+            agents=(),
+            project=None,
+            since=None,
+            limit=10,
+            as_json=True,
+        )
+        == 0
+    )
+
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert [row["id"] for row in payload["sessions"]] == ["1111aaaa"]
+    assert payload["skipped"] == 1
+    assert "skipped 1 damaged or unreadable session" in captured.err

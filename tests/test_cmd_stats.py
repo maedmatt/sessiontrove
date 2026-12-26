@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 
 from sessiontrove.cmd_stats import run_stats
+from sessiontrove.harnesses.pi import Pi
+from sessiontrove.records import Session, Transcript
 
 
 def _write_pi(
@@ -266,3 +268,86 @@ def test_stats_next_command_preserves_active_filters(
         sender_payload["next"] == f"sessiontrove search --agent pi --project alpha "
         f"--since 2026-01-01 --from paper --archive {archive}"
     )
+
+
+def test_stats_skips_damaged_sessions_and_handles_numeric_timestamps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``stats`` reports skipped damaged sessions and survives numeric timestamps."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "good.jsonl",
+        session_id="sess-1111aaaa",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/repo",
+        messages=[("user", "hello")],
+    )
+    bad_path = archive / "laptop/pi/sessions/proj/bad.jsonl"
+    bad_path.write_text(
+        json.dumps(
+            {
+                "type": "session",
+                "version": 3,
+                "id": "sess-2222bbbb",
+                "timestamp": "2026-12-18T10:00:00Z",
+                "cwd": "/work/repo",
+            }
+        )
+        + "\n"
+        + json.dumps(
+            {
+                "type": "message",
+                "id": "m1",
+                "timestamp": 12345,
+                "message": {
+                    "role": "user",
+                    "content": [{"type": "text", "text": "ok"}],
+                },
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    assert (
+        run_stats(
+            explicit_archive=archive,
+            by="sender",
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            as_json=True,
+        )
+        == 0
+    )
+    ok_payload = json.loads(capsys.readouterr().out)
+    assert ok_payload["skipped"] == 0
+    assert ok_payload["groups"][0]["messages"] == 2
+
+    orig_parse = Pi.parse
+
+    def broken_parse(self: Pi, session: Session) -> Transcript:
+        if session.path == bad_path:
+            raise RuntimeError("corrupt")
+        return orig_parse(self, session)
+
+    monkeypatch.setattr(Pi, "parse", broken_parse)
+    assert (
+        run_stats(
+            explicit_archive=archive,
+            by="agent",
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            as_json=True,
+        )
+        == 0
+    )
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert payload["skipped"] == 1
+    assert payload["groups"][0]["sessions"] == 1
+    assert "skipped 1 damaged or unreadable session" in captured.err

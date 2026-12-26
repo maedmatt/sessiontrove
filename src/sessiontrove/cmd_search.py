@@ -9,6 +9,7 @@ from sessiontrove.archive_query import (
     UsageError,
     check_non_negative,
     emit_freshness_warning,
+    emit_skipped_warning,
     error_exit_code,
 )
 from sessiontrove.filter_hints import OutsideHint, describe_outside_filters
@@ -136,8 +137,10 @@ def run_search(
         outside=outside,
         suggestions=suggestions,
         next_cmd=next_cmd,
+        skipped=result.skipped,
     )
     print_search_json(report) if as_json else print_search_text(report)
+    emit_skipped_warning(result.skipped)
     emit_freshness_warning(
         loaded.root,
         [item.session for item in loaded.indexed],

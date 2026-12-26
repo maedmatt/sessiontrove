@@ -47,23 +47,44 @@ class GroupRow:
     last: datetime | None
 
 
+@dataclass(frozen=True, slots=True)
+class StatsResult:
+    """Aggregated statistics rows plus the count of skipped damaged sessions."""
+
+    rows: list[GroupRow]
+    skipped: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _StatsBatchOutcome:
+    """Per-batch group contributions and skipped session count."""
+
+    contributions: tuple[_Contribution, ...]
+    skipped: int = 0
+
+
 def collect_stats(
     items: Sequence[IndexedSession],
     harnesses: Mapping[str, Harness],
     *,
     group_by: GroupBy,
     from_filter: tuple[Author, str | None] | None,
-) -> list[GroupRow]:
+) -> StatsResult:
     """Aggregate sessions, turns, messages, and activity spans across ``items``."""
     worker = partial(_collect_batch, group_by=group_by, from_filter=from_filter)
-    contributions = map_session_batches(
+    outcomes = map_session_batches(
         items,
         harnesses,
         worker,
         parallel_threshold=_PARALLEL_THRESHOLD,
         chunks_per_worker=4,
     )
-    return _aggregate_rows(contributions, group_by=group_by)
+    contributions = [c for outcome in outcomes for c in outcome.contributions]
+    skipped = sum(outcome.skipped for outcome in outcomes)
+    return StatsResult(
+        rows=_aggregate_rows(contributions, group_by=group_by),
+        skipped=skipped,
+    )
 
 
 def _collect_batch(
@@ -72,18 +93,37 @@ def _collect_batch(
     *,
     group_by: GroupBy,
     from_filter: tuple[Author, str | None] | None,
-) -> list[_Contribution]:
+) -> list[_StatsBatchOutcome]:
     """Extract per-session group contributions for one batch of sessions."""
     result: list[_Contribution] = []
+    skipped = 0
     for item in items:
-        records = parse_session_records(item, harnesses) or ()
+        entries = _collect_one_session(
+            item, harnesses, group_by=group_by, from_filter=from_filter
+        )
+        if entries is None:
+            skipped += 1
+        else:
+            result.extend(entries)
+    return [_StatsBatchOutcome(contributions=tuple(result), skipped=skipped)]
+
+
+def _collect_one_session(
+    item: IndexedSession,
+    harnesses: Mapping[str, Harness],
+    *,
+    group_by: GroupBy,
+    from_filter: tuple[Author, str | None] | None,
+) -> list[_Contribution] | None:
+    """Collect stats contributions for one session, or None when damaged."""
+    try:
+        records = parse_session_records(item, harnesses)
+        if records is None:
+            return None
         if group_by == "sender":
-            result.extend(
-                _user_contributions(
-                    item, records, fixed_key=None, from_filter=from_filter
-                )
+            return _user_contributions(
+                item, records, fixed_key=None, from_filter=from_filter
             )
-            continue
         key = (
             (item.session.agent or "-")
             if group_by == "agent"
@@ -93,7 +133,7 @@ def _collect_batch(
             num_msgs = sum(
                 1 for r in records if isinstance(r, (UserRecord, AssistantRecord))
             )
-            result.append(
+            return [
                 _Contribution(
                     key,
                     count_turns(records),
@@ -101,14 +141,12 @@ def _collect_batch(
                     item.started_at or item.activity_at,
                     item.activity_at,
                 )
-            )
-        else:
-            result.extend(
-                _user_contributions(
-                    item, records, fixed_key=key, from_filter=from_filter
-                )
-            )
-    return result
+            ]
+        return _user_contributions(
+            item, records, fixed_key=key, from_filter=from_filter
+        )
+    except Exception:
+        return None
 
 
 def _user_contributions(

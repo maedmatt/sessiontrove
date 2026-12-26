@@ -42,6 +42,7 @@ class SearchReport:
     outside: OutsideHint | None
     suggestions: tuple[str, ...]
     next_cmd: str | None
+    skipped: int = 0
 
 
 def print_search_text(report: SearchReport) -> None:
@@ -88,6 +89,7 @@ def print_search_json(report: SearchReport) -> None:
         "matched_sessions": report.matched_sessions,
         "total": len(report.hits),
         "shown": len(report.shown),
+        "skipped": report.skipped,
         "matches": _serialize_matches(report.groups, report.more_commands),
         "next": report.next_cmd,
     }

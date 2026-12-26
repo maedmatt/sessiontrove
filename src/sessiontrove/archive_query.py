@@ -139,6 +139,14 @@ def emit_freshness_warning(
         print(warning, file=sys.stderr)
 
 
+def emit_skipped_warning(skipped: int) -> None:
+    """Print one stderr line when damaged or unreadable sessions were skipped."""
+    if skipped <= 0:
+        return
+    noun = "session" if skipped == 1 else "sessions"
+    print(f"note: skipped {skipped} damaged or unreadable {noun}", file=sys.stderr)
+
+
 def error_exit_code(error: Exception) -> int:
     """Print ``error`` to stderr and return 2 for :class:`UsageError`, else 1."""
     print(f"error: {error}", file=sys.stderr)

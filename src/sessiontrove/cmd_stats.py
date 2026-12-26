@@ -10,6 +10,7 @@ from typing import Any
 from sessiontrove.archive_query import (
     check_non_negative,
     emit_freshness_warning,
+    emit_skipped_warning,
     error_exit_code,
 )
 from sessiontrove.filter_hints import OutsideHint, describe_outside_filters
@@ -43,6 +44,7 @@ class _StatsReport:
     project_note: ProjectMatchNote | None
     outside: OutsideHint | None
     next_cmd: str | None
+    skipped: int = 0
 
 
 def run_stats(
@@ -73,9 +75,10 @@ def run_stats(
         since=since,
         from_author=from_author,
     )
-    rows = collect_stats(
+    stats_result = collect_stats(
         loaded.filtered, loaded.harnesses, group_by=by, from_filter=from_filter
     )
+    rows = stats_result.rows
     shown = tuple(rows[:limit] if limit > 0 else rows)
     outside = (
         describe_outside_filters(
@@ -102,8 +105,10 @@ def run_stats(
             has_archive_sessions=bool(loaded.indexed),
             explicit_archive=explicit_archive,
         ),
+        skipped=stats_result.skipped,
     )
     _print_json(report) if as_json else _print_text(report)
+    emit_skipped_warning(stats_result.skipped)
     emit_freshness_warning(
         loaded.root,
         [item.session for item in loaded.indexed],
@@ -259,6 +264,7 @@ def _print_json(report: _StatsReport) -> None:
         "matched_sessions": report.matched_sessions,
         "total": report.total_groups,
         "shown": len(report.shown),
+        "skipped": report.skipped,
         "groups": [
             {
                 "key": row.key,

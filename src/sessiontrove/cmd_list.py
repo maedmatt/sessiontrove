@@ -9,6 +9,7 @@ from typing import Any
 from sessiontrove.archive_query import (
     check_non_negative,
     emit_freshness_warning,
+    emit_skipped_warning,
     error_exit_code,
     map_session_batches,
 )
@@ -67,13 +68,14 @@ def run_list(
         since=since,
         from_author=from_author,
     )
-    shown = loaded.filtered[:limit] if limit > 0 else loaded.filtered
-    turn_counts = _count_turns_many(shown, loaded.harnesses)
+    shown, turn_counts, skipped = _collect_healthy_sessions(
+        loaded.filtered, loaded.harnesses, limit=limit
+    )
     outside = (
         describe_outside_filters(
             loaded.indexed, sess_filter, known_agents=tuple(loaded.harnesses)
         )
-        if not shown
+        if not shown and skipped == 0
         else None
     )
     next_cmd = _next_command(
@@ -89,6 +91,7 @@ def run_list(
             loaded.filtered,
             shown,
             turn_counts,
+            skipped=skipped,
             project_note=loaded.project_note,
             outside=outside,
             next_cmd=next_cmd,
@@ -106,12 +109,47 @@ def run_list(
             next_cmd=next_cmd,
             explicit_archive=explicit_archive,
         )
+    emit_skipped_warning(skipped)
     emit_freshness_warning(
         loaded.root,
         [item.session for item in loaded.indexed],
         explicit_archive=explicit_archive,
     )
     return 0
+
+
+def _collect_healthy_sessions(
+    filtered: Sequence[IndexedSession],
+    harnesses: Mapping[str, Harness],
+    *,
+    limit: int,
+) -> tuple[list[IndexedSession], list[int], int]:
+    """Count turns up to ``limit``, dropping damaged sessions and counting skips."""
+    if limit <= 0:
+        counts = _count_turns_many(filtered, harnesses)
+        kept = [
+            (item, count)
+            for item, count in zip(filtered, counts, strict=True)
+            if count is not None
+        ]
+        skipped = len(filtered) - len(kept)
+        return [item for item, _ in kept], [count for _, count in kept], skipped
+
+    healthy: list[IndexedSession] = []
+    counts_out: list[int] = []
+    skipped = 0
+    offset = 0
+    while offset < len(filtered) and len(healthy) < limit:
+        need = limit - len(healthy)
+        batch = filtered[offset : offset + need]
+        offset += len(batch)
+        for item, count in zip(batch, _count_turns_many(batch, harnesses), strict=True):
+            if count is None:
+                skipped += 1
+            else:
+                healthy.append(item)
+                counts_out.append(count)
+    return healthy, counts_out, skipped
 
 
 def _count_turns_many(
@@ -134,9 +172,12 @@ def _count_turns_batch(
 
 
 def _count_one(item: IndexedSession, harnesses: Mapping[str, Harness]) -> int | None:
-    """Return turn count for one session, or None when it cannot be parsed."""
-    records = parse_session_records(item, harnesses)
-    return count_turns(records) if records is not None else None
+    """Return turn count for one session, or None when unreadable or damaged."""
+    try:
+        records = parse_session_records(item, harnesses)
+        return count_turns(records) if records is not None else None
+    except Exception:
+        return None
 
 
 def _next_command(
@@ -247,8 +288,9 @@ def _print_json(
     all_indexed: Sequence[IndexedSession],
     filtered: Sequence[IndexedSession],
     shown: Sequence[IndexedSession],
-    turn_counts: Sequence[int | None],
+    turn_counts: Sequence[int],
     *,
+    skipped: int,
     project_note: ProjectMatchNote | None,
     outside: OutsideHint | None,
     next_cmd: str,
@@ -260,6 +302,7 @@ def _print_json(
         "matched_sessions": len(filtered),
         "total": len(filtered),
         "shown": len(shown),
+        "skipped": skipped,
         "sessions": [
             session_json_fields(item, turns=num_turns, include_preview=True)
             for item, num_turns in zip(shown, turn_counts, strict=True)

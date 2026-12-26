@@ -24,14 +24,20 @@ _ESCAPE_RE = re.compile(
 _CONTROL_RE = re.compile(
     r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]"
 )
+_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
 _WHITESPACE_RE = re.compile(r"\s+")
 DEFAULT_MAX_CHARS = 20000
 
 
+def replace_surrogates(text: str) -> str:
+    """Replace unpaired UTF-16 surrogates with the Unicode replacement character."""
+    return _SURROGATE_RE.sub("\ufffd", text)
+
+
 def sanitize_multiline(text: str) -> str:
-    """Remove escape sequences and control characters while keeping newlines."""
-    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    """Remove escape sequences, control chars, and unpaired surrogates."""
+    normalized = replace_surrogates(text).replace("\r\n", "\n").replace("\r", "\n")
     without_escapes = _ESCAPE_RE.sub("", normalized)
     return _CONTROL_RE.sub("", without_escapes)
 
@@ -80,61 +86,79 @@ def build_snippet(text: str, terms: Sequence[str], *, max_chars: int = 200) -> s
     return snippet
 
 
-def parse_timestamp(value: str | None) -> datetime | None:
-    """Parse an ISO 8601 timestamp into UTC, returning None when absent or invalid."""
-    if not value:
+def parse_timestamp(value: Any) -> datetime | None:
+    """Parse an ISO 8601 timestamp into UTC, returning None when invalid."""
+    if not isinstance(value, str) or not value:
         return None
     try:
         parsed = datetime.fromisoformat(value)
-    except ValueError:
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
+    except ValueError, OverflowError:
         return None
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)
+
+
+def _safe_astimezone(value: datetime, tz: tzinfo | None) -> datetime | None:
+    """Convert ``value`` to ``tz``, returning None when the result overflows."""
+    try:
+        return value.astimezone(tz)
+    except OverflowError, OSError, ValueError:
+        return None
 
 
 def format_timestamp(
     value: datetime | None,
-    fallback: str | None = None,
+    fallback: Any = None,
     *,
     tz: tzinfo | None = None,
 ) -> str:
     """Format a timestamp in local time as ``YYYY-MM-DD HH:MM``, or ``-`` if unknown."""
     if value is not None:
-        return value.astimezone(tz).strftime("%Y-%m-%d %H:%M")
-    if fallback:
+        local = _safe_astimezone(value, tz)
+        if local is not None:
+            return local.strftime("%Y-%m-%d %H:%M")
+    if isinstance(fallback, str) and fallback:
         parsed = parse_timestamp(fallback)
         if parsed is not None:
-            return parsed.astimezone(tz).strftime("%Y-%m-%d %H:%M")
+            local = _safe_astimezone(parsed, tz)
+            if local is not None:
+                return local.strftime("%Y-%m-%d %H:%M")
         cleaned = sanitize_line(fallback)
         if cleaned:
             return cleaned[:16]
     return "-"
 
 
-def format_optional_timestamp(
-    raw: str | None, *, tz: tzinfo | None = None
-) -> str | None:
+def format_optional_timestamp(raw: Any, *, tz: tzinfo | None = None) -> str | None:
     """Format a raw message timestamp in local time, or return None when absent."""
-    if not raw:
+    if not isinstance(raw, str) or not raw:
         return None
     parsed = parse_timestamp(raw)
     if parsed is not None:
-        return parsed.astimezone(tz).strftime("%Y-%m-%d %H:%M")
+        local = _safe_astimezone(parsed, tz)
+        return local.strftime("%Y-%m-%d %H:%M") if local is not None else None
     cleaned = sanitize_line(raw)
     return cleaned[:16] if cleaned else None
 
 
 def format_local_day(value: datetime | None, *, tz: tzinfo | None = None) -> str:
     """Format a timestamp in local time as ``YYYY-MM-DD``, or ``-`` when unknown."""
-    return value.astimezone(tz).strftime("%Y-%m-%d") if value is not None else "-"
+    if value is None:
+        return "-"
+    local = _safe_astimezone(value, tz)
+    return local.strftime("%Y-%m-%d") if local is not None else "-"
 
 
 def format_timezone_label(
     values: Sequence[datetime | None] = (), *, tz: tzinfo | None = None
 ) -> str:
     """Return a concise timezone label for local-time output, e.g. ``CET``."""
-    samples = [value.astimezone(tz) for value in values if value is not None]
+    samples = [
+        local
+        for value in values
+        if value is not None and (local := _safe_astimezone(value, tz)) is not None
+    ]
     if not samples:
         samples = [datetime.now(UTC).astimezone(tz)]
     names: list[str] = []
@@ -177,19 +201,24 @@ def format_tool_arguments(arguments: Any) -> str:
 
 
 def encode_json(payload: Any, *, indent: int | None = 2) -> str:
-    """Serialize ``payload`` as strict JSON, replacing non-finite floats with null."""
-    try:
-        return json.dumps(payload, allow_nan=False, indent=indent)
-    except ValueError:
-        return json.dumps(_replace_non_finite(payload), allow_nan=False, indent=indent)
+    """Serialize ``payload`` as strict JSON, replacing non-finite floats/surrogates."""
+    cleaned = _sanitize_json_value(payload)
+    return json.dumps(cleaned, allow_nan=False, indent=indent)
 
 
-def _replace_non_finite(value: Any) -> Any:
-    """Replace ``NaN`` and ``Infinity`` floats recursively with None."""
+def _sanitize_json_value(value: Any) -> Any:
+    """Replace ``NaN``/``Infinity`` floats and unpaired surrogates recursively."""
+    if isinstance(value, str):
+        return replace_surrogates(value)
     if isinstance(value, float) and not math.isfinite(value):
         return None
     if isinstance(value, dict):
-        return {key: _replace_non_finite(item) for key, item in value.items()}
+        return {
+            (replace_surrogates(key) if isinstance(key, str) else key): (
+                _sanitize_json_value(item)
+            )
+            for key, item in value.items()
+        }
     if isinstance(value, (list, tuple)):
-        return [_replace_non_finite(item) for item in value]
+        return [_sanitize_json_value(item) for item in value]
     return value

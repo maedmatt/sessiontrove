@@ -1156,3 +1156,52 @@ def test_search_deduplicates_shared_hits_for_forked_pi_sessions(
         ("3333cccc", 2),
         ("3333cccc", 3),
     ]
+
+
+@pytest.mark.parametrize("num_healthy", [1, 19])
+def test_search_skips_damaged_session_and_reports_skipped_count(
+    num_healthy: int, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A malformed text part skips only that session in-process and in workers."""
+    archive = tmp_path / "arc"
+    for index in range(num_healthy):
+        _write_pi(
+            archive,
+            f"good-{index:02d}.jsonl",
+            session_id=f"good-000000{index:02d}",
+            started="2026-12-18T10:00:00Z",
+            cwd="/work/repo",
+            records=[
+                _msg("m1", None, "user", [{"type": "text", "text": "healthy needle"}])
+            ],
+        )
+    _write_pi(
+        archive,
+        "bad.jsonl",
+        session_id="bad-99999999",
+        started="0001-01-01T00:00:00+01:00",
+        cwd="/work/repo",
+        records=[
+            _msg("m1", None, "user", [{"type": "text", "text": "hi \ud800 surrogate"}]),
+            _msg("m2", "m1", "assistant", [{"type": "text", "text": 42}]),
+        ],
+    )
+
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="needle",
+            agents=(),
+            project=None,
+            since=None,
+            limit=30,
+            include_tools=False,
+            as_json=True,
+        )
+        == 0
+    )
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert payload["skipped"] == 1
+    assert payload["total"] == num_healthy
+    assert "skipped 1 damaged or unreadable session" in captured.err

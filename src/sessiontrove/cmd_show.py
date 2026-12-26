@@ -87,7 +87,7 @@ def run_show(
         )
     try:
         transcript = harness.parse(target.session)
-    except OSError as error:
+    except Exception as error:
         return error_exit_code(
             OSError(f"cannot read session {target.short_id}: {error}")
         )

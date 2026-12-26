@@ -73,22 +73,24 @@ class SearchHit:
 
 @dataclass(frozen=True, slots=True)
 class SearchResult:
-    """Search hits, fallback flag, and zero-match counts in other scopes."""
+    """Search hits, fallback flag, skipped count, and zero-match scope counts."""
 
     hits: tuple[SearchHit, ...]
     matched_prefix_fallback: bool = False
     other_scopes: OtherScopeCounts | None = None
+    skipped: int = 0
 
 
 @dataclass(frozen=True, slots=True)
 class _BatchOutcome:
-    """Hits and unrequested-scope turn counts from one worker batch."""
+    """Hits, skipped session count, and unrequested-scope counts from one batch."""
 
     hits: tuple[SearchHit, ...]
     tools_whole: int = 0
     tools_sub: int = 0
     reasoning_whole: int = 0
     reasoning_sub: int = 0
+    skipped: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,22 +181,26 @@ def search_sessions(
         chunks_per_worker=4,
     )
     raw_hits = [hit for outcome in outcomes for hit in outcome.hits]
+    skipped = sum(outcome.skipped for outcome in outcomes)
     lineage = items if all_items is None else all_items
     if query.is_empty:
         return SearchResult(
             hits=_dedupe_forked_hits(raw_hits, lineage),
             matched_prefix_fallback=False,
+            skipped=skipped,
         )
     whole_hits = tuple(hit for hit in raw_hits if hit.whole_word)
     if whole_hits:
         return SearchResult(
             hits=_dedupe_forked_hits(whole_hits, lineage),
             matched_prefix_fallback=False,
+            skipped=skipped,
         )
     if raw_hits:
         return SearchResult(
             hits=_dedupe_forked_hits(raw_hits, lineage),
             matched_prefix_fallback=True,
+            skipped=skipped,
         )
     other = _merge_other_scopes(
         outcomes,
@@ -202,7 +208,12 @@ def search_sessions(
         include_reasoning=include_reasoning,
         from_filter=from_filter,
     )
-    return SearchResult(hits=(), matched_prefix_fallback=False, other_scopes=other)
+    return SearchResult(
+        hits=(),
+        matched_prefix_fallback=False,
+        other_scopes=other,
+        skipped=skipped,
+    )
 
 
 def _dedupe_forked_hits(
@@ -290,21 +301,23 @@ def _search_batch(
     check_reasoning = (
         (not include_reasoning) and need_fallback and (from_filter is None)
     )
-    tools_whole = tools_sub = reasoning_whole = reasoning_sub = 0
+    tools_whole = tools_sub = reasoning_whole = reasoning_sub = skipped = 0
     for item in items:
-        records = parse_session_records(item, harnesses)
-        if records is None:
-            continue
-        turns = group_turns(records)
-        session_hits = _search_turns(
+        outcome = _search_one_session(
             item,
-            turns,
-            query,
-            include_tools,
-            include_reasoning,
-            from_filter,
+            harnesses,
+            query=query,
+            include_tools=include_tools,
+            include_reasoning=include_reasoning,
+            from_filter=from_filter,
             collect_fallback=need_fallback,
+            check_tools=check_tools,
+            check_reasoning=check_reasoning,
         )
+        if outcome is None:
+            skipped += 1
+            continue
+        session_hits, tw, ts, rw, rs = outcome
         if session_hits:
             check_tools = False
             check_reasoning = False
@@ -313,10 +326,7 @@ def _search_batch(
                 hits = [hit for hit in hits if hit.whole_word]
                 session_hits = [hit for hit in session_hits if hit.whole_word]
             hits.extend(session_hits)
-        elif check_tools or check_reasoning:
-            tw, ts, rw, rs = count_other_scopes(
-                turns, query, check_tools=check_tools, check_reasoning=check_reasoning
-            )
+        else:
             tools_whole += tw
             tools_sub += ts
             reasoning_whole += rw
@@ -328,8 +338,46 @@ def _search_batch(
             tools_sub=tools_sub,
             reasoning_whole=reasoning_whole,
             reasoning_sub=reasoning_sub,
+            skipped=skipped,
         )
     ]
+
+
+def _search_one_session(
+    item: IndexedSession,
+    harnesses: Mapping[str, Harness],
+    *,
+    query: CompiledQuery,
+    include_tools: bool,
+    include_reasoning: bool,
+    from_filter: tuple[Author, str | None] | None,
+    collect_fallback: bool,
+    check_tools: bool,
+    check_reasoning: bool,
+) -> tuple[list[SearchHit], int, int, int, int] | None:
+    """Search one session, returning None if parsing or matching fails."""
+    try:
+        records = parse_session_records(item, harnesses)
+        if records is None:
+            return None
+        turns = group_turns(records)
+        session_hits = _search_turns(
+            item,
+            turns,
+            query,
+            include_tools,
+            include_reasoning,
+            from_filter,
+            collect_fallback=collect_fallback,
+        )
+        if session_hits or not (check_tools or check_reasoning):
+            return session_hits, 0, 0, 0, 0
+        tw, ts, rw, rs = count_other_scopes(
+            turns, query, check_tools=check_tools, check_reasoning=check_reasoning
+        )
+        return [], tw, ts, rw, rs
+    except Exception:
+        return None
 
 
 def _search_turns(

@@ -14,6 +14,7 @@ from sessiontrove.text_format import (
     format_optional_timestamp,
     format_timestamp,
     format_timezone_label,
+    parse_timestamp,
     sanitize_line,
     sanitize_multiline,
     truncate_text,
@@ -96,3 +97,19 @@ def test_encode_json_replaces_non_finite_floats() -> None:
     """NaN and Infinity floats become null so output stays strict JSON."""
     encoded = encode_json({"a": math.nan, "b": [math.inf, 1.5]})
     assert json.loads(encoded) == {"a": None, "b": [None, 1.5]}
+
+
+def test_overflowing_timestamps_numeric_values_and_surrogates_do_not_crash() -> None:
+    """Overflowing ISO dates, non-strings, and unpaired surrogates degrade cleanly."""
+    assert parse_timestamp("0001-01-01T00:00:00+01:00") is None
+    assert parse_timestamp(12345) is None
+    assert format_optional_timestamp(12345) is None
+    assert format_timestamp(None, 12345) == "-"
+
+    cleaned = sanitize_multiline("before\ud800after")
+    assert cleaned == "before\ufffdafter"
+    cleaned.encode("utf-8")
+
+    encoded = encode_json({"text": "hi\ud800there"})
+    encoded.encode("utf-8")
+    assert json.loads(encoded) == {"text": "hi\ufffdthere"}
