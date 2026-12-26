@@ -9,9 +9,9 @@ from functools import partial
 from typing import Any, Literal
 
 from sessiontrove.archive_query import map_session_batches
-from sessiontrove.authors import matches_author_filter
+from sessiontrove.authors import format_author_label, matches_author_filter
 from sessiontrove.harness import Harness
-from sessiontrove.records import AssistantRecord, Author, Record, UserRecord
+from sessiontrove.records import AssistantRecord, Author, Record, TextPart, UserRecord
 from sessiontrove.session_index import (
     IndexedSession,
     parse_session_records,
@@ -33,6 +33,8 @@ class _Contribution:
     messages: int
     first: datetime | None
     last: datetime | None
+    author: Author | None = None
+    sender: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +47,8 @@ class GroupRow:
     messages: int
     first: datetime | None
     last: datetime | None
+    author: Author | None = None
+    sender: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,9 +134,7 @@ def _collect_one_session(
             else (item.session.cwd or "-")
         )
         if from_filter is None:
-            num_msgs = sum(
-                1 for r in records if isinstance(r, (UserRecord, AssistantRecord))
-            )
+            num_msgs = sum(1 for record in records if _has_message_text(record))
             return [
                 _Contribution(
                     key,
@@ -149,6 +151,16 @@ def _collect_one_session(
         return None
 
 
+def _has_message_text(record: Record) -> bool:
+    """Return whether ``record`` is a user or assistant message with text."""
+    if not isinstance(record, (UserRecord, AssistantRecord)):
+        return False
+    return any(
+        isinstance(part, TextPart) and isinstance(part.text, str) and part.text.strip()
+        for part in record.parts
+    )
+
+
 def _user_contributions(
     item: IndexedSession,
     records: Sequence[Record],
@@ -157,32 +169,45 @@ def _user_contributions(
     from_filter: tuple[Author, str | None] | None,
 ) -> list[_Contribution]:
     """Count matching ``UserRecord`` turns, messages, and spans per group key."""
-    turns_by_key: dict[str, set[int]] = {}
-    msgs_by_key: dict[str, int] = {}
-    spans: dict[str, tuple[datetime | None, datetime | None]] = {}
+    turns_by_bucket: dict[tuple[str, Author | None, str | None], set[int]] = {}
+    msgs_by_bucket: dict[tuple[str, Author | None, str | None], int] = {}
+    spans: dict[
+        tuple[str, Author | None, str | None], tuple[datetime | None, datetime | None]
+    ] = {}
     for turn in group_turns(records):
         for record in turn.records:
-            if not isinstance(record, UserRecord):
+            if not isinstance(record, UserRecord) or not _has_message_text(record):
                 continue
             if from_filter is not None and not matches_author_filter(
                 record.author, record.sender, from_filter[0], from_filter[1]
             ):
                 continue
-            key = fixed_key if fixed_key is not None else _sender_key(record)
-            turns_by_key.setdefault(key, set()).add(turn.number)
-            msgs_by_key[key] = msgs_by_key.get(key, 0) + 1
+            bucket = (
+                (fixed_key, None, None)
+                if fixed_key is not None
+                else (
+                    format_author_label(record.author, record.sender),
+                    record.author,
+                    record.sender,
+                )
+            )
+            turns_by_bucket.setdefault(bucket, set()).add(turn.number)
+            msgs_by_bucket[bucket] = msgs_by_bucket.get(bucket, 0) + 1
             stamp = parse_timestamp(record.header.timestamp) or item.activity_at
-            prev_first, prev_last = spans.get(key, (None, None))
-            spans[key] = _update_span(prev_first, prev_last, stamp)
+            prev_first, prev_last = spans.get(bucket, (None, None))
+            spans[bucket] = _update_span(prev_first, prev_last, stamp)
     return [
-        _Contribution(key, len(turns_by_key[key]), count, spans[key][0], spans[key][1])
-        for key, count in msgs_by_key.items()
+        _Contribution(
+            bucket[0],
+            len(turns_by_bucket[bucket]),
+            count,
+            spans[bucket][0],
+            spans[bucket][1],
+            author=bucket[1],
+            sender=bucket[2],
+        )
+        for bucket, count in msgs_by_bucket.items()
     ]
-
-
-def _sender_key(record: UserRecord) -> str:
-    """Return the grouping label for one user-side record."""
-    return (record.sender or "agent") if record.author == "agent" else record.author
 
 
 def _update_span(
@@ -201,11 +226,18 @@ def _aggregate_rows(
     contributions: Sequence[_Contribution], *, group_by: GroupBy
 ) -> list[GroupRow]:
     """Merge per-session contributions into sorted :class:`GroupRow` records."""
-    buckets: dict[str, list[Any]] = {}
+    buckets: dict[tuple[str, Author | None, str | None], list[Any]] = {}
     for item in contributions:
-        bucket = buckets.get(item.key)
+        bucket_key = (item.key, item.author, item.sender)
+        bucket = buckets.get(bucket_key)
         if bucket is None:
-            buckets[item.key] = [1, item.turns, item.messages, item.first, item.last]
+            buckets[bucket_key] = [
+                1,
+                item.turns,
+                item.messages,
+                item.first,
+                item.last,
+            ]
             continue
         bucket[0] += 1
         bucket[1] += item.turns
@@ -214,8 +246,17 @@ def _aggregate_rows(
         bucket[3], bucket[4] = _update_span(first, last, item.last)
 
     rows = [
-        GroupRow(key, vals[0], vals[1], vals[2], vals[3], vals[4])
-        for key, vals in buckets.items()
+        GroupRow(
+            bucket_key[0],
+            vals[0],
+            vals[1],
+            vals[2],
+            vals[3],
+            vals[4],
+            author=bucket_key[1],
+            sender=bucket_key[2],
+        )
+        for bucket_key, vals in buckets.items()
     ]
     epoch_min = datetime.min.replace(tzinfo=UTC)
     rows.sort(

@@ -129,7 +129,7 @@ def _next_command(
     """Return the next suggested command after ``stats``, preserving active filters."""
     if shown:
         return _next_group_command(
-            shown[0].key,
+            shown[0],
             by=by,
             full_filter=full_filter,
             explicit_archive=explicit_archive,
@@ -155,16 +155,16 @@ def _next_command(
 
 
 def _next_group_command(
-    top: str,
+    top: GroupRow,
     *,
     by: GroupBy,
     full_filter: SessionFilter,
     explicit_archive: Path | None,
 ) -> str | None:
     """Build the drill-down ``list`` or ``search`` command for the top group row."""
-    if by == "agent" and top != "-":
+    if by == "agent" and top.key != "-":
         refined = SessionFilter(
-            agents=(top,),
+            agents=(top.key,),
             project=full_filter.project,
             since=full_filter.since,
             from_author=full_filter.from_author,
@@ -172,10 +172,10 @@ def _next_group_command(
         return format_cli_command(
             ["list", *refined.to_cli_args()], explicit_archive=explicit_archive
         )
-    if by == "project" and top != "-":
+    if by == "project" and top.key != "-":
         refined = SessionFilter(
             agents=full_filter.agents,
-            project=top,
+            project=top.key,
             since=full_filter.since,
             from_author=full_filter.from_author,
         )
@@ -183,7 +183,7 @@ def _next_group_command(
             ["list", *refined.to_cli_args()], explicit_archive=explicit_archive
         )
     if by == "sender":
-        who = "agents" if top == "agent" else top
+        who = _sender_filter_value(top)
         refined = SessionFilter(
             agents=full_filter.agents,
             project=full_filter.project,
@@ -196,6 +196,17 @@ def _next_group_command(
     return format_cli_command(
         ["list", *full_filter.to_cli_args()], explicit_archive=explicit_archive
     )
+
+
+def _sender_filter_value(row: GroupRow) -> str:
+    """Return the ``--from`` argument that matches ``row``'s author and sender."""
+    if row.author == "agent":
+        if row.sender and row.sender.lower() not in ("user", "agents", "system"):
+            return row.sender
+        return "agents"
+    if row.author is not None:
+        return row.author
+    return "agents" if row.key == "agent" else row.key
 
 
 def _print_text(report: _StatsReport) -> None:
@@ -266,14 +277,7 @@ def _print_json(report: _StatsReport) -> None:
         "shown": len(report.shown),
         "skipped": report.skipped,
         "groups": [
-            {
-                "key": row.key,
-                "sessions": row.sessions,
-                "turns": row.turns,
-                "messages": row.messages,
-                "first": row.first.isoformat() if row.first is not None else None,
-                "last": row.last.isoformat() if row.last is not None else None,
-            }
+            _group_to_json(row, include_author=report.by == "sender")
             for row in report.shown
         ],
         "next": report.next_cmd,
@@ -283,3 +287,19 @@ def _print_json(report: _StatsReport) -> None:
     if report.outside is not None:
         payload["note"] = report.outside.message
     print(encode_json(payload))
+
+
+def _group_to_json(row: GroupRow, *, include_author: bool) -> dict[str, Any]:
+    """Serialize one :class:`GroupRow` to JSON."""
+    entry: dict[str, Any] = {
+        "key": row.key,
+        "sessions": row.sessions,
+        "turns": row.turns,
+        "messages": row.messages,
+        "first": row.first.isoformat() if row.first is not None else None,
+        "last": row.last.isoformat() if row.last is not None else None,
+    }
+    if include_author:
+        entry["author"] = row.author
+        entry["sender"] = row.sender
+    return entry

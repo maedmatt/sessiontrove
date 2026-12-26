@@ -137,11 +137,11 @@ def test_stats_groups_by_agent_project_and_sender(
     )
     sender_payload = json.loads(capsys.readouterr().out)
     assert [
-        (g["key"], g["sessions"], g["turns"], g["messages"])
+        (g["key"], g["author"], g["sender"], g["sessions"], g["turns"], g["messages"])
         for g in sender_payload["groups"]
     ] == [
-        ("paper", 2, 3, 3),
-        ("claude", 1, 1, 1),
+        ("agent (paper)", "agent", "paper", 2, 3, 3),
+        ("agent (claude)", "agent", "claude", 1, 1, 1),
     ]
     assert (
         f"sessiontrove search --from paper --archive {archive}"
@@ -351,3 +351,130 @@ def test_stats_skips_damaged_sessions_and_handles_numeric_timestamps(
     assert payload["skipped"] == 1
     assert payload["groups"][0]["sessions"] == 1
     assert "skipped 1 damaged or unreadable session" in captured.err
+
+
+def test_stats_separates_human_from_agent_named_user_and_ignores_tool_records(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``[from user]`` stays distinct from human ``user``; non-text records excluded."""
+    archive = tmp_path / "arc"
+    path = archive / "laptop/pi/sessions/proj/mixed.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "session",
+                        "version": 3,
+                        "id": "sess-aaaa1111",
+                        "timestamp": "2026-12-18T10:00:00Z",
+                        "cwd": "/work/alpha",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "message",
+                        "id": "m1",
+                        "parentId": None,
+                        "timestamp": "2026-12-18T10:00:00Z",
+                        "message": {
+                            "role": "user",
+                            "content": [{"type": "text", "text": "human prompt"}],
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "message",
+                        "id": "m2",
+                        "parentId": "m1",
+                        "timestamp": "2026-12-18T10:01:00Z",
+                        "message": {
+                            "role": "assistant",
+                            "content": [{"type": "thinking", "thinking": "plan"}],
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "message",
+                        "id": "m3",
+                        "parentId": "m2",
+                        "timestamp": "2026-12-18T10:01:05Z",
+                        "message": {
+                            "role": "assistant",
+                            "content": [
+                                {"type": "toolCall", "name": "bash", "arguments": {}}
+                            ],
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "message",
+                        "id": "m4",
+                        "parentId": "m3",
+                        "timestamp": "2026-12-18T10:01:10Z",
+                        "message": {
+                            "role": "assistant",
+                            "content": [{"type": "text", "text": "final answer"}],
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "message",
+                        "id": "m5",
+                        "parentId": "m4",
+                        "timestamp": "2026-12-18T10:02:00Z",
+                        "message": {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": "[from user] relayed text"}
+                            ],
+                        },
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # Agent stats count only the 3 messages with text (2 user + 1 assistant text).
+    assert (
+        run_stats(
+            explicit_archive=archive,
+            by="agent",
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            as_json=True,
+        )
+        == 0
+    )
+    agent_payload = json.loads(capsys.readouterr().out)
+    assert agent_payload["groups"][0]["messages"] == 3
+
+    # Sender stats keep human "user" and agent "[from user]" in separate rows.
+    assert (
+        run_stats(
+            explicit_archive=archive,
+            by="sender",
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            as_json=True,
+        )
+        == 0
+    )
+    sender_payload = json.loads(capsys.readouterr().out)
+    groups = [
+        (g["key"], g["author"], g["sender"], g["messages"])
+        for g in sender_payload["groups"]
+    ]
+    assert ("user", "user", None, 1) in groups
+    assert ("agent (user)", "agent", "user", 1) in groups
