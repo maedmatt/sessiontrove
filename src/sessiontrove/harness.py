@@ -9,9 +9,9 @@ module of that package.
 
 The interface has two sides. :meth:`Harness.sources` names the files that the
 ``archive`` command copies. :meth:`Harness.find_sessions`,
-:meth:`Harness.parse`, and :meth:`Harness.asset` read archived sessions for the
-viewer. The reading side has defaults, so a harness that the viewer cannot read
-implements ``sources`` only.
+:meth:`Harness.store_dirs`, :meth:`Harness.parse`, and :meth:`Harness.asset`
+read archived sessions for the viewer. The reading side has defaults, so a
+harness that the viewer cannot read implements ``sources`` only.
 """
 
 from __future__ import annotations
@@ -136,9 +136,11 @@ class Harness(ABC):
         """Yield every session stored inside ``store_dir``.
 
         ``store_dir`` is one harness directory of one machine, such as
-        ``<archive>/<machine>/<harness name>``. Machine directories, symlink
-        checks, and the ``id``, ``agent``, and ``machine`` fields are handled
-        by :func:`sessiontrove.scan.scan_archive`.
+        ``<archive>/<machine>/<harness name>``. :func:`sessiontrove.scan.scan_archive`
+        handles machine directories, skips symlinked store directories and
+        yielded session files, and fills in ``id``, ``agent``, and ``machine``.
+        Use helpers from :mod:`sessiontrove.harnesses._common` so linked
+        subdirectories inside ``store_dir`` are skipped too.
 
         The default is for a harness that the viewer cannot read: it yields
         nothing.

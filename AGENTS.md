@@ -8,7 +8,7 @@ Sessiontrove copies the session files of coding-agent harnesses into a private a
 - `src/sessiontrove/records.py`: the frozen dataclasses returned by readers (`Session`, `Transcript`, `RecordHeader`, records, and parts) and `to_json()`.
 - `src/sessiontrove/scan.py`: `scan_archive()` and `list_machine_dirs()` for discovering archived sessions.
 - `src/sessiontrove/harnesses/`: one module per harness. Each module defines `HARNESS`. Modules whose names start with an underscore hold shared code (`_common.py`, `_blocks.py`, `_pi_format.py`).
-- `src/sessiontrove/registry.py`: loads every module in `harnesses/`.
+- `src/sessiontrove/registry.py`: loads every non-underscore module in `harnesses/`.
 - `src/sessiontrove/archive.py`: `archive()`, `ArchiveReport`, `Failure`, source collection, and destination checks.
 - `src/sessiontrove/source_files.py`: pattern matching and file listing for a `Source`.
 - `src/sessiontrove/file_copy.py`: `ArchiveWriter`, change detection, and byte copy.
@@ -19,7 +19,7 @@ Sessiontrove copies the session files of coding-agent harnesses into a private a
 - `src/sessiontrove/viewer.py`: the web server of the `view` command. It gets its harnesses from `registry.py`.
 - `src/sessiontrove/static/`: the viewer page.
 - `src/sessiontrove/cli.py`: the `sessiontrove` command.
-- `tests/test_<module>.py`: one test file per module. Shared builders are in `tests/conftest.py`.
+- `tests/test_<module>.py`: one test file per module (with `_pi_format.py` covered by `tests/test_pi.py`). Shared builders are in `tests/conftest.py`.
 
 ## Rules
 
