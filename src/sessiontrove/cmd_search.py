@@ -12,6 +12,7 @@ from sessiontrove.archive_query import (
     emit_freshness_warning,
     error_exit_code,
 )
+from sessiontrove.filter_hints import OutsideHint, describe_outside_filters
 from sessiontrove.search_engine import (
     SearchHit,
     SessionHitGroup,
@@ -20,9 +21,8 @@ from sessiontrove.search_engine import (
     search_sessions,
 )
 from sessiontrove.session_filters import (
-    OutsideHint,
+    ProjectMatchNote,
     SessionFilter,
-    describe_outside_filters,
     load_filtered_archive,
     parse_from_option,
 )
@@ -130,6 +130,7 @@ def run_search(
             shown=shown,
             more_commands=more_commands,
             substring_fallback=result.matched_substring_fallback,
+            project_note=loaded.project_note,
             outside=outside,
             suggestions=suggestions,
             next_cmd=next_cmd,
@@ -146,6 +147,7 @@ def run_search(
             shown=shown,
             more_commands=more_commands,
             substring_fallback=result.matched_substring_fallback,
+            project_note=loaded.project_note,
             outside=outside,
             suggestions=suggestions,
             next_cmd=next_cmd,
@@ -306,6 +308,7 @@ def _print_text(
     shown: Sequence[SearchHit],
     more_commands: dict[str, str],
     substring_fallback: bool,
+    project_note: ProjectMatchNote | None,
     outside: OutsideHint | None,
     suggestions: Sequence[str],
     next_cmd: str | None,
@@ -318,6 +321,7 @@ def _print_text(
             include_tools=include_tools,
             include_reasoning=include_reasoning,
             num_searched=num_searched,
+            project_note=project_note,
             outside=outside,
             suggestions=suggestions,
             next_cmd=next_cmd,
@@ -342,6 +346,8 @@ def _print_text(
         f"Showing {len(shown)} of {len(hits)} matches "
         f"(searched {num_searched} sessions{tz_note})."
     )
+    if project_note is not None:
+        print(project_note.message)
     if next_cmd is not None:
         print(f"Next: {next_cmd}")
 
@@ -361,6 +367,7 @@ def _print_no_matches(
     include_tools: bool,
     include_reasoning: bool,
     num_searched: int,
+    project_note: ProjectMatchNote | None,
     outside: OutsideHint | None,
     suggestions: Sequence[str],
     next_cmd: str | None,
@@ -376,6 +383,8 @@ def _print_no_matches(
         )
     else:
         print(f"No messages matched across {num_searched} sessions{filter_desc}.")
+    if project_note is not None:
+        print(project_note.message)
     if outside is not None:
         print(outside.message)
     elif suggestions:
@@ -419,6 +428,7 @@ def _print_json(
     shown: Sequence[SearchHit],
     more_commands: dict[str, str],
     substring_fallback: bool,
+    project_note: ProjectMatchNote | None,
     outside: OutsideHint | None,
     suggestions: Sequence[str],
     next_cmd: str | None,
@@ -466,6 +476,8 @@ def _print_json(
         payload["timezone"] = format_timezone_label(parsed_dts)
     if text is not None and shown:
         payload["match_mode"] = "substring" if substring_fallback else "whole_word"
+    if project_note is not None:
+        payload["project_note"] = project_note.message
     if outside is not None:
         payload["note"] = outside.message
     if not shown and suggestions:

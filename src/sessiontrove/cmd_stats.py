@@ -16,12 +16,12 @@ from sessiontrove.archive_query import (
     map_session_batches,
 )
 from sessiontrove.authors import matches_author_filter
+from sessiontrove.filter_hints import OutsideHint, describe_outside_filters
 from sessiontrove.harness import Harness
 from sessiontrove.records import AssistantRecord, Author, Record, UserRecord
 from sessiontrove.session_filters import (
-    OutsideHint,
+    ProjectMatchNote,
     SessionFilter,
-    describe_outside_filters,
     load_filtered_archive,
     parse_from_option,
 )
@@ -74,6 +74,7 @@ class _StatsReport:
     total_groups: int
     shown: tuple[GroupRow, ...]
     from_author: str | None
+    project_note: ProjectMatchNote | None
     outside: OutsideHint | None
     next_cmd: str | None
 
@@ -125,6 +126,7 @@ def run_stats(
         total_groups=len(rows),
         shown=shown,
         from_author=from_author,
+        project_note=loaded.project_note,
         outside=outside,
         next_cmd=_next_command(
             shown,
@@ -335,6 +337,8 @@ def _print_text(report: _StatsReport) -> None:
             )
         else:
             print(f"No matching groups across {report.matched_sessions} sessions.")
+        if report.project_note is not None:
+            print(report.project_note.message)
         if report.next_cmd is not None:
             print(f"Next: {report.next_cmd}")
         return
@@ -365,6 +369,8 @@ def _print_text(report: _StatsReport) -> None:
         f"Showing {len(report.shown)} of {report.total_groups} groups "
         f"({scope}{tz_note})."
     )
+    if report.project_note is not None:
+        print(report.project_note.message)
     if report.next_cmd is not None:
         print(f"Next: {report.next_cmd}")
 
@@ -391,6 +397,8 @@ def _print_json(report: _StatsReport) -> None:
         ],
         "next": report.next_cmd,
     }
+    if report.project_note is not None:
+        payload["project_note"] = report.project_note.message
     if report.outside is not None:
         payload["note"] = report.outside.message
     print(encode_json(payload))

@@ -7,11 +7,12 @@ from pathlib import Path
 
 import pytest
 
+from sessiontrove.filter_hints import describe_outside_filters
 from sessiontrove.records import Session
 from sessiontrove.session_filters import (
     SessionFilter,
-    describe_outside_filters,
     filter_sessions,
+    filter_sessions_with_note,
     parse_since,
 )
 from sessiontrove.session_index import IndexedSession
@@ -206,3 +207,74 @@ def test_describe_outside_filters_reports_older_agent_sessions_and_other_agents(
     assert "for other agents" in hint_agent.message
     assert "pi" in hint_agent.message
     assert "2026-12-25" in hint_agent.message
+
+
+def test_project_prefers_exact_folder_names_others_and_supports_wildcards(
+    tmp_path: Path,
+) -> None:
+    """``--project NAME`` picks the exact folder when present and notes siblings."""
+    entries = [
+        ("11111111", "/work/locosonic"),
+        ("22222222", "/work/locosonic/scripts"),
+        ("33333333", "/work/locosonic-video"),
+        ("44444444", "/work/locosonic-website"),
+        ("55555555", "/work/thesis/LocoSonic_ICRA_2026"),
+        ("66666666", "/work/matt-portfolio"),
+    ]
+    indexed = [
+        IndexedSession(
+            _session(
+                tmp_path,
+                archive_id=f"m/{sid}.jsonl",
+                session_id=sid,
+                cwd=cwd,
+            ),
+            sid,
+            sid,
+            datetime(2026, 12, 20, 12, 0, tzinfo=UTC),
+        )
+        for sid, cwd in entries
+    ]
+
+    # Exact folder "locosonic" matches locosonic and its subdir, noting 3 others.
+    exact, note = filter_sessions_with_note(
+        indexed,
+        agents=(),
+        project="locosonic",
+        since=None,
+        known_agents=("codex",),
+    )
+    assert [item.short_id for item in exact] == ["11111111", "22222222"]
+    assert note is not None
+    assert "Matched folder 'locosonic' only" in note.message
+    assert "3 other folders contain 'locosonic'" in note.message
+    assert "locosonic-video" in note.message
+    assert "--project '*locosonic*'" in note.message
+
+    # Wildcard "*locosonic*" includes all folders containing "locosonic".
+    broad, broad_note = filter_sessions_with_note(
+        indexed,
+        agents=(),
+        project="*locosonic*",
+        since=None,
+        known_agents=("codex",),
+    )
+    assert [item.short_id for item in broad] == [
+        "11111111",
+        "22222222",
+        "33333333",
+        "44444444",
+        "55555555",
+    ]
+    assert broad_note is None
+
+    # No exact folder named "portfolio" -> falls back to substring without a note.
+    fallback, fallback_note = filter_sessions_with_note(
+        indexed,
+        agents=(),
+        project="portfolio",
+        since=None,
+        known_agents=("codex",),
+    )
+    assert [item.short_id for item in fallback] == ["66666666"]
+    assert fallback_note is None

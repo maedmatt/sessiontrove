@@ -13,11 +13,11 @@ from sessiontrove.archive_query import (
     map_session_batches,
 )
 from sessiontrove.authors import format_author_label
+from sessiontrove.filter_hints import OutsideHint, describe_outside_filters
 from sessiontrove.harness import Harness
 from sessiontrove.session_filters import (
-    OutsideHint,
+    ProjectMatchNote,
     SessionFilter,
-    describe_outside_filters,
     load_filtered_archive,
 )
 from sessiontrove.session_index import IndexedSession, session_json_fields
@@ -85,6 +85,7 @@ def run_list(
             loaded.filtered,
             shown,
             turn_counts,
+            project_note=loaded.project_note,
             outside=outside,
             next_cmd=next_cmd,
         )
@@ -96,6 +97,7 @@ def run_list(
             shown,
             turn_counts,
             sess_filter=sess_filter,
+            project_note=loaded.project_note,
             outside=outside,
             next_cmd=next_cmd,
             explicit_archive=explicit_archive,
@@ -168,6 +170,7 @@ def _print_text(
     turn_counts: Sequence[int | None],
     *,
     sess_filter: SessionFilter,
+    project_note: ProjectMatchNote | None,
     outside: OutsideHint | None,
     next_cmd: str,
     explicit_archive: Path | None,
@@ -193,6 +196,8 @@ def _print_text(
                 )
         else:
             print(f"No sessions found in {root}.")
+        if project_note is not None:
+            print(project_note.message)
         print(f"Next: {next_cmd}")
         return
 
@@ -225,6 +230,8 @@ def _print_text(
     else:
         suffix = f" ({tz_note.lstrip(', ')})" if tz_note else ""
         print(f"Showing {len(shown)} of {len(filtered)} sessions{suffix}.")
+    if project_note is not None:
+        print(project_note.message)
     print(f"Next: {next_cmd}")
 
 
@@ -235,6 +242,7 @@ def _print_json(
     shown: Sequence[IndexedSession],
     turn_counts: Sequence[int | None],
     *,
+    project_note: ProjectMatchNote | None,
     outside: OutsideHint | None,
     next_cmd: str,
 ) -> None:
@@ -254,6 +262,8 @@ def _print_json(
     activity_dts = [item.activity_at for item in shown if item.activity_at is not None]
     if activity_dts:
         payload["timezone"] = format_timezone_label(activity_dts)
+    if project_note is not None:
+        payload["project_note"] = project_note.message
     if outside is not None:
         payload["note"] = outside.message
     print(encode_json(payload))

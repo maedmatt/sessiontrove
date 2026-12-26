@@ -699,3 +699,46 @@ def test_search_prints_message_date_not_session_date_and_omits_when_missing(
     assert "8888bbbb  t2  pi  user  /work/repo" in out
     assert "2026-08-12" not in out
     assert out.count("times in ") == 1
+
+
+def test_search_project_prints_exact_folder_note(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Exact-folder ``--project`` prints one line naming excluded sibling folders."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "main.jsonl",
+        session_id="sess-aaaa1111",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/locosonic",
+        records=[_msg("m1", None, "user", [{"type": "text", "text": "check sensor"}])],
+    )
+    _write_pi(
+        archive,
+        "sibling.jsonl",
+        session_id="sess-bbbb2222",
+        started="2026-12-19T10:00:00Z",
+        cwd="/work/locosonic-video",
+        records=[_msg("m1", None, "user", [{"type": "text", "text": "check sensor"}])],
+    )
+
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="sensor",
+            agents=(),
+            project="locosonic",
+            since=None,
+            limit=20,
+            include_tools=False,
+            as_json=False,
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "aaaa1111" in out
+    assert "bbbb2222" not in out
+    assert "Matched folder 'locosonic' only" in out
+    assert "locosonic-video" in out
+    assert "--project '*locosonic*'" in out
