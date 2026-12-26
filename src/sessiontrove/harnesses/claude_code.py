@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from sessiontrove.harness import Harness, Host, JsonObject, Source
-from sessiontrove.harnesses._reading import (
+from sessiontrove.harnesses._common import (
     follow_redirects,
     format_preview,
     iter_json_lines,
@@ -31,6 +31,7 @@ from sessiontrove.records import (
     ImagePart,
     Part,
     Record,
+    RecordHeader,
     Session,
     TextPart,
     ThinkingPart,
@@ -212,19 +213,18 @@ class _Transcript:
             if record.get("uuid"):
                 self._redirects[str(record["uuid"])] = parent
             return
-        record_id = str(record.get("uuid") or f"line-{number}")
-        parent_id = parent if "parentUuid" in record else self._last_id
-        timestamp = record.get("timestamp")
-        entry = _convert_record(
-            record, self._tool_names, record_id, parent_id, timestamp
+        header = RecordHeader(
+            id=str(record.get("uuid") or f"line-{number}"),
+            parent_id=parent if "parentUuid" in record else self._last_id,
+            timestamp=record.get("timestamp"),
         )
-        self._append(entry)
+        self._append(_convert_record(record, self._tool_names, header))
 
     # Private methods.
 
     def _append(self, entry: Record) -> None:
         self.records.append(entry)
-        self._last_id = entry.id
+        self._last_id = entry.header.id
 
 
 def _is_skipped(record: JsonObject) -> bool:
@@ -237,11 +237,7 @@ def _is_skipped(record: JsonObject) -> bool:
 
 
 def _convert_record(
-    record: JsonObject,
-    tool_names: dict[Any, Any],
-    record_id: str,
-    parent_id: str | None,
-    timestamp: str | None,
+    record: JsonObject, tool_names: dict[Any, Any], header: RecordHeader
 ) -> Record:
     """Return the typed record for one transcript line.
 
@@ -249,46 +245,33 @@ def _convert_record(
       record: Transcript record.
       tool_names: Tool name by tool call id. Assistant records add to it, and
         tool results read from it.
+      header: Identity, parent link, and timestamp for the record.
     """
     kind = record.get("type")
     if kind in ("user", "assistant"):
-        return _convert_message(record, tool_names, record_id, parent_id, timestamp)
+        return _convert_message(record, tool_names, header)
     if kind == "system":
         if record.get("subtype") == "compact_boundary":
             compact = record.get("compactMetadata")
             tokens = compact.get("preTokens") if isinstance(compact, dict) else None
             return CompactionRecord(
-                id=record_id,
-                parent_id=parent_id,
-                timestamp=timestamp,
-                summary=record.get("content"),
-                tokens_before=tokens,
+                header=header, summary=record.get("content"), tokens_before=tokens
             )
         return CustomRecord(
-            id=record_id,
-            parent_id=parent_id,
-            timestamp=timestamp,
+            header=header,
             custom_type=record.get("subtype") or "system",
             raw=record.get("content"),
         )
-    return UnknownRecord(
-        id=record_id, parent_id=parent_id, timestamp=timestamp, raw=record
-    )
+    return UnknownRecord(header=header, raw=record)
 
 
 def _convert_message(
-    record: JsonObject,
-    tool_names: dict[Any, Any],
-    record_id: str,
-    parent_id: str | None,
-    timestamp: str | None,
+    record: JsonObject, tool_names: dict[Any, Any], header: RecordHeader
 ) -> Record:
     """Return a user, assistant, or tool result record for a message record."""
     message = record.get("message")
     if not isinstance(message, dict):
-        return UnknownRecord(
-            id=record_id, parent_id=parent_id, timestamp=timestamp, raw=record
-        )
+        return UnknownRecord(header=header, raw=record)
     content = message.get("content")
     blocks = content if isinstance(content, list) else []
     if isinstance(content, str):
@@ -299,9 +282,7 @@ def _convert_message(
                 tool_names[block.get("id")] = block.get("name")
         usage = message.get("usage")
         return AssistantRecord(
-            id=record_id,
-            parent_id=parent_id,
-            timestamp=timestamp,
+            header=header,
             model=message.get("model"),
             stop_reason=message.get("stop_reason"),
             usage=usage if isinstance(usage, dict) else None,
@@ -314,10 +295,7 @@ def _convert_message(
     ]
     if not results:
         return UserRecord(
-            id=record_id,
-            parent_id=parent_id,
-            timestamp=timestamp,
-            parts=tuple(_convert_part(block) for block in blocks),
+            header=header, parts=tuple(_convert_part(block) for block in blocks)
         )
     parts: list[Part] = []
     for block in blocks:
@@ -326,9 +304,7 @@ def _convert_message(
         else:
             parts.append(_convert_part(block))
     return ToolResultRecord(
-        id=record_id,
-        parent_id=parent_id,
-        timestamp=timestamp,
+        header=header,
         tool_name=tool_names.get(results[0].get("tool_use_id")),
         is_error=any(block.get("is_error") for block in results),
         parts=tuple(parts),

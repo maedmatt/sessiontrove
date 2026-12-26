@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from sessiontrove.records import (
     AssistantRecord,
     AttachmentPart,
@@ -11,6 +13,7 @@ from sessiontrove.records import (
     CustomRecord,
     ImagePart,
     ModelChangeRecord,
+    RecordHeader,
     Session,
     TextPart,
     ThinkingLevelRecord,
@@ -54,6 +57,28 @@ def test_session_to_json_omits_path_key_and_none_fields() -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("session_id", "agent", "machine"),
+    [
+        (None, "pi", "mac"),
+        ("", "pi", "mac"),
+        ("mac/pi/a.jsonl", None, "mac"),
+        ("mac/pi/a.jsonl", "", "mac"),
+        ("mac/pi/a.jsonl", "pi", None),
+    ],
+)
+def test_session_to_json_rejects_unset_archive_fields(
+    session_id: str | None, agent: str | None, machine: str | None
+) -> None:
+    """A session without id, agent, or machine cannot be serialized for serving."""
+    session = Session(
+        path=Path("/archive/a.jsonl"), id=session_id, agent=agent, machine=machine
+    )
+
+    with pytest.raises(ValueError, match="must have id, agent, and machine set"):
+        to_json(session)
+
+
 def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
     """Every record kind and part type maps to the keys ``viewer.js`` expects."""
     transcript = Transcript(
@@ -68,9 +93,7 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
         current_node="r8",
         records=(
             UserRecord(
-                id="r1",
-                parent_id=None,
-                timestamp="t1",
+                header=RecordHeader("r1", None, "t1"),
                 parts=(
                     TextPart(text="hello"),
                     ImagePart(
@@ -96,9 +119,7 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
                 ),
             ),
             AssistantRecord(
-                id="r2",
-                parent_id="r1",
-                timestamp="t2",
+                header=RecordHeader("r2", "r1", "t2"),
                 model="claude",
                 stop_reason="toolUse",
                 usage={"cost": {"total": 0.5}},
@@ -108,9 +129,7 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
                 ),
             ),
             ToolResultRecord(
-                id="r3",
-                parent_id="r2",
-                timestamp="t3",
+                header=RecordHeader("r3", "r2", "t3"),
                 tool_name="bash",
                 is_error=True,
                 parts=(
@@ -119,28 +138,22 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
                 ),
             ),
             ModelChangeRecord(
-                id="r4",
-                parent_id="r3",
-                timestamp="t4",
+                header=RecordHeader("r4", "r3", "t4"),
                 provider="anthropic",
                 model="claude-2",
             ),
-            ThinkingLevelRecord(id="r5", parent_id="r4", timestamp="t5", level="high"),
+            ThinkingLevelRecord(header=RecordHeader("r5", "r4", "t5"), level="high"),
             CompactionRecord(
-                id="r6",
-                parent_id="r5",
-                timestamp="t6",
+                header=RecordHeader("r6", "r5", "t6"),
                 summary="Summary",
                 tokens_before=4000,
             ),
             CustomRecord(
-                id="r7",
-                parent_id="r6",
-                timestamp="t7",
+                header=RecordHeader("r7", "r6", "t7"),
                 custom_type="title",
                 raw="Demo",
             ),
-            UnknownRecord(id="r8", parent_id="r7", timestamp=None, raw="bad line"),
+            UnknownRecord(header=RecordHeader("r8", "r7", None), raw="bad line"),
         ),
     )
 
@@ -160,7 +173,6 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
     assert payload["records"] == [
         {
             "id": "r1",
-            "parentId": None,
             "timestamp": "t1",
             "kind": "user",
             "parts": [
@@ -249,7 +261,6 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
         {
             "id": "r8",
             "parentId": "r7",
-            "timestamp": None,
             "kind": "unknown",
             "raw": "bad line",
         },

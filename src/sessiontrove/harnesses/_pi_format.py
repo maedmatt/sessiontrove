@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from sessiontrove.harness import JsonObject
-from sessiontrove.harnesses._reading import (
+from sessiontrove.harnesses._common import (
     LINE_LIMIT,
     PREVIEW_RECORDS,
     format_preview,
@@ -31,6 +31,7 @@ from sessiontrove.records import (
     ModelChangeRecord,
     Part,
     Record,
+    RecordHeader,
     Session,
     TextPart,
     ThinkingLevelRecord,
@@ -71,13 +72,13 @@ def parse_session(path: Path, agent: str) -> Transcript:
             if record is None:
                 entry: Record = unreadable_line_record(number, line, last_id)
                 records.append(entry)
-                last_id = entry.id
+                last_id = entry.header.id
                 continue
             if _read_header_record(record, header):
                 continue
             entry = _convert_record(record, number, last_id)
             records.append(entry)
-            last_id = entry.id
+            last_id = entry.header.id
     return Transcript(
         agent=agent,
         records=tuple(records),
@@ -192,96 +193,62 @@ def _read_header_record(record: JsonObject, header: _Header) -> bool:
 
 def _convert_record(record: JsonObject, number: int, last_id: str | None) -> Record:
     """Return the viewer record for one session record on line ``number``."""
-    record_id = str(record.get("id") or f"line-{number}")
-    parent_id = record.get("parentId", last_id)
-    timestamp = record.get("timestamp")
+    header = RecordHeader(
+        id=str(record.get("id") or f"line-{number}"),
+        parent_id=record.get("parentId", last_id),
+        timestamp=record.get("timestamp"),
+    )
     kind = record.get("type")
     if kind == "message":
-        return _convert_message(record, record_id, parent_id, timestamp)
+        return _convert_message(record, header)
     if kind == "model_change":
         return ModelChangeRecord(
-            id=record_id,
-            parent_id=parent_id,
-            timestamp=timestamp,
+            header=header,
             provider=record.get("provider"),
             model=record.get("modelId") or record.get("model"),
         )
     if kind == "thinking_level_change":
-        return ThinkingLevelRecord(
-            id=record_id,
-            parent_id=parent_id,
-            timestamp=timestamp,
-            level=record.get("thinkingLevel"),
-        )
+        return ThinkingLevelRecord(header=header, level=record.get("thinkingLevel"))
     if kind == "title_change":
-        return CustomRecord(
-            id=record_id,
-            parent_id=parent_id,
-            timestamp=timestamp,
-            custom_type="title",
-            raw=record.get("title"),
-        )
+        return CustomRecord(header=header, custom_type="title", raw=record.get("title"))
     if kind == "custom_message":
         return CustomRecord(
-            id=record_id,
-            parent_id=parent_id,
-            timestamp=timestamp,
+            header=header,
             custom_type=record.get("customType") or "message",
             raw=record.get("content") or record.get("details"),
         )
     if kind == "session_init":
         return CustomRecord(
-            id=record_id,
-            parent_id=parent_id,
-            timestamp=timestamp,
+            header=header,
             custom_type="session_init",
             raw={"task": record.get("task"), "tools": record.get("tools")},
         )
     if kind == "compaction":
         return CompactionRecord(
-            id=record_id,
-            parent_id=parent_id,
-            timestamp=timestamp,
+            header=header,
             summary=record.get("summary"),
             tokens_before=record.get("tokensBefore"),
         )
     if kind == "custom":
         return CustomRecord(
-            id=record_id,
-            parent_id=parent_id,
-            timestamp=timestamp,
-            custom_type=record.get("customType"),
-            raw=record.get("data"),
+            header=header, custom_type=record.get("customType"), raw=record.get("data")
         )
-    return UnknownRecord(
-        id=record_id, parent_id=parent_id, timestamp=timestamp, raw=record
-    )
+    return UnknownRecord(header=header, raw=record)
 
 
-def _convert_message(
-    record: JsonObject,
-    record_id: str,
-    parent_id: str | None,
-    timestamp: str | None,
-) -> Record:
+def _convert_message(record: JsonObject, header: RecordHeader) -> Record:
     """Return the record for a ``message`` entry."""
     message = record.get("message")
     if not isinstance(message, dict):
-        return UnknownRecord(
-            id=record_id, parent_id=parent_id, timestamp=timestamp, raw=record
-        )
+        return UnknownRecord(header=header, raw=record)
     role = message.get("role")
     parts = tuple(_convert_part(part) for part in _list_parts(message.get("content")))
     if role == "user":
-        return UserRecord(
-            id=record_id, parent_id=parent_id, timestamp=timestamp, parts=parts
-        )
+        return UserRecord(header=header, parts=parts)
     if role == "assistant":
         usage = message.get("usage")
         return AssistantRecord(
-            id=record_id,
-            parent_id=parent_id,
-            timestamp=timestamp,
+            header=header,
             model=message.get("model"),
             stop_reason=message.get("stopReason"),
             usage=usage if isinstance(usage, dict) else None,
@@ -289,16 +256,12 @@ def _convert_message(
         )
     if role == "toolResult":
         return ToolResultRecord(
-            id=record_id,
-            parent_id=parent_id,
-            timestamp=timestamp,
+            header=header,
             tool_name=message.get("toolName"),
             is_error=bool(message.get("isError")),
             parts=parts,
         )
-    return UnknownRecord(
-        id=record_id, parent_id=parent_id, timestamp=timestamp, raw=record
-    )
+    return UnknownRecord(header=header, raw=record)
 
 
 def _list_parts(content: Any) -> list[Any]:

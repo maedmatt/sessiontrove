@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from sessiontrove.harness import Harness, Host, JsonObject, Source
-from sessiontrove.harnesses._reading import (
+from sessiontrove.harnesses._common import (
     LINE_LIMIT,
     PREVIEW_RECORDS,
     format_preview,
@@ -36,6 +36,7 @@ from sessiontrove.records import (
     ModelChangeRecord,
     Part,
     Record,
+    RecordHeader,
     Session,
     TextPart,
     ThinkingLevelRecord,
@@ -124,7 +125,7 @@ class Codex(Harness):
                 if record is None:
                     entry = unreadable_line_record(number, line, last_id)
                     records.append(entry)
-                    last_id = entry.id
+                    last_id = entry.header.id
                     continue
                 if record.get("type") == "session_meta" and not saw_meta:
                     payload = record.get("payload") or {}
@@ -133,18 +134,24 @@ class Codex(Harness):
                     cwd = payload.get("cwd")
                     saw_meta = True
                     continue
-                entries = _convert_record(record, tool_names, context)
-                timestamp = record.get("timestamp")
+                header = RecordHeader(
+                    id=f"line-{number}",
+                    parent_id=last_id,
+                    timestamp=record.get("timestamp"),
+                )
+                entries = _convert_record(record, tool_names, context, header)
                 for offset, item in enumerate(entries):
-                    suffix = "" if len(entries) == 1 else f"-{offset}"
-                    stamped = replace(
-                        item,
-                        id=f"line-{number}{suffix}",
-                        parent_id=last_id,
-                        timestamp=item.timestamp or timestamp,
-                    )
-                    records.append(stamped)
-                    last_id = stamped.id
+                    if len(entries) > 1:
+                        item = replace(
+                            item,
+                            header=replace(
+                                item.header,
+                                id=f"line-{number}-{offset}",
+                                parent_id=last_id,
+                            ),
+                        )
+                    records.append(item)
+                    last_id = item.header.id
         return Transcript(
             agent=self.name,
             records=tuple(records),
@@ -279,7 +286,10 @@ class _TurnContext:
 
 
 def _convert_record(
-    record: JsonObject, tool_names: dict[Any, Any], context: _TurnContext
+    record: JsonObject,
+    tool_names: dict[Any, Any],
+    context: _TurnContext,
+    header: RecordHeader,
 ) -> list[Record]:
     """Return the viewer records for one envelope, which may be none.
 
@@ -289,44 +299,51 @@ def _convert_record(
         read from it.
       context: Current ``model`` and ``effort``. A ``turn_context`` envelope
         updates it.
+      header: Identity, parent link, and timestamp for the record.
     """
     kind = record.get("type")
     payload = record.get("payload")
     payload = payload if isinstance(payload, dict) else {}
     if kind == "event_msg":
-        return _convert_event(payload, context)
+        return _convert_event(payload, context, header)
     if kind == "response_item":
-        return _convert_item(payload, tool_names, context)
+        return _convert_item(payload, tool_names, context, header)
     if kind == "turn_context":
-        return _convert_turn_context(payload, context)
+        return _convert_turn_context(payload, context, header)
     if kind == "compacted":
-        return [CompactionRecord(id="", summary=payload.get("message"))]
+        return [CompactionRecord(header=header, summary=payload.get("message"))]
     if kind in _SKIPPED_RECORDS:
         return []
-    return [UnknownRecord(id="", raw=record)]
+    return [UnknownRecord(header=header, raw=record)]
 
 
-def _convert_event(payload: JsonObject, context: _TurnContext) -> list[Record]:
+def _convert_event(
+    payload: JsonObject, context: _TurnContext, header: RecordHeader
+) -> list[Record]:
     """Return the viewer records for the payload of an ``event_msg`` envelope."""
     kind = payload.get("type")
     if kind == "user_message":
-        return [UserRecord(id="", parts=(TextPart(text=payload.get("message")),))]
+        return [
+            UserRecord(header=header, parts=(TextPart(text=payload.get("message")),))
+        ]
     if kind == "agent_message":
         return [
             AssistantRecord(
-                id="",
+                header=header,
                 model=context.model,
                 parts=(TextPart(text=payload.get("message")),),
             )
         ]
     if kind == "item_completed":
-        return _convert_completed_item(payload.get("item"), context)
+        return _convert_completed_item(payload.get("item"), context, header)
     if kind in _SKIPPED_EVENTS:
         return []
-    return [CustomRecord(id="", custom_type=kind, raw=payload)]
+    return [CustomRecord(header=header, custom_type=kind, raw=payload)]
 
 
-def _convert_completed_item(item: Any, context: _TurnContext) -> list[Record]:
+def _convert_completed_item(
+    item: Any, context: _TurnContext, header: RecordHeader
+) -> list[Record]:
     """Return the viewer records for the item of an ``item_completed`` event.
 
     Codex versions since October 2025 write user and agent messages as items
@@ -337,14 +354,17 @@ def _convert_completed_item(item: Any, context: _TurnContext) -> list[Record]:
         return []
     parts = tuple(_convert_part(part) for part in item.get("content") or [])
     if item.get("type") == "UserMessage":
-        return [UserRecord(id="", parts=parts)]
+        return [UserRecord(header=header, parts=parts)]
     if item.get("type") == "AgentMessage":
-        return [AssistantRecord(id="", model=context.model, parts=parts)]
+        return [AssistantRecord(header=header, model=context.model, parts=parts)]
     return []
 
 
 def _convert_item(
-    payload: JsonObject, tool_names: dict[Any, Any], context: _TurnContext
+    payload: JsonObject,
+    tool_names: dict[Any, Any],
+    context: _TurnContext,
+    header: RecordHeader,
 ) -> list[Record]:
     """Return the viewer records for the payload of a ``response_item`` envelope."""
     kind = payload.get("type")
@@ -356,19 +376,21 @@ def _convert_item(
             for part in (summary if isinstance(summary, list) else [])
             if isinstance(part, dict) and part.get("text")
         )
-        return [AssistantRecord(id="", model=model, parts=parts)] if parts else []
+        return (
+            [AssistantRecord(header=header, model=model, parts=parts)] if parts else []
+        )
     if kind in ("function_call", "custom_tool_call"):
         tool_names[payload.get("call_id")] = payload.get("name")
         call = ToolCallPart(
             name=payload.get("name"),
             arguments=payload.get("arguments") or payload.get("input"),
         )
-        return [AssistantRecord(id="", model=model, parts=(call,))]
+        return [AssistantRecord(header=header, model=model, parts=(call,))]
     if kind in ("function_call_output", "custom_tool_call_output"):
         text, is_error = _unwrap_output(payload.get("output"))
         return [
             ToolResultRecord(
-                id="",
+                header=header,
                 tool_name=tool_names.get(payload.get("call_id")),
                 is_error=is_error,
                 parts=(TextPart(text=text),),
@@ -376,26 +398,28 @@ def _convert_item(
         ]
     if kind == "web_search_call":
         call = ToolCallPart(name="web_search", arguments=payload.get("action"))
-        return [AssistantRecord(id="", model=model, parts=(call,))]
+        return [AssistantRecord(header=header, model=model, parts=(call,))]
     if kind == "tool_search_call":
         tool_names[payload.get("call_id")] = "tool_search"
         call = ToolCallPart(name="tool_search", arguments=payload.get("arguments"))
-        return [AssistantRecord(id="", model=model, parts=(call,))]
+        return [AssistantRecord(header=header, model=model, parts=(call,))]
     if kind == "tool_search_output":
         text = json.dumps(payload.get("tools"), indent=2)
         return [
             ToolResultRecord(
-                id="",
+                header=header,
                 tool_name=tool_names.get(payload.get("call_id")),
                 is_error=False,
                 parts=(TextPart(text=text),),
             )
         ]
     if kind == "agent_message":
-        return [CustomRecord(id="", custom_type="inter-agent message", raw=payload)]
+        return [
+            CustomRecord(header=header, custom_type="inter-agent message", raw=payload)
+        ]
     if kind in _SKIPPED_ITEMS:
         return []
-    return [UnknownRecord(id="", raw=payload)]
+    return [UnknownRecord(header=header, raw=payload)]
 
 
 def _unwrap_output(output: Any) -> tuple[str, bool]:
@@ -417,16 +441,18 @@ def _unwrap_output(output: Any) -> tuple[str, bool]:
     return output, False
 
 
-def _convert_turn_context(payload: JsonObject, context: _TurnContext) -> list[Record]:
+def _convert_turn_context(
+    payload: JsonObject, context: _TurnContext, header: RecordHeader
+) -> list[Record]:
     """Return a record for each of model and effort that this turn changes."""
     entries: list[Record] = []
     model = payload.get("model")
     effort = payload.get("effort")
     if model and model != context.model:
-        entries.append(ModelChangeRecord(id="", provider="codex", model=model))
+        entries.append(ModelChangeRecord(header=header, provider="codex", model=model))
         context.model = model
     if effort and effort != context.effort:
-        entries.append(ThinkingLevelRecord(id="", level=effort))
+        entries.append(ThinkingLevelRecord(header=header, level=effort))
         context.effort = effort
     return entries
 

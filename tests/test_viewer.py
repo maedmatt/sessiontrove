@@ -16,7 +16,7 @@ from urllib.parse import quote
 import pytest
 
 from sessiontrove.harness import Harness, Host, Source
-from sessiontrove.records import Session, TextPart, Transcript, UserRecord
+from sessiontrove.records import RecordHeader, Session, TextPart, Transcript, UserRecord
 from sessiontrove.viewer import (
     _ENOBUFS_MAX_RETRIES,
     _WRITE_CHUNK_BYTES,
@@ -111,7 +111,7 @@ class NotesHarness(Harness):
 
     def parse(self, session: Session) -> Transcript:
         text = session.path.read_text(encoding="utf-8")
-        record = UserRecord(id="1", parts=(TextPart(text=text),))
+        record = UserRecord(header=RecordHeader("1"), parts=(TextPart(text=text),))
         return Transcript(agent=self.name, records=(record,))
 
 

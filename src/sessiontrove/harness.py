@@ -21,7 +21,7 @@ import re
 import sys
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -138,12 +138,21 @@ class Harness(ABC):
         ``store_dir`` is one harness directory of one machine, such as
         ``<archive>/<machine>/<harness name>``. Machine directories, symlink
         checks, and the ``id``, ``agent``, and ``machine`` fields are handled
-        by :func:`scan_archive`.
+        by :func:`sessiontrove.scan.scan_archive`.
 
         The default is for a harness that the viewer cannot read: it yields
         nothing.
         """
         return iter(())
+
+    def store_dirs(self, root: Path) -> Iterator[tuple[str, Path]] | None:
+        """Yield ``(machine, store_dir)`` pairs for non-standard layouts, or None.
+
+        Returning None tells :func:`sessiontrove.scan.scan_archive` to search
+        ``<machine>/<name>`` below ``root``. Override only when a harness keeps
+        sessions outside that layout, such as ChatGPT exports.
+        """
+        return None
 
     def parse(self, session: Session) -> Transcript:
         """Return one session as a :class:`Transcript` for the viewer page.
@@ -164,15 +173,6 @@ class Harness(ABC):
         """
         return None
 
-    # Private methods.
-
-    def _store_dirs(self, root: Path) -> Iterator[tuple[str, Path]]:
-        """Yield ``(machine, store_dir)`` pairs where this harness keeps sessions."""
-        for machine, base in list_machine_dirs(root):
-            store_dir = base / self.name
-            if not store_dir.is_symlink() and store_dir.is_dir():
-                yield machine, store_dir
-
 
 def check_directory_name(label: str, name: str) -> None:
     """Raise unless ``name`` is safe to use as a single directory name."""
@@ -181,53 +181,3 @@ def check_directory_name(label: str, name: str) -> None:
             f"{label} must start with a letter or number and contain only "
             "letters, numbers, dots, dashes, and underscores"
         )
-
-
-def list_machine_dirs(root: Path) -> list[tuple[str, Path]]:
-    """Return ``(machine, directory)`` pairs below ``root``.
-
-    ``root`` may be an archive, which holds one directory per machine, or one
-    machine directory. The result starts with ``root`` itself under the machine
-    name ``""`` and continues with its non-hidden, non-symlink subdirectories
-    in name order.
-    """
-    if root.is_symlink() or not root.is_dir():
-        return []
-    found = [("", root)]
-    found += [
-        (child.name, child)
-        for child in sorted(root.iterdir())
-        if not child.name.startswith(".") and not child.is_symlink() and child.is_dir()
-    ]
-    return found
-
-
-def scan_archive(root: Path, harnesses: Sequence[Harness]) -> list[Session]:
-    """Return every session found below ``root`` across ``harnesses``.
-
-    Handles archive normalization, machine directories, symlink exclusion,
-    hidden directory exclusion, and stamps ``id``, ``agent``, and ``machine``
-    onto each returned :class:`Session`.
-    """
-    root = Path(os.path.abspath(root))
-    if root.is_symlink() or not root.is_dir():
-        return []
-    found: list[Session] = []
-    for harness in harnesses:
-        for machine, store_dir in harness._store_dirs(root):
-            for session in harness.find_sessions(store_dir):
-                relative = session.path.relative_to(root).as_posix()
-                session_id = (
-                    f"{harness.name}:{relative}#{session.key}"
-                    if session.key
-                    else relative
-                )
-                found.append(
-                    replace(
-                        session,
-                        id=session_id,
-                        agent=harness.name,
-                        machine=machine,
-                    )
-                )
-    return found

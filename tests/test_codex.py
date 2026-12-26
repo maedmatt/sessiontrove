@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from sessiontrove.archive import archive
-from sessiontrove.harness import Host, JsonObject, scan_archive
+from sessiontrove.harness import Host, JsonObject
 from sessiontrove.harnesses.codex import HARNESS
 from sessiontrove.records import (
     AssistantRecord,
@@ -28,6 +28,7 @@ from sessiontrove.records import (
     UnknownRecord,
     UserRecord,
 )
+from sessiontrove.scan import scan_archive
 
 META: JsonObject = {
     "timestamp": "2026-08-20T10:00:00.000Z",
@@ -298,8 +299,8 @@ def test_parse_maps_and_deduplicates_the_two_streams(tmp_path: Path) -> None:
         UnknownRecord,
     ]
 
-    chain = [record.parent_id for record in parsed.records]
-    assert chain == [None] + [record.id for record in parsed.records[:-1]]
+    chain = [record.header.parent_id for record in parsed.records]
+    assert chain == [None] + [record.header.id for record in parsed.records[:-1]]
 
     reasoning, call = parsed.records[3], parsed.records[4]
     assert isinstance(reasoning, AssistantRecord)

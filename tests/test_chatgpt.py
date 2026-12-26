@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from sessiontrove.harness import Asset, Host, scan_archive
+from sessiontrove.harness import Asset, Host
 from sessiontrove.harnesses.chatgpt import HARNESS
 from sessiontrove.records import (
     AssistantRecord,
@@ -16,6 +16,7 @@ from sessiontrove.records import (
     ThinkingPart,
     UserRecord,
 )
+from sessiontrove.scan import scan_archive
 
 PNG = b"\x89PNG\r\n\x1a\nimage"
 
@@ -170,8 +171,8 @@ def test_parses_messages_reasoning_and_attachments(tmp_path: Path) -> None:
     assert isinstance(user, UserRecord)
     assert isinstance(answer, AssistantRecord)
     assert isinstance(thought, AssistantRecord)
-    assert user.parent_id is None
-    assert answer.parent_id == "u1"
+    assert user.header.parent_id is None
+    assert answer.header.parent_id == "u1"
     assert answer.model == "gpt-test"
     assert user.parts == (
         ImagePart(

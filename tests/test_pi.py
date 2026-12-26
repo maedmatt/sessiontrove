@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from sessiontrove.archive import archive
-from sessiontrove.harness import Host, scan_archive
+from sessiontrove.harness import Host
 from sessiontrove.harnesses.pi import HARNESS
 from sessiontrove.records import (
     AssistantRecord,
@@ -26,6 +26,7 @@ from sessiontrove.records import (
     UnknownRecord,
     UserRecord,
 )
+from sessiontrove.scan import scan_archive
 
 HEADER = {
     "type": "session",
@@ -225,7 +226,7 @@ def test_parse_normalizes_known_records(tmp_path: Path) -> None:
         CustomRecord,
         UnknownRecord,
     ]
-    assert [record.parent_id for record in parsed.records] == [
+    assert [record.header.parent_id for record in parsed.records] == [
         None,
         "a",
         "b",
@@ -282,10 +283,10 @@ def test_parse_keeps_branches_and_falls_back_to_raw_lines(tmp_path: Path) -> Non
     parsed = HARNESS.parse(Session(path=session))
     records = parsed.records
 
-    assert [record.parent_id for record in records[:3]] == [None, "a", "a"]
+    assert [record.header.parent_id for record in records[:3]] == [None, "a", "a"]
     raw_line = records[3]
     assert isinstance(raw_line, UnknownRecord)
     assert raw_line.raw == "this line is not json"
-    assert raw_line.parent_id == "c"
+    assert raw_line.header.parent_id == "c"
     assert isinstance(records[4], UnknownRecord)
     assert records[4].raw["message"]["role"] == "unknown-role"

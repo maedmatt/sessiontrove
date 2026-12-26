@@ -1,10 +1,10 @@
-"""Tests for shared reader helpers in ``harnesses._reading``."""
+"""Tests for shared harness helpers in ``harnesses._common``."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from sessiontrove.harnesses._reading import (
+from sessiontrove.harnesses._common import (
     PREVIEW_CHARS,
     follow_redirects,
     format_preview,
@@ -13,7 +13,7 @@ from sessiontrove.harnesses._reading import (
     real_dir,
     unreadable_line_record,
 )
-from sessiontrove.records import UnknownRecord
+from sessiontrove.records import RecordHeader, UnknownRecord
 
 
 def test_format_preview_collapses_whitespace_and_truncates() -> None:
@@ -63,5 +63,6 @@ def test_follow_redirects_walks_chains_and_stops_on_cycles() -> None:
 def test_unreadable_line_record_builds_unknown_record() -> None:
     """An unreadable line keeps its line number, parent id, and raw text."""
     assert unreadable_line_record(4, "bad json", "p1") == UnknownRecord(
-        id="line-4", parent_id="p1", timestamp=None, raw="bad json"
+        header=RecordHeader(id="line-4", parent_id="p1", timestamp=None),
+        raw="bad json",
     )

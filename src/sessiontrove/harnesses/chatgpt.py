@@ -21,7 +21,7 @@ from sessiontrove.harness import (
     JsonObject,
     Source,
 )
-from sessiontrove.harnesses._reading import (
+from sessiontrove.harnesses._common import (
     follow_redirects,
     format_preview,
     list_files,
@@ -35,6 +35,7 @@ from sessiontrove.records import (
     ImagePart,
     Part,
     Record,
+    RecordHeader,
     Session,
     TextPart,
     ThinkingPart,
@@ -99,10 +100,12 @@ class ChatGpt(Harness):
             if not isinstance(message, dict):
                 redirects[record_id] = parent
                 continue
-            timestamp = _to_timestamp(message.get("create_time"))
-            entry = _convert_message(
-                message, export, asset_names, record_id, parent, timestamp
+            header = RecordHeader(
+                id=record_id,
+                parent_id=parent,
+                timestamp=_to_timestamp(message.get("create_time")),
             )
+            entry = _convert_message(message, export, asset_names, header)
             if entry is None:
                 redirects[record_id] = parent
                 continue
@@ -129,9 +132,8 @@ class ChatGpt(Harness):
         name = _read_asset_names(export).get(filename, filename)
         return Asset(path, _detect_content_type(path, name), name)
 
-    # Private methods.
-
-    def _store_dirs(self, root: Path) -> Iterator[tuple[str, Path]]:
+    def store_dirs(self, root: Path) -> Iterator[tuple[str, Path]]:
+        """Yield each ChatGPT export directory found below ``root``."""
         for export in _list_exports(root):
             yield "", export
 
@@ -224,9 +226,7 @@ def _convert_message(
     message: JsonObject,
     export: Path,
     asset_names: dict[str, str],
-    record_id: str,
-    parent_id: str | None,
-    timestamp: str | None,
+    header: RecordHeader,
 ) -> Record | None:
     """Return the viewer record for one message, or None when it has no content."""
     author = message.get("author")
@@ -246,21 +246,13 @@ def _convert_message(
         return None
     part_tuple = tuple(parts)
     if role == "user":
-        return UserRecord(
-            id=record_id, parent_id=parent_id, timestamp=timestamp, parts=part_tuple
-        )
+        return UserRecord(header=header, parts=part_tuple)
     if role == "assistant":
         return AssistantRecord(
-            id=record_id,
-            parent_id=parent_id,
-            timestamp=timestamp,
-            model=metadata.get("model_slug"),
-            parts=part_tuple,
+            header=header, model=metadata.get("model_slug"), parts=part_tuple
         )
     return CustomRecord(
-        id=record_id,
-        parent_id=parent_id,
-        timestamp=timestamp,
+        header=header,
         custom_type=role or "message",
         raw={"author": author, "parts": [to_json(part) for part in parts]},
     )
@@ -432,7 +424,7 @@ def _convert_attachment(
         name=resolved_name,
         mime_type=mime_type,
         size=size,
-        unavailable=filename is None,
+        unavailable=True if filename is None else None,
     )
 
 

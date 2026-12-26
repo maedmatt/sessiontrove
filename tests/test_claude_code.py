@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from sessiontrove.archive import archive
-from sessiontrove.harness import Host, scan_archive
+from sessiontrove.harness import Host
 from sessiontrove.harnesses.claude_code import HARNESS
 from sessiontrove.records import (
     AssistantRecord,
@@ -20,6 +20,7 @@ from sessiontrove.records import (
     UnknownRecord,
     UserRecord,
 )
+from sessiontrove.scan import scan_archive
 
 
 def record(kind: str, uuid: str, parent: str | None, **extra) -> dict:
@@ -238,7 +239,7 @@ def test_parse_maps_messages_tools_and_system_records(tmp_path: Path) -> None:
         TextPart(text="a.txt"),
         ImagePart(mime_type="image/png", data="aGk="),
     )
-    assert result.parent_id == "b", "skipped records must not break the chain"
+    assert result.header.parent_id == "b", "skipped records must not break the chain"
     assert isinstance(compaction, CompactionRecord)
     assert compaction.tokens_before == 84000
     assert isinstance(unknown, UnknownRecord)

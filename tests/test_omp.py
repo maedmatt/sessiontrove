@@ -7,9 +7,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 from sessiontrove.archive import archive
-from sessiontrove.harness import Host, scan_archive
+from sessiontrove.harness import Host
 from sessiontrove.harnesses.omp import HARNESS
 from sessiontrove.records import Session, UserRecord
+from sessiontrove.scan import scan_archive
 
 LINES = [
     {

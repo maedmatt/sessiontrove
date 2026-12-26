@@ -21,9 +21,10 @@ from pathlib import Path
 from typing import Any, Protocol, cast
 from urllib.parse import parse_qs, quote, urlsplit
 
-from sessiontrove.harness import Asset, Harness, scan_archive
+from sessiontrove.harness import Asset, Harness
 from sessiontrove.records import Session, to_json
 from sessiontrove.registry import load_harnesses
+from sessiontrove.scan import scan_archive
 
 _WRITE_CHUNK_BYTES = 65536
 _ENOBUFS_BACKOFF_S = 0.01
@@ -73,12 +74,13 @@ class ViewerServer(ThreadingHTTPServer):
         harnesses_by_name = {harness.name: harness for harness in self._harnesses}
         found = scan_archive(self.root, self._harnesses)
         found.sort(key=lambda session: session.started or "", reverse=True)
-        sessions = {
-            session.id: (harnesses_by_name[session.agent], session) for session in found
-        }
+        payloads = [to_json(session) for session in found]
+        sessions: dict[str, tuple[Harness, Session]] = {}
+        for session, payload in zip(found, payloads, strict=True):
+            sessions[payload["id"]] = (harnesses_by_name[payload["agent"]], session)
         with self._lock:
             self._sessions = sessions
-        return [to_json(session) for session in found]
+        return payloads
 
     def lookup(self, session_id: str) -> tuple[Harness, Session] | None:
         """Return the harness and reference of a session id from the last scan.

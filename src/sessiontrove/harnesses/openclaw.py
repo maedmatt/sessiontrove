@@ -21,8 +21,8 @@ from pathlib import Path
 
 from sessiontrove.harness import Harness, Host, Source
 from sessiontrove.harnesses import _pi_format
-from sessiontrove.harnesses._common import TEMPORARY_PATTERNS
-from sessiontrove.harnesses._reading import (
+from sessiontrove.harnesses._common import (
+    TEMPORARY_PATTERNS,
     follow_redirects,
     iter_json_lines,
     list_subdirs,
@@ -81,11 +81,12 @@ class OpenClaw(Harness):
         redirects: dict[str, str | None] = {}
         records: list[Record] = []
         for record in parsed.records:
-            parent = follow_redirects(record.parent_id, redirects)
-            if record.id in duplicate_ids:
-                redirects[record.id] = parent
+            parent = follow_redirects(record.header.parent_id, redirects)
+            if record.header.id in duplicate_ids:
+                redirects[record.header.id] = parent
                 continue
-            records.append(replace(record, parent_id=parent))
+            header = replace(record.header, parent_id=parent)
+            records.append(replace(record, header=header))
         return replace(parsed, records=tuple(records))
 
 

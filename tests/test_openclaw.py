@@ -10,9 +10,10 @@ from pathlib import Path
 import pytest
 
 from sessiontrove.archive import archive
-from sessiontrove.harness import Host, Source, scan_archive
+from sessiontrove.harness import Host, Source
 from sessiontrove.harnesses.openclaw import HARNESS
 from sessiontrove.records import Session, TextPart, UserRecord
+from sessiontrove.scan import scan_archive
 
 
 def session_lines(session_id: str, text: str) -> list:
@@ -216,8 +217,8 @@ def test_parse_collapses_delivery_retry_duplicates(tmp_path: Path) -> None:
 
     parsed = HARNESS.parse(Session(path=session))
 
-    assert [record.id for record in parsed.records] == ["a", "c"]
-    assert parsed.records[1].parent_id == "a"
+    assert [record.header.id for record in parsed.records] == ["a", "c"]
+    assert parsed.records[1].header.parent_id == "a"
 
 
 def test_unreadable_agent_is_reported_and_the_other_agents_are_archived(
