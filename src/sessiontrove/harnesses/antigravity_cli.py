@@ -8,7 +8,7 @@ from pathlib import Path
 from sessiontrove.harness import Harness, Host, Source
 
 
-class Antigravity(Harness):
+class AntigravityCli(Harness):
     """Conversations, transcripts, and the prompt history of the Antigravity CLI.
 
     The CLI keeps each conversation as one SQLite database under
@@ -18,7 +18,7 @@ class Antigravity(Harness):
     left out on purpose.
     """
 
-    name = "antigravity"
+    name = "antigravity-cli"
 
     def sources(self, host: Host) -> Sequence[Source]:
         cli_dir = host.home / ".gemini/antigravity-cli"
@@ -55,4 +55,4 @@ class Antigravity(Harness):
         )
 
 
-HARNESS = Antigravity()
+HARNESS = AntigravityCli()
