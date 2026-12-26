@@ -38,7 +38,7 @@ Use `sessiontrove` when the user asks about a past conversation, an earlier desi
 | `sessiontrove stats` | Sessions, turns, messages, first/last activity (`--by agent`, `project`, `sender`) |
 | `sessiontrove list` | Recent sessions, newest activity first, with starter author and turn counts |
 | `sessiontrove search TEXT` | Whole-word search (auto-fallback to word prefixes); `TEXT` optional with filters |
-| `sessiontrove show ID` | Conversation of one session (`--turns`, `--match`, `--from`, `--tools`, `--reasoning`, `--full`) |
+| `sessiontrove show ID` | Conversation of one session (`--turns`, `--last`, `--match`, `--from`, `--tools`, `--reasoning`, `--full`) |
 | `sessiontrove archive` | Back up new and changed sessions (`--machine`, `--agent`, `--dry-run`) |
 | `sessiontrove view` | Open the read-only local web viewer (`--port`, `--no-browser`) |
 

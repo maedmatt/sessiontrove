@@ -55,6 +55,7 @@ def run_show(
     explicit_archive: Path | None,
     session_query: str,
     turns_spec: str | None,
+    last: int | None = None,
     from_author: str | None = None,
     match: str | None = None,
     include_tools: bool,
@@ -66,6 +67,7 @@ def run_show(
     """Show one archived session within ``max_chars`` and return the exit code."""
     try:
         check_non_negative("--max-chars", max_chars)
+        _validate_last_and_turns(last, turns_spec)
         turn_range = _parse_turns(turns_spec)
         from_filter = parse_from_option(from_author)
         match_terms = _parse_match(match)
@@ -91,8 +93,11 @@ def run_show(
         )
 
     all_turns = group_turns(transcript.records)
-    selected = select_turns(all_turns, turn_range)
     total_turns = count_turns(transcript.records)
+    effective_range = _resolve_turn_range(
+        turn_range, last=last, total_turns=total_turns
+    )
+    selected = select_turns(all_turns, effective_range)
     match_query = compile_match_terms(match_terms)
     render_options = RenderOptions(
         include_tools=include_tools,
@@ -128,7 +133,7 @@ def run_show(
             prefix_fallback = True
     config = ShowConfig(
         explicit_archive=explicit_archive,
-        turn_range=turn_range,
+        turn_range=effective_range,
         from_author=from_author,
         render=render_options,
         max_chars=max_chars,
@@ -183,6 +188,27 @@ def run_show(
         explicit_archive=explicit_archive,
     )
     return 0
+
+
+def _validate_last_and_turns(last: int | None, turns_spec: str | None) -> None:
+    """Reject non-positive ``--last`` or using ``--last`` together with ``--turns``."""
+    if last is None:
+        return
+    if turns_spec is not None:
+        raise UsageError(
+            "--last and --turns cannot be used together. Pass one or the other."
+        )
+    if last <= 0:
+        raise UsageError(f"--last must be positive, got {last}.")
+
+
+def _resolve_turn_range(
+    turn_range: TurnRange | None, *, last: int | None, total_turns: int
+) -> TurnRange | None:
+    """Convert ``--last N`` into a tail :class:`TurnRange`, or return ``turn_range``."""
+    if last is None or total_turns == 0:
+        return turn_range
+    return TurnRange(start=max(1, total_turns - last + 1), end=None)
 
 
 def _parse_turns(turns_spec: str | None) -> TurnRange | None:
@@ -314,10 +340,11 @@ def _empty_show_message(
     if config.match_text is not None:
         query = sanitize_line(config.match_text)
         hints: list[str] = []
-        if not config.render.include_tools and omitted_tools > 0:
-            hints.append(f"add --tools ({omitted_tools} tool items skipped)")
-        if not config.render.include_reasoning:
-            hints.append("add --reasoning")
+        if config.from_author is None:
+            if not config.render.include_tools and omitted_tools > 0:
+                hints.append(f"add --tools ({omitted_tools} tool items skipped)")
+            if not config.render.include_reasoning:
+                hints.append("add --reasoning")
         suffix = f" Try: {'; '.join(hints)}." if hints else ""
         return (
             f"No items matching --match {query!r} "

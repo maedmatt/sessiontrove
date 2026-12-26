@@ -123,6 +123,7 @@ def _dispatch(command: Any) -> int:
                 explicit_archive=command.archive,
                 session_query=command.id,
                 turns_spec=command.turns,
+                last=command.last,
                 from_author=command.from_author,
                 match=command.match,
                 include_tools=command.tools,

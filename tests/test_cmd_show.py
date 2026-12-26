@@ -693,3 +693,138 @@ def test_show_match_windows_huge_tool_output_so_later_edit_fits_budget(
     assert "chars omitted" in out
     assert "reached --max-chars" not in out
     assert len(out) < 3000
+
+
+def test_show_last_prints_tail_turns_and_rejects_turns_combination(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``show --last N`` prints the last N turns and refuses ``--turns``."""
+    archive = tmp_path / "arc"
+    records: list[dict[str, Any]] = [
+        {
+            "type": "model_change",
+            "id": "m0",
+            "parentId": None,
+            "timestamp": "2026-12-18T10:00:00Z",
+            "provider": "anthropic",
+            "modelId": "claude",
+        }
+    ]
+    parent = "m0"
+    for turn in range(1, 6):
+        uid = f"u{turn}"
+        aid = f"a{turn}"
+        records.append(
+            _msg(uid, parent, "user", [{"type": "text", "text": f"prompt {turn}"}])
+        )
+        records.append(
+            _msg(aid, uid, "assistant", [{"type": "text", "text": f"reply {turn}"}])
+        )
+        parent = aid
+    _write_pi(
+        archive,
+        "tail.jsonl",
+        session_id="sess-8888dddd",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/repo",
+        records=records,
+    )
+
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="8888dddd",
+            turns_spec=None,
+            last=2,
+            include_tools=False,
+            include_reasoning=False,
+            full=False,
+            max_chars=20000,
+            as_json=True,
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert [t["turn"] for t in payload["turns"]] == [4, 5]
+    assert payload["next"] is None
+
+    # --last larger than total turns shows all numbered turns (excluding turn 0).
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="8888dddd",
+            turns_spec=None,
+            last=10,
+            include_tools=False,
+            include_reasoning=False,
+            full=False,
+            max_chars=20000,
+            as_json=True,
+        )
+        == 0
+    )
+    all_payload = json.loads(capsys.readouterr().out)
+    assert [t["turn"] for t in all_payload["turns"]] == [1, 2, 3, 4, 5]
+
+    # Combining --last with --turns fails with exit code 2.
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="8888dddd",
+            turns_spec="1-3",
+            last=2,
+            include_tools=False,
+            include_reasoning=False,
+            full=False,
+            max_chars=20000,
+            as_json=False,
+        )
+        == 2
+    )
+    assert "cannot be used together" in capsys.readouterr().err
+
+
+def test_show_match_with_from_empty_does_not_suggest_reasoning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Empty ``show --from ... --match ...`` does not suggest ``--reasoning``."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "from_miss.jsonl",
+        session_id="sess-7777bbbb",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/repo",
+        records=[
+            _msg("m1", None, "user", [{"type": "text", "text": "hello world"}]),
+            _msg(
+                "m2",
+                "m1",
+                "assistant",
+                [
+                    {"type": "thinking", "thinking": "needle in reasoning"},
+                    {"type": "text", "text": "needle in reply"},
+                ],
+            ),
+        ],
+    )
+
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="7777bbbb",
+            turns_spec=None,
+            from_author="user",
+            match="needle",
+            include_tools=False,
+            include_reasoning=False,
+            full=False,
+            max_chars=20000,
+            as_json=False,
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "No items matching --match 'needle'" in out
+    assert "--reasoning" not in out
+    assert "--tools" not in out

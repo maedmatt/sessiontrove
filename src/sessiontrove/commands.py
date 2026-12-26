@@ -52,6 +52,7 @@ SUBCOMMAND_DESCRIPTIONS: dict[str, str] = {
         f"{SUBCOMMAND_SUMMARIES['show']}\n\n"
         "Examples:\n"
         "  sessiontrove show a1b2c3d4\n"
+        "  sessiontrove show a1b2c3d4 --last 5\n"
         '  sessiontrove show a1b2c3d4 --turns 12-15 --tools --match "rate limit"'
     ),
     "stats": (
@@ -165,6 +166,9 @@ class ShowCommand(ArchiveOptions):
 
     turns: Annotated[str | None, arg(metavar="RANGE", help_behavior_hint="")] = None
     """Turn number or range to show (e.g. 12, 12-15, 12-, -5)."""
+
+    last: Annotated[int | None, arg(metavar="N", help_behavior_hint="")] = None
+    """Show only the last N turns (cannot be combined with --turns)."""
 
     from_author: Annotated[
         str | None, arg(name="from", metavar="WHO", help_behavior_hint="")
