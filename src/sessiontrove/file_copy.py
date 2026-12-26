@@ -6,16 +6,19 @@ import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO, Literal
+from typing import BinaryIO, Literal, Self
 
 from sessiontrove.mtime import estimate_mtime_step, is_same_mtime, measure_mtime_step
 from sessiontrove.previous_versions import existing_file_stat, install_copy
 from sessiontrove.private_files import (
     TEMPORARY_PREFIX,
     create_machine_dir,
+    lock_machine_dir,
     prepare_dir,
     remove_stale_temporaries,
+    restrict_machine_dir,
     temporary_path,
+    unlock_machine_dir,
 )
 from sessiontrove.sqlite_snapshot import (
     SQLITE_COMPANION_SUFFIXES,
@@ -48,17 +51,39 @@ class ArchiveWriter:
         self.machine_dir = machine_dir
         self.dry_run = dry_run
         self._prepared_dirs: set[Path] = set()
+        self._lock_fd: int | None = None
         if dry_run:
             self.mtime_step_ns = estimate_mtime_step(machine_dir)
             return
-        create_machine_dir(machine_dir, warnings)
-        remove_stale_temporaries(machine_dir)
-        self.mtime_step_ns = measure_mtime_step(
-            machine_dir, temporary_prefix=TEMPORARY_PREFIX
-        )
+        create_machine_dir(machine_dir)
+        self._lock_fd = lock_machine_dir(machine_dir, warnings)
+        try:
+            restrict_machine_dir(machine_dir, warnings)
+            remove_stale_temporaries(machine_dir)
+            self.mtime_step_ns = measure_mtime_step(
+                machine_dir, temporary_prefix=TEMPORARY_PREFIX
+            )
+        except BaseException:
+            self.close()
+            raise
         self._prepared_dirs.add(machine_dir)
 
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        self.close()
+
     # Methods.
+
+    def close(self) -> None:
+        """Release the machine-directory lock if this writer holds one."""
+        descriptor = self._lock_fd
+        self._lock_fd = None
+        unlock_machine_dir(descriptor)
 
     def copy(
         self,

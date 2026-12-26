@@ -81,27 +81,26 @@ def archive(
     present = _select_present(sources, report)
     if not present:
         return report
-    writer = ArchiveWriter(
+    with ArchiveWriter(
         report.machine_dir, dry_run=dry_run, warnings=report.warnings
-    )
+    ) as writer:
+        for name, source in present:
+            report.num_copied.setdefault(name, 0)
+            report.num_previous_kept.setdefault(name, 0)
 
-    for name, source in present:
-        report.num_copied.setdefault(name, 0)
-        report.num_previous_kept.setdefault(name, 0)
+            def record_failure(error: OSError, name: str = name) -> None:
+                report.failures.append(_to_failure(name, error))
 
-        def record_failure(error: OSError, name: str = name) -> None:
-            report.failures.append(_to_failure(name, error))
-
-        for path, relative in list_source_files(source, record_failure):
-            try:
-                outcome = writer.copy(path, name, relative, source.kind)
-                report.num_copied[name] += outcome.copied
-                report.num_previous_kept[name] += outcome.kept_previous
-            except (OSError, sqlite3.Error) as error:
-                # A harness may delete a file after it was listed. That file
-                # is no longer part of the sessions, so it is not a failure.
-                if not _is_missing(path):
-                    report.failures.append(_to_failure(name, error, path))
+            for path, relative in list_source_files(source, record_failure):
+                try:
+                    outcome = writer.copy(path, name, relative, source.kind)
+                    report.num_copied[name] += outcome.copied
+                    report.num_previous_kept[name] += outcome.kept_previous
+                except (OSError, sqlite3.Error) as error:
+                    # A harness may delete a file after it was listed. That file
+                    # is no longer part of the sessions, so it is not a failure.
+                    if not _is_missing(path):
+                        report.failures.append(_to_failure(name, error, path))
     return report
 
 

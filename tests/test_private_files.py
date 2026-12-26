@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -101,3 +102,64 @@ def test_machine_directory_cannot_be_a_symlink(tmp_path: Path, machine: str) -> 
     with pytest.raises(ValueError, match="is a symbolic link"):
         ArchiveWriter(destination / machine)
     assert os.listdir(tmp_path / "elsewhere") == []
+
+
+def test_machine_dir_lock_blocks_second_writer_until_released(
+    tmp_path: Path, machine: str, write: Callable[..., None]
+) -> None:
+    """A second writer fails while the first holds the lock and succeeds after close."""
+    session = tmp_path / "sessions/session.jsonl"
+    write(session, "conversation")
+    machine_dir = tmp_path / "archive" / machine
+
+    with ArchiveWriter(machine_dir) as first:
+        assert first.copy(session, "agent", Path("sessions/session.jsonl")).copied
+        with pytest.raises(OSError, match="locked"):
+            ArchiveWriter(machine_dir)
+        # Dry run takes no lock and succeeds while a real run holds the lock.
+        dry = ArchiveWriter(machine_dir, dry_run=True)
+        assert not dry.copy(session, "agent", Path("sessions/session.jsonl")).copied
+
+    # After the context exits, a new writer acquires the lock cleanly.
+    with ArchiveWriter(machine_dir) as second:
+        assert not second.copy(session, "agent", Path("sessions/session.jsonl")).copied
+
+
+def test_lock_released_when_init_fails(
+    tmp_path: Path, machine: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An error during writer setup releases the lock so a later run succeeds."""
+    machine_dir = tmp_path / "archive" / machine
+
+    def fail_measure(*args: object, **kwargs: object) -> int:
+        raise OSError("probe failed")
+
+    monkeypatch.setattr("sessiontrove.file_copy.measure_mtime_step", fail_measure)
+    with pytest.raises(OSError, match="probe failed"):
+        ArchiveWriter(machine_dir)
+
+    monkeypatch.undo()
+    with ArchiveWriter(machine_dir):
+        pass
+
+
+def test_unsupported_lock_warns_and_continues(
+    tmp_path: Path,
+    machine: str,
+    monkeypatch: pytest.MonkeyPatch,
+    write: Callable[..., None],
+) -> None:
+    """When the filesystem rejects flock, a warning is recorded and archiving runs."""
+    session = tmp_path / "sessions/session.jsonl"
+    write(session, "conversation")
+    machine_dir = tmp_path / "archive" / machine
+    warnings: list[str] = []
+
+    def refuse_flock(fd: int, op: int) -> None:
+        raise OSError(errno.ENOTSUP, "Operation not supported")
+
+    monkeypatch.setattr("sessiontrove.private_files.fcntl.flock", refuse_flock)
+    with ArchiveWriter(machine_dir, warnings=warnings) as writer:
+        assert writer.copy(session, "agent", Path("sessions/session.jsonl")).copied
+
+    assert any("cannot lock" in warning for warning in warnings)

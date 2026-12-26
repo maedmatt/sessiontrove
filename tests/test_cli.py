@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from sessiontrove.cli import main
+from sessiontrove.file_copy import ArchiveWriter
 from sessiontrove.harness import Harness, Source
 
 
@@ -216,3 +217,23 @@ def test_prints_previous_versions_kept_only_when_nonzero(
     assert capsys.readouterr().out == (
         f"archive: {destination}/m\npi: 2 files updated, 2 previous versions kept\n"
     )
+
+
+def test_locked_machine_dir_exits_with_error_and_changes_nothing(
+    tmp_path: Path,
+    session_harness: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A concurrent run against a locked machine directory exits 1 without writing."""
+    destination = tmp_path / "archive"
+    machine_dir = destination / "m"
+
+    with ArchiveWriter(machine_dir):
+        code = main(["archive", str(destination), "--machine", "m"])
+
+    assert code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("error: ")
+    assert "locked" in captured.err
+    assert not (machine_dir / "pi").exists()
