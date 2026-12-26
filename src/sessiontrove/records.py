@@ -11,14 +11,15 @@ import math
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, fields
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import MAXYEAR, MINYEAR, datetime
 from pathlib import Path
 from typing import Any, Literal
 
 type Author = Literal["user", "agent", "system"]
 
-_MIN_TZ = timezone(timedelta(hours=-14))
-_MAX_TZ = timezone(timedelta(hours=14))
+# One year inside the range of datetime, so no timezone conversion can overflow.
+_FIRST_YEAR = MINYEAR + 1
+_LAST_YEAR = MAXYEAR - 1
 _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
 
@@ -41,23 +42,13 @@ def _clean_opt_str(value: Any) -> str | None:
 
 def _clean_timestamp(value: Any) -> str | None:
     """Return ``value`` when it is an ISO timestamp showable in any timezone."""
-    text = _clean_opt_str(value)
-    if not text:
+    if not isinstance(value, str):
         return None
     try:
-        parsed = datetime.fromisoformat(text)
-        utc = (
-            parsed.replace(tzinfo=UTC)
-            if parsed.tzinfo is None
-            else parsed.astimezone(UTC)
-        )
-        utc.astimezone(_MIN_TZ)
-        utc.astimezone(_MAX_TZ)
-        utc.astimezone()
-        utc.timestamp()
-    except ValueError, OverflowError, OSError:
+        year = datetime.fromisoformat(value).year
+    except ValueError:
         return None
-    return text
+    return value if _FIRST_YEAR <= year <= _LAST_YEAR else None
 
 
 def _clean_opt_int(value: Any) -> int | None:
@@ -72,42 +63,6 @@ def _clean_opt_float(value: Any) -> float | None:
     if not math.isfinite(value):
         return None
     return value if isinstance(value, float) else float(value)
-
-
-def _clean_nested(value: Any) -> Any:
-    """Replace unpaired surrogates in strings nested inside JSON-like containers."""
-    if isinstance(value, str):
-        return _replace_surrogates(value)
-    if isinstance(value, list):
-        cleaned = [_clean_nested(item) for item in value]
-        return (
-            cleaned
-            if any(a is not b for a, b in zip(cleaned, value, strict=True))
-            else value
-        )
-    if isinstance(value, tuple):
-        cleaned_t = tuple(_clean_nested(item) for item in value)
-        return (
-            cleaned_t
-            if any(a is not b for a, b in zip(cleaned_t, value, strict=True))
-            else value
-        )
-    if isinstance(value, dict):
-        return _clean_dict(value)
-    return value
-
-
-def _clean_dict(mapping: dict[Any, Any]) -> dict[Any, Any]:
-    """Replace unpaired surrogates inside keys and values of ``mapping``."""
-    changed = False
-    out: dict[Any, Any] = {}
-    for key, item in mapping.items():
-        clean_key = _clean_nested(key)
-        clean_item = _clean_nested(item)
-        if clean_key is not key or clean_item is not item:
-            changed = True
-        out[clean_key] = clean_item
-    return out if changed else mapping
 
 
 def _set_normalized(
@@ -138,7 +93,7 @@ _SESSION_FIELDS = (
     ("note", _clean_opt_str),
 )
 _TEXT_FIELDS = (("text", _clean_opt_str),)
-_TOOL_CALL_FIELDS = (("name", _clean_opt_str), ("arguments", _clean_nested))
+_TOOL_CALL_FIELDS = (("name", _clean_opt_str),)
 _IMAGE_FIELDS = (
     ("mime_type", _clean_opt_str),
     ("data", _clean_opt_str),
@@ -151,7 +106,6 @@ _ATTACHMENT_FIELDS = (
     ("file", _clean_opt_str),
     ("size", _clean_opt_int),
 )
-_RAW_FIELDS = (("raw", _clean_nested),)
 _HEADER_FIELDS = (
     ("id", _clean_str),
     ("parent_id", _clean_opt_str),
@@ -167,7 +121,7 @@ _COMPACTION_FIELDS = (
     ("summary", _clean_opt_str),
     ("tokens_before", _clean_opt_int),
 )
-_CUSTOM_FIELDS = (("custom_type", _clean_opt_str), ("raw", _clean_nested))
+_CUSTOM_FIELDS = (("custom_type", _clean_opt_str),)
 _TRANSCRIPT_FIELDS = (
     ("agent", _clean_str),
     ("id", _clean_opt_str),
@@ -298,9 +252,6 @@ class UnknownPart:
 
     raw: Any = None
 
-    def __post_init__(self) -> None:
-        _set_normalized(self, _RAW_FIELDS)
-
 
 type Part = (
     TextPart | ThinkingPart | ToolCallPart | ImagePart | AttachmentPart | UnknownPart
@@ -412,9 +363,6 @@ class UnknownRecord:
 
     header: RecordHeader
     raw: Any = None
-
-    def __post_init__(self) -> None:
-        _set_normalized(self, _RAW_FIELDS)
 
 
 type Record = (

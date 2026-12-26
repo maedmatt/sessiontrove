@@ -302,9 +302,7 @@ def test_records_and_sessions_normalize_non_strings_timestamps_and_surrogates() 
     assert TextPart(text=bad_any).text is None
     assert TextPart(text="hi \ud800").text == "hi \ufffd"
     assert ThinkingPart(text=bad_any).text is None
-    call = ToolCallPart(name=bad_any, arguments={"cmd": "echo \ud800"})
-    assert call.name is None
-    assert call.arguments == {"cmd": "echo \ufffd"}
+    assert ToolCallPart(name=bad_any).name is None
     assert AssistantRecord(header=header, model=bad_any, cost=float("nan")) == (
         AssistantRecord(header=header, model=None, cost=None)
     )

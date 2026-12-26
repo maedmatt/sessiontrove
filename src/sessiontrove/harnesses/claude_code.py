@@ -195,7 +195,8 @@ def _summarize(path: Path) -> Session | None:
             session_id = session_id or non_empty_str(record.get("sessionId"))
             cwd = cwd or non_empty_str(record.get("cwd"))
             started = started or non_empty_str(record.get("timestamp"))
-            _append_record(record, number, state)
+            if record.get("type") == "user" or _is_queued_command(record):
+                _append_record(record, number, state)
     if not has_transcript_record:
         return None
     author, sender, preview = _starter_and_preview(state.records)

@@ -25,6 +25,11 @@ _CONTROL_RE = re.compile(
     r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]"
 )
 _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+# Every character that sanitize_multiline() can change, escape sequences included.
+_UNSAFE_RE = re.compile(
+    r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069"
+    r"\ud800-\udfff]"
+)
 
 _WHITESPACE_RE = re.compile(r"\s+")
 DEFAULT_MAX_CHARS = 20000
@@ -54,6 +59,8 @@ def replace_surrogates(text: str) -> str:
 
 def sanitize_multiline(text: str) -> str:
     """Remove escape sequences, control chars, and unpaired surrogates."""
+    if _UNSAFE_RE.search(text) is None:
+        return text
     normalized = replace_surrogates(text).replace("\r\n", "\n").replace("\r", "\n")
     without_escapes = _ESCAPE_RE.sub("", normalized)
     return _CONTROL_RE.sub("", without_escapes)
