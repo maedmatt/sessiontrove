@@ -147,6 +147,18 @@ def emit_skipped_warning(skipped: int) -> None:
     print(f"note: skipped {skipped} damaged or unreadable {noun}", file=sys.stderr)
 
 
+def silence_broken_pipe() -> None:
+    """Redirect stdout to devnull so Python exits quietly after a closed pipe."""
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(devnull, sys.stdout.fileno())
+        finally:
+            os.close(devnull)
+    except OSError, ValueError:
+        pass
+
+
 def error_exit_code(error: Exception) -> int:
     """Print ``error`` to stderr and return 2 for :class:`UsageError`, else 1."""
     print(f"error: {sanitize_line(str(error))}", file=sys.stderr)

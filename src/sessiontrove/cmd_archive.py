@@ -13,11 +13,12 @@ from sessiontrove.archive_query import (
     UsageError,
     error_exit_code,
     resolve_archive_path,
+    silence_broken_pipe,
     validate_agent_names,
 )
 from sessiontrove.harness import Harness, check_directory_name
 from sessiontrove.registry import load_harnesses
-from sessiontrove.text_format import encode_json, format_cli_command
+from sessiontrove.text_format import encode_json, format_cli_command, sanitize_line
 
 
 def run_archive(
@@ -37,11 +38,23 @@ def run_archive(
         report = archive(destination, machine_name, harnesses, dry_run=dry_run)
     except (OSError, ValueError) as error:
         return error_exit_code(error)
-    if as_json:
-        return _print_json_report(
-            destination, report, dry_run=dry_run, explicit_archive=explicit_archive
-        )
-    return _print_text_report(report, dry_run=dry_run)
+    exit_code = 1 if (report.failures or not report.num_copied) else 0
+    _emit_stderr_diagnostics(report)
+    if not report.num_copied and (not report.failures or not as_json):
+        return 1
+    try:
+        if as_json:
+            _write_json_report(
+                destination, report, dry_run=dry_run, explicit_archive=explicit_archive
+            )
+        else:
+            _write_text_report(report, dry_run=dry_run)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        silence_broken_pipe()
+        print("error: could not write archive report: broken pipe", file=sys.stderr)
+        return 1
+    return exit_code
 
 
 def exit_on_termination_signals() -> None:
@@ -90,25 +103,29 @@ def _select_agents(
     return tuple(known[name] for name in sorted(selected))
 
 
-def _print_text_report(report: ArchiveReport, *, dry_run: bool) -> int:
-    """Print one line per agent, then warnings and failures, and return the code."""
+def _emit_stderr_diagnostics(report: ArchiveReport) -> None:
+    """Print archive warnings, failures, and empty-store errors to stderr."""
     for warning in report.warnings:
-        print(f"warning: {warning}", file=sys.stderr)
+        print(f"warning: {sanitize_line(warning)}", file=sys.stderr)
     for failure in report.failures:
         subject = (
             f"{failure.harness}: {failure.path}" if failure.path else failure.harness
         )
-        print(f"error: {subject}: {failure.reason}", file=sys.stderr)
-    if not report.num_copied:
-        if not report.failures:
-            print(
-                "error: no supported session stores found. "
-                "Check that at least one supported agent has local sessions.",
-                file=sys.stderr,
-            )
-        return 1
+        print(
+            f"error: {sanitize_line(subject)}: {sanitize_line(failure.reason)}",
+            file=sys.stderr,
+        )
+    if not report.num_copied and not report.failures:
+        print(
+            "error: no supported session stores found. "
+            "Check that at least one supported agent has local sessions.",
+            file=sys.stderr,
+        )
 
-    print(f"archive: {report.machine_dir}")
+
+def _write_text_report(report: ArchiveReport, *, dry_run: bool) -> None:
+    """Print one line per archived agent to stdout."""
+    print(f"archive: {sanitize_line(str(report.machine_dir))}")
     outcome = "files to update" if dry_run else "files updated"
     for name, count in sorted(report.num_copied.items()):
         kept = report.num_previous_kept.get(name, 0)
@@ -117,24 +134,16 @@ def _print_text_report(report: ArchiveReport, *, dry_run: bool) -> int:
             noun = "previous version" if kept == 1 else "previous versions"
             line = f"{line}, {kept} {noun} kept"
         print(line)
-    return 1 if report.failures else 0
 
 
-def _print_json_report(
+def _write_json_report(
     destination: Path,
     report: ArchiveReport,
     *,
     dry_run: bool,
     explicit_archive: Path | None,
-) -> int:
-    """Print the archive outcome as JSON and return the exit code."""
-    if not report.num_copied and not report.failures:
-        print(
-            "error: no supported session stores found. "
-            "Check that at least one supported agent has local sessions.",
-            file=sys.stderr,
-        )
-        return 1
+) -> None:
+    """Print the archive outcome as JSON to stdout."""
     payload = {
         "archive": str(destination),
         "machine_dir": str(report.machine_dir),
@@ -158,4 +167,3 @@ def _print_json_report(
         "next": format_cli_command(["list"], explicit_archive=explicit_archive),
     }
     print(encode_json(payload))
-    return 1 if report.failures else 0

@@ -70,3 +70,61 @@ def test_run_view_warns_when_stale_and_calls_serve(
     assert code == 0
     assert calls == [(archive, 8123, False)]
     assert "sessiontrove archive" in capsys.readouterr().err
+
+
+def test_archive_json_sends_failures_to_stderr_and_broken_pipe_exits_nonzero(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    write: Callable[..., None],
+    make_harness: Callable[..., Harness],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``archive --json`` prints failures to stderr; broken pipe still returns 1."""
+    if os.geteuid() == 0:
+        pytest.skip("root can read every file")
+    session = tmp_path / "source/ok.jsonl"
+    locked = tmp_path / "source/locked.jsonl"
+    write(session, "conversation")
+    write(locked, "locked")
+    os.chmod(locked, 0o000)
+    source = Source(path=session.parent, target=Path("sessions"))
+    monkeypatch.setattr(
+        "sessiontrove.cmd_archive.load_harnesses",
+        lambda: (make_harness("pi", source),),
+    )
+    destination = tmp_path / "archive"
+
+    try:
+        code = run_archive(
+            explicit_archive=destination,
+            machine="m",
+            agent_names=(),
+            dry_run=False,
+            as_json=True,
+        )
+        captured = capsys.readouterr()
+        assert code == 1
+        assert "Permission denied" in captured.err
+        assert len(json.loads(captured.out)["failures"]) == 1
+
+        # Simulate closing the pipe before printing the report on a healthy archive.
+        os.chmod(locked, 0o600)
+
+        def fail_write(_text: str) -> int:
+            raise BrokenPipeError("pipe closed")
+
+        monkeypatch.setattr("sys.stdout.write", fail_write)
+        monkeypatch.setattr(
+            "sessiontrove.cmd_archive.silence_broken_pipe", lambda: None
+        )
+        pipe_code = run_archive(
+            explicit_archive=destination,
+            machine="m",
+            agent_names=(),
+            dry_run=False,
+            as_json=True,
+        )
+        assert pipe_code == 1
+        assert "broken pipe" in capsys.readouterr().err
+    finally:
+        os.chmod(locked, 0o600)

@@ -43,13 +43,14 @@ def read_skill_text() -> str:
 def main(argv: Sequence[str] | None = None) -> int:
     """Parse the command line, run the chosen command, and return the exit code."""
     args = list(sys.argv[1:] if argv is None else argv)
+    code = 0
     try:
         code = _run(args)
         sys.stdout.flush()
         return code
     except BrokenPipeError:
         _silence_broken_pipe()
-        return 0
+        return code
 
 
 def _run(args: list[str]) -> int:
