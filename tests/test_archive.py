@@ -242,6 +242,71 @@ def test_symlinked_source_inside_the_archive_is_rejected(
         archive(tmp_path / "archive", machine, harnesses)
 
 
+def test_destination_cannot_contain_a_single_file_source(
+    tmp_path: Path,
+    write: Callable[..., None],
+    make_harness: Callable[..., Harness],
+) -> None:
+    """A machine directory that contains a single-file source is rejected."""
+    database = tmp_path / "local/share/opencode/opencode.db"
+    write(database, "live")
+    source = Source(path=database, target=Path("opencode.db"))
+    harnesses = (make_harness("opencode", source),)
+
+    with pytest.raises(ValueError, match="destination cannot contain"):
+        archive(tmp_path / "local", "share", harnesses)
+
+
+def test_archive_root_cannot_contain_a_source_even_for_a_new_machine(
+    tmp_path: Path,
+    write: Callable[..., None],
+    make_harness: Callable[..., Harness],
+) -> None:
+    """An archive root that already contains a source is rejected before writing."""
+    database = tmp_path / "local/share/opencode/opencode.db"
+    write(database, "live")
+    source = Source(path=database, target=Path("opencode.db"))
+    harnesses = (make_harness("opencode", source),)
+
+    with pytest.raises(ValueError, match="destination cannot contain"):
+        archive(tmp_path / "local/share", "new-machine", harnesses)
+    assert not (tmp_path / "local/share/new-machine").exists()
+
+
+def test_destination_cannot_be_at_or_below_a_single_file_source(
+    tmp_path: Path,
+    write: Callable[..., None],
+    make_harness: Callable[..., Harness],
+) -> None:
+    """A destination path at or inside a single-file source is rejected."""
+    history = tmp_path / "codex/history.jsonl"
+    write(history, "prompt")
+    source = Source(path=history, target=Path("history.jsonl"))
+    harnesses = (make_harness("codex", source),)
+
+    with pytest.raises(ValueError, match="destination cannot be inside"):
+        archive(tmp_path / "codex", "history.jsonl", harnesses)
+
+
+def test_symlink_source_located_inside_destination_is_rejected(
+    tmp_path: Path,
+    machine: str,
+    write: Callable[..., None],
+    make_harness: Callable[..., Harness],
+) -> None:
+    """A symlink inside the machine directory pointing outside is still rejected."""
+    outside = tmp_path / "outside.jsonl"
+    write(outside, "prompt")
+    inside_link = tmp_path / "archive" / machine / "agent/history.jsonl"
+    inside_link.parent.mkdir(parents=True)
+    inside_link.symlink_to(outside)
+    source = Source(path=inside_link, target=Path("history.jsonl"))
+    harnesses = (make_harness("agent", source),)
+
+    with pytest.raises(ValueError, match="destination cannot contain"):
+        archive(tmp_path / "archive", machine, harnesses)
+
+
 @pytest.mark.parametrize("unsafe_name", ["", "../other", "mac/book", "mac book"])
 def test_machine_is_a_single_safe_directory_name(
     tmp_path: Path, unsafe_name: str

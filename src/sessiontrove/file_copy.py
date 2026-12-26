@@ -101,6 +101,7 @@ class ArchiveWriter:
         """
         harness_dir = self.machine_dir / harness_name
         destination = harness_dir / relative
+        _refuse_same_file(source, destination)
         if self._is_unchanged(source, destination, kind):
             return CopyOutcome(copied=False)
         if self.dry_run:
@@ -113,6 +114,7 @@ class ArchiveWriter:
             else:
                 mtime_ns = copy_bytes(source, temporary)
             os.utime(temporary, ns=(mtime_ns, mtime_ns))
+            _refuse_same_file(source, destination)
             kept_previous = install_copy(
                 temporary, destination, previous_dir, kind, self._prepare_dir
             )
@@ -179,6 +181,24 @@ def _copy_bytes_once(reader: BinaryIO, temporary: Path) -> tuple[int, bool]:
         after.st_mtime_ns,
     )
     return before.st_mtime_ns, is_stable
+
+
+def _refuse_same_file(source: Path, destination: Path) -> None:
+    """Raise when ``destination`` and ``source`` refer to the same file."""
+    archived = existing_file_stat(destination)
+    if archived is None:
+        return
+    try:
+        source_stat = os.stat(source)
+    except OSError:
+        return
+    if (source_stat.st_dev, source_stat.st_ino) == (
+        archived.st_dev,
+        archived.st_ino,
+    ):
+        raise ValueError(
+            f"destination {destination} is the same file as source {source}"
+        )
 
 
 def _read_stamp(
