@@ -405,7 +405,7 @@ def test_show_match_filters_items_renders_complete_and_counts_omitted(
         ],
     )
 
-    # Tool name counts as part of tool text, and matched tool call is NOT truncated.
+    # Tool name counts as part of tool text; long body is windowed unless --full.
     assert (
         run_show(
             explicit_archive=archive,
@@ -423,12 +423,30 @@ def test_show_match_filters_items_renders_complete_and_counts_omitted(
     out = capsys.readouterr().out
     assert "--- turn 1 ---" in out
     assert "[tool call: apply_patch]" in out
-    assert big_patch in out
+    assert big_patch not in out
+    assert "chars omitted; pass --full" in out
     assert "[tool result: apply_patch]" in out
     assert "patch rejected" in out
     assert "other.py" not in out
     assert "Working on it." not in out
     assert "[4 other items omitted by --match]" in out
+
+    # --full prints the entire matched tool item.
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="5555eeee",
+            turns_spec="1",
+            match="apply_patch",
+            include_tools=True,
+            include_reasoning=False,
+            full=True,
+            max_chars=20000,
+            as_json=False,
+        )
+        == 0
+    )
+    assert big_patch in capsys.readouterr().out
 
     # Reasoning matches only when --reasoning is enabled.
     assert (
@@ -574,3 +592,66 @@ def test_show_omits_message_timestamp_when_store_has_none(
     assert "user:\nhello" in out
     assert f"assistant [{reply_stamp}]:\nhi back" in out
     assert out.count("times in ") == 1
+
+
+def test_show_match_windows_huge_tool_output_so_later_edit_fits_budget(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A 38 kB tool output is windowed around its match so later items still print."""
+    archive = tmp_path / "arc"
+    huge_output = ("x" * 18000) + "\nshared/pi/settings.json\n" + ("y" * 20000)
+    _write_pi(
+        archive,
+        "huge.jsonl",
+        session_id="sess-9999cccc",
+        started="2026-09-05T06:49:00Z",
+        cwd="/work/dotfiles",
+        records=[
+            _msg("m1", None, "user", [{"type": "text", "text": "update settings"}]),
+            _msg(
+                "m2",
+                "m1",
+                "toolResult",
+                [{"type": "text", "text": huge_output}],
+                toolName="bash",
+            ),
+            _msg(
+                "m3",
+                "m2",
+                "assistant",
+                [
+                    {
+                        "type": "toolCall",
+                        "name": "edit",
+                        "arguments": {
+                            "path": "shared/pi/settings.json",
+                            "oldText": "gpt-5.6-sol",
+                            "newText": "gpt-6-astra",
+                        },
+                    }
+                ],
+            ),
+        ],
+    )
+
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="9999cccc",
+            turns_spec="1",
+            match="settings.json",
+            include_tools=True,
+            include_reasoning=False,
+            full=False,
+            max_chars=20000,
+            as_json=False,
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "shared/pi/settings.json" in out
+    assert "[tool call: edit]" in out
+    assert "gpt-5.6-sol" in out
+    assert "chars omitted" in out
+    assert "reached --max-chars" not in out
+    assert len(out) < 3000

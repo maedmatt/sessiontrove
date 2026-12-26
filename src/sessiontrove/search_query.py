@@ -10,6 +10,9 @@ from sessiontrove.text_format import sanitize_line
 
 _QUERY_TOKEN_RE = re.compile(r'"([^"]*)"|([^\s"]+)')
 _WORD_CHAR_RE = re.compile(r"\w")
+MATCH_WINDOW_CHARS = 600
+_MATCH_JOIN_GAP = 120
+_MAX_MATCH_WINDOWS = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,3 +155,77 @@ def _first_match_offset(cleaned: str, query: CompiledQuery, *, whole_word: bool)
             if pos >= 0:
                 positions.append(pos)
     return min(positions) if positions else 0
+
+
+def extract_match_windows(
+    text: str,
+    query: CompiledQuery,
+    *,
+    whole_word: bool = True,
+    window_chars: int = MATCH_WINDOW_CHARS,
+    join_gap: int = _MATCH_JOIN_GAP,
+    max_windows: int = _MAX_MATCH_WINDOWS,
+) -> tuple[str, bool]:
+    """Return ``(excerpt, was_cut)`` showing ~``window_chars`` around each match."""
+    if len(text) <= window_chars:
+        return text, False
+    spans = find_match_spans(text, query, whole_word=whole_word)
+    if not spans:
+        omitted = len(text) - window_chars
+        return (
+            f"{text[:window_chars]}\n[... {omitted} chars omitted; pass --full]",
+            True,
+        )
+    merged = _merge_windows(
+        spans, len(text), window_chars=window_chars, join_gap=join_gap
+    )
+    if merged == [(0, len(text))]:
+        return text, False
+    shown = merged[:max_windows]
+    extra = len(merged) - len(shown)
+    return _format_windows(text, shown, extra_windows=extra), True
+
+
+def _merge_windows(
+    spans: Sequence[tuple[int, int]],
+    total_len: int,
+    *,
+    window_chars: int,
+    join_gap: int,
+) -> list[tuple[int, int]]:
+    """Expand match spans to context windows and merge overlapping or close ones."""
+    merged: list[tuple[int, int]] = []
+    for match_start, match_end in spans:
+        pad = max(window_chars // 4, (window_chars - (match_end - match_start)) // 2)
+        win_start = max(0, match_start - pad)
+        win_end = min(total_len, match_end + pad)
+        if merged and win_start <= merged[-1][1] + join_gap:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], win_end))
+        else:
+            merged.append((win_start, win_end))
+    return merged
+
+
+def _format_windows(
+    text: str, windows: Sequence[tuple[int, int]], *, extra_windows: int
+) -> str:
+    """Join context windows with explicit omitted-character counts."""
+    chunks: list[str] = []
+    has_trailing = windows[-1][1] < len(text)
+    first_start = windows[0][0]
+    if first_start > 0:
+        suffix = "" if has_trailing else "; pass --full"
+        chunks.append(f"[... {first_start} chars omitted{suffix}]")
+    for index, (start, end) in enumerate(windows):
+        if index > 0:
+            gap = start - windows[index - 1][1]
+            chunks.append(f"[... {gap} chars omitted]")
+        chunks.append(text[start:end])
+    if has_trailing:
+        tail = len(text) - windows[-1][1]
+        extra_note = ""
+        if extra_windows > 0:
+            noun = "match region" if extra_windows == 1 else "match regions"
+            extra_note = f" ({extra_windows} more {noun})"
+        chunks.append(f"[... {tail} chars omitted{extra_note}; pass --full]")
+    return "\n".join(chunks)

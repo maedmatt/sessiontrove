@@ -26,7 +26,12 @@ from sessiontrove.search_engine import (
     tool_call_text,
     tool_result_text,
 )
-from sessiontrove.search_query import CompiledQuery, compile_query, matches_query
+from sessiontrove.search_query import (
+    CompiledQuery,
+    compile_query,
+    extract_match_windows,
+    matches_query,
+)
 from sessiontrove.text_format import (
     format_optional_timestamp,
     format_tool_arguments,
@@ -165,15 +170,20 @@ def _render_user(
     record: UserRecord, options: RenderOptions
 ) -> tuple[RenderedBlock | None, int, int]:
     """Render a user-side message, filtering by ``--match`` when set."""
-    lines, parts_json = _render_common_parts(record.parts)
-    if not lines:
-        return None, 0, 0
     if options.has_match and not matches_query(
         join_text_parts(record.parts),
         options.match_query,
         whole_word=options.whole_word,
     ):
-        return None, 0, 1
+        has_any = any(
+            (isinstance(p, TextPart) and p.text)
+            or isinstance(p, (ImagePart, AttachmentPart))
+            for p in record.parts
+        )
+        return None, 0, (1 if has_any else 0)
+    lines, parts_json = _render_common_parts(record.parts, options)
+    if not lines:
+        return None, 0, 0
     label = sanitize_line(format_author_label(record.author, record.sender))
     stamp = format_optional_timestamp(record.header.timestamp)
     heading = f"{label} [{stamp}]:" if stamp else f"{label}:"
@@ -191,9 +201,8 @@ def _render_assistant(
     record: AssistantRecord, options: RenderOptions
 ) -> tuple[RenderedBlock | None, int, int]:
     """Render an assistant message, filtering items by ``--match`` when set."""
-    tool_limit = 0 if (options.full or options.has_match) else TOOL_TEXT_LIMIT
     lines, parts_json, omitted_tools, omitted_items = _collect_assistant_items(
-        record.parts, options, tool_limit=tool_limit
+        record.parts, options
     )
     if not lines:
         return None, omitted_tools, omitted_items
@@ -215,7 +224,7 @@ def _render_assistant(
 
 
 def _collect_assistant_items(
-    parts: Sequence[Part], options: RenderOptions, *, tool_limit: int
+    parts: Sequence[Part], options: RenderOptions
 ) -> tuple[list[str], list[dict[str, Any]], int, int]:
     """Collect matching lines/JSON parts and omitted counts for an assistant record."""
     lines: list[str] = []
@@ -224,7 +233,7 @@ def _collect_assistant_items(
     omitted_items = 0
 
     common_parts = [p for p in parts if not isinstance(p, (ThinkingPart, ToolCallPart))]
-    common_lines, common_json = _render_common_parts(common_parts)
+    common_lines, common_json = _render_common_parts(common_parts, options)
     if common_lines:
         if not options.has_match or matches_query(
             join_text_parts(common_parts),
@@ -245,9 +254,9 @@ def _collect_assistant_items(
             ):
                 omitted_items += 1
                 continue
-            cleaned = sanitize_multiline(part.text)
-            lines.append(f"[reasoning]\n{cleaned}")
-            parts_json.append({"type": "reasoning", "text": cleaned})
+            reason_line, reason_data = _format_reasoning(part.text, options)
+            lines.append(reason_line)
+            parts_json.append(reason_data)
         elif isinstance(part, ToolCallPart):
             if not options.include_tools:
                 omitted_tools += 1
@@ -259,23 +268,31 @@ def _collect_assistant_items(
             ):
                 omitted_items += 1
                 continue
-            call_line, call_data = _format_tool_call(part, tool_limit)
+            call_line, call_data = _format_tool_call(part, options)
             lines.append(call_line)
             parts_json.append(call_data)
     return lines, parts_json, omitted_tools, omitted_items
 
 
+def _format_reasoning(text: str, options: RenderOptions) -> tuple[str, dict[str, Any]]:
+    """Format one reasoning block, windowed on ``--match`` unless ``--full``."""
+    cleaned, cut = _bound_text(sanitize_multiline(text), options)
+    part_data: dict[str, Any] = {"type": "reasoning", "text": cleaned}
+    if cut:
+        part_data["truncated"] = True
+    return f"[reasoning]\n{cleaned}", part_data
+
+
 def _render_tool_result(
     record: ToolResultRecord, options: RenderOptions
 ) -> tuple[RenderedBlock | None, int, int]:
-    """Render a tool result record, full when ``--full`` or ``--match`` is set."""
+    """Render a tool result record, windowed on ``--match`` unless ``--full``."""
     if options.has_match and not matches_query(
         tool_result_text(record),
         options.match_query,
         whole_word=options.whole_word,
     ):
         return None, 0, 1
-    tool_limit = 0 if (options.full or options.has_match) else TOOL_TEXT_LIMIT
     name = sanitize_line(record.tool_name or "tool")
     suffix = " (error)" if record.is_error else ""
     lines: list[str] = []
@@ -284,11 +301,11 @@ def _render_tool_result(
         if isinstance(part, TextPart):
             if part.text:
                 cleaned = sanitize_multiline(part.text)
-                bounded, cut = truncate_text(cleaned, tool_limit)
+                bounded, cut = _bound_text(cleaned, options, is_tool=True)
                 lines.append(bounded)
                 parts_json.append({"type": "text", "text": bounded, "truncated": cut})
         else:
-            extra_lines, extra_json = _render_common_parts((part,))
+            extra_lines, extra_json = _render_common_parts((part,), options)
             lines.extend(extra_lines)
             parts_json.extend(extra_json)
     body = "\n".join(lines) if lines else "(empty)"
@@ -311,16 +328,19 @@ def _render_tool_result(
 
 
 def _render_common_parts(
-    parts: Sequence[Part],
+    parts: Sequence[Part], options: RenderOptions
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """Render text, image, and attachment parts without printing binary data."""
     lines: list[str] = []
     parts_json: list[dict[str, Any]] = []
     for part in parts:
         if isinstance(part, TextPart) and part.text:
-            cleaned = sanitize_multiline(part.text)
+            cleaned, cut = _bound_text(sanitize_multiline(part.text), options)
             lines.append(cleaned)
-            parts_json.append({"type": "text", "text": cleaned})
+            entry: dict[str, Any] = {"type": "text", "text": cleaned}
+            if cut:
+                entry["truncated"] = True
+            parts_json.append(entry)
         elif isinstance(part, ImagePart):
             label = sanitize_line(part.name or part.file or part.mime_type or "image")
             lines.append(f"[image: {label}]")
@@ -349,14 +369,14 @@ def _render_common_parts(
 
 
 def _format_tool_call(
-    part: ToolCallPart, tool_limit: int
+    part: ToolCallPart, options: RenderOptions
 ) -> tuple[str, dict[str, Any]]:
-    """Format one tool invocation with bounded argument text."""
+    """Format one tool invocation with bounded or windowed argument text."""
     name = sanitize_line(part.name or "tool")
     if part.arguments is None:
         return f"[tool call: {name}]", {"type": "tool_call", "name": part.name}
     cleaned = sanitize_multiline(format_tool_arguments(part.arguments))
-    bounded, cut = truncate_text(cleaned, tool_limit)
+    bounded, cut = _bound_text(cleaned, options, is_tool=True)
     return (
         f"[tool call: {name}]\n{bounded}",
         {
@@ -366,3 +386,18 @@ def _format_tool_call(
             "truncated": cut,
         },
     )
+
+
+def _bound_text(
+    text: str, options: RenderOptions, *, is_tool: bool = False
+) -> tuple[str, bool]:
+    """Return ``(bounded_text, was_cut)`` honoring ``--full`` and ``--match``."""
+    if options.full:
+        return text, False
+    if options.has_match:
+        return extract_match_windows(
+            text, options.match_query, whole_word=options.whole_word
+        )
+    if is_tool:
+        return truncate_text(text, TOOL_TEXT_LIMIT)
+    return text, False
