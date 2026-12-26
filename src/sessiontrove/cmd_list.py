@@ -25,6 +25,7 @@ from sessiontrove.text_format import (
     encode_json,
     format_cli_command,
     format_timestamp,
+    format_timezone_label,
     sanitize_line,
 )
 from sessiontrove.turns import count_turns
@@ -212,13 +213,18 @@ def _print_text(
         if summary:
             print(f"  {summary[:_PREVIEW_MAX_CHARS]}")
 
+    activity_dts = [item.activity_at for item in shown if item.activity_at is not None]
+    tz_note = (
+        f", times in {format_timezone_label(activity_dts)}" if activity_dts else ""
+    )
     if len(filtered) < len(all_indexed):
         print(
             f"Showing {len(shown)} of {len(filtered)} matching sessions "
-            f"({len(all_indexed)} total)."
+            f"({len(all_indexed)} total{tz_note})."
         )
     else:
-        print(f"Showing {len(shown)} of {len(filtered)} sessions.")
+        suffix = f" ({tz_note.lstrip(', ')})" if tz_note else ""
+        print(f"Showing {len(shown)} of {len(filtered)} sessions{suffix}.")
     print(f"Next: {next_cmd}")
 
 
@@ -245,6 +251,9 @@ def _print_json(
         ],
         "next": next_cmd,
     }
+    activity_dts = [item.activity_at for item in shown if item.activity_at is not None]
+    if activity_dts:
+        payload["timezone"] = format_timezone_label(activity_dts)
     if outside is not None:
         payload["note"] = outside.message
     print(encode_json(payload))

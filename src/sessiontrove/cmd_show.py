@@ -29,6 +29,8 @@ from sessiontrove.text_format import (
     encode_json,
     format_cli_command,
     format_timestamp,
+    format_timezone_label,
+    parse_timestamp,
     sanitize_line,
 )
 from sessiontrove.turn_render import (
@@ -140,7 +142,8 @@ def run_show(
         if match_terms
         else tuple(rendered_all)
     )
-    header_lines = _format_header(target, total_turns)
+    tz_label = _show_timezone_label(target, rendered)
+    header_lines = _format_header(target, total_turns, tz_label=tz_label)
 
     def render_output(candidate: BoundedOutput) -> str:
         if as_json:
@@ -153,6 +156,7 @@ def run_show(
                     match_text=match,
                     substring_fallback=substring_fallback,
                     omitted_items=omitted_items,
+                    tz_label=tz_label,
                 )
             )
         return _render_full_text(
@@ -225,16 +229,31 @@ def _print_ambiguous_error(
     print(f"Example: {example}", file=sys.stderr)
 
 
-def _format_header(target: IndexedSession, total_turns: int) -> list[str]:
+def _show_timezone_label(target: IndexedSession, rendered: Sequence[Any]) -> str | None:
+    """Return the local timezone label for displayed timestamps, or None if none."""
+    stamps = [dt for dt in (target.started_at, target.activity_at) if dt is not None]
+    for turn in rendered:
+        for block in turn.blocks:
+            parsed = parse_timestamp(block.data.get("timestamp"))
+            if parsed is not None:
+                stamps.append(parsed)
+    return format_timezone_label(stamps) if stamps else None
+
+
+def _format_header(
+    target: IndexedSession, total_turns: int, *, tz_label: str | None = None
+) -> list[str]:
     """Build the sanitized header lines for one session."""
     session = target.session
     started_str = format_timestamp(target.started_at, session.started)
     updated_str = format_timestamp(target.activity_at, target.activity_raw)
+    tz_part = f"  (times in {tz_label})" if tz_label else ""
     lines = [
         f"session: {sanitize_line(target.short_id)} "
         f"({sanitize_line(target.native_id)})",
         f"agent: {sanitize_line(session.agent or '-')}  "
-        f"started: {started_str}  updated: {updated_str}  turns: {total_turns}",
+        f"started: {started_str}  updated: {updated_str}  "
+        f"turns: {total_turns}{tz_part}",
         f"cwd: {sanitize_line(session.cwd or '-')}",
     ]
     if session.title:
@@ -322,6 +341,7 @@ def _build_json_payload(
     match_text: str | None,
     substring_fallback: bool,
     omitted_items: int,
+    tz_label: str | None,
 ) -> dict[str, Any]:
     """Build the JSON payload for ``show --json``."""
     payload: dict[str, Any] = {
@@ -338,6 +358,8 @@ def _build_json_payload(
         "truncated": bounded.truncated,
         "next": bounded.next_cmd,
     }
+    if tz_label is not None:
+        payload["timezone"] = tz_label
     if match_text is not None:
         payload["match"] = match_text
         if bounded.turns:

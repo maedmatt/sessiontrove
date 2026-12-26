@@ -65,6 +65,7 @@ class SearchHit:
     sender: str | None
     snippet: str
     source: HitSource
+    timestamp: str | None = None
     whole_word: bool = True
 
 
@@ -252,7 +253,14 @@ def _match_turn(
             whole_word=True,
         )
         if matched is not None:
-            return _build_hit(item, turn_number, matched, query, whole_word=True)
+            return _build_hit(
+                item,
+                turn_number,
+                matched,
+                record.header.timestamp,
+                query,
+                whole_word=True,
+            )
         if collect_fallback and fallback_hit is None:
             sub = _match_record(
                 record,
@@ -264,7 +272,12 @@ def _match_turn(
             )
             if sub is not None:
                 fallback_hit = _build_hit(
-                    item, turn_number, sub, query, whole_word=False
+                    item,
+                    turn_number,
+                    sub,
+                    record.header.timestamp,
+                    query,
+                    whole_word=False,
                 )
     return fallback_hit
 
@@ -273,6 +286,7 @@ def _build_hit(
     item: IndexedSession,
     turn_number: int,
     matched: tuple[str, str, str | None, str, HitSource],
+    timestamp: str | None,
     query: CompiledQuery,
     *,
     whole_word: bool,
@@ -289,6 +303,7 @@ def _build_hit(
             text, query, whole_word=whole_word, max_chars=_SNIPPET_CHARS
         ),
         source=source,
+        timestamp=timestamp,
         whole_word=whole_word,
     )
 

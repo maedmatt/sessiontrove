@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from sessiontrove.cmd_show import run_show
+from sessiontrove.text_format import format_optional_timestamp
 
 
 def _write_pi(
@@ -304,9 +305,14 @@ def test_show_labels_authors_and_filters_with_from(
         == 0
     )
     full_out = capsys.readouterr().out
-    assert "user:\nhuman start" in full_out
-    assert "system:\n<task-notification>bg done</task-notification>" in full_out
-    assert "agent (claude):\n[from claude] peer task" in full_out
+    stamp = format_optional_timestamp("2026-12-18T10:00:00Z")
+    assert stamp is not None
+    assert f"user [{stamp}]:\nhuman start" in full_out
+    assert f"system [{stamp}]:\n<task-notification>bg done</task-notification>" in (
+        full_out
+    )
+    assert f"agent (claude) [{stamp}]:\n[from claude] peer task" in full_out
+    assert "times in " in full_out
 
     assert (
         run_show(
@@ -525,3 +531,46 @@ def test_show_match_prefers_whole_words_and_falls_back_to_substrings(
         sub_out
     )
     assert "enter password now" in sub_out
+
+
+def test_show_omits_message_timestamp_when_store_has_none(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """When a message carries no timestamp, ``show`` prints no date on that message."""
+    archive = tmp_path / "arc"
+    no_ts_user = {
+        "type": "message",
+        "id": "m1",
+        "parentId": None,
+        "message": {"role": "user", "content": [{"type": "text", "text": "hello"}]},
+    }
+    ts_reply = _msg("m2", "m1", "assistant", [{"type": "text", "text": "hi back"}])
+    ts_reply["timestamp"] = "2026-07-20T12:30:00Z"
+    _write_pi(
+        archive,
+        "partial.jsonl",
+        session_id="sess-7777aaaa",
+        started="2026-07-10T10:00:00Z",
+        cwd="/work/repo",
+        records=[no_ts_user, ts_reply],
+    )
+
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="7777aaaa",
+            turns_spec=None,
+            include_tools=False,
+            include_reasoning=False,
+            full=False,
+            max_chars=20000,
+            as_json=False,
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    reply_stamp = format_optional_timestamp("2026-07-20T12:30:00Z")
+    assert reply_stamp is not None
+    assert "user:\nhello" in out
+    assert f"assistant [{reply_stamp}]:\nhi back" in out
+    assert out.count("times in ") == 1

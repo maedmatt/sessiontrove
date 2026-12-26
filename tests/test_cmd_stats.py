@@ -162,7 +162,7 @@ def test_stats_groups_by_agent_project_and_sender(
     text_out = capsys.readouterr().out
     assert "/work/alpha" in text_out
     assert "/work/beta" in text_out
-    assert "Showing 2 of 2 groups (2 sessions)." in text_out
+    assert "Showing 2 of 2 groups (2 sessions" in text_out
 
 
 def test_stats_respects_limit_and_reports_outside_filters(

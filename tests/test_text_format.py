@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import json
 import math
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 from sessiontrove.text_format import (
     build_snippet,
     encode_json,
     format_cli_command,
+    format_optional_timestamp,
     format_timestamp,
+    format_timezone_label,
     sanitize_line,
     sanitize_multiline,
     truncate_text,
@@ -57,12 +59,25 @@ def test_build_snippet_centers_around_match_with_ellipses() -> None:
     assert len(snippet) <= 90
 
 
-def test_format_timestamp_formats_utc_or_fallback() -> None:
-    """UTC timestamps render as ``YYYY-MM-DD HH:MM`` and missing values as ``-``."""
+def test_format_timestamp_uses_target_timezone_and_optional_message_time() -> None:
+    """Timestamps convert to local/given timezone; missing message time is None."""
+    cet = timezone(timedelta(hours=1), "CET")
+    cest = timezone(timedelta(hours=2), "CEST")
     moment = datetime(2026, 12, 18, 14, 7, 1, tzinfo=UTC)
-    assert format_timestamp(moment) == "2026-12-18 14:07"
-    assert format_timestamp(None, "2026-12-18T14:07:01Z") == "2026-12-18T14:07"
+
+    assert format_timestamp(moment, tz=UTC) == "2026-12-18 14:07"
+    assert format_timestamp(moment, tz=cet) == "2026-12-18 15:07"
+    assert format_timestamp(None, "2026-12-18T14:07:01Z", tz=cet) == "2026-12-18 15:07"
     assert format_timestamp(None) == "-"
+
+    assert format_optional_timestamp("2026-12-18T14:07:01Z", tz=cest) == (
+        "2026-12-18 16:07"
+    )
+    assert format_optional_timestamp(None, tz=cet) is None
+    assert format_timezone_label([moment], tz=cet) == "CET"
+    assert (
+        format_timezone_label([moment], tz=timezone(timedelta(hours=2))) == "UTC+02:00"
+    )
 
 
 def test_format_cli_command_quotes_paths_and_appends_explicit_archive() -> None:

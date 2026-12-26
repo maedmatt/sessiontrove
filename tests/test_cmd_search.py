@@ -11,6 +11,7 @@ import pytest
 
 from sessiontrove.cmd_search import run_search
 from sessiontrove.search_engine import parse_search_query
+from sessiontrove.text_format import format_optional_timestamp
 
 
 def _write_pi(
@@ -644,3 +645,57 @@ def test_search_caps_hits_per_session_and_counts_printed_hits_toward_limit(
     ]
     assert payload["matches"][2]["more_in_session"] == 12
     assert "--turns 4-" in payload["matches"][2]["more_command"]
+
+
+def test_search_prints_message_date_not_session_date_and_omits_when_missing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Search hits show the message's local date (not session updated) or omit it."""
+    archive = tmp_path / "arc"
+    dated = _msg(
+        "m1", None, "user", [{"type": "text", "text": "backward calibration note"}]
+    )
+    dated["timestamp"] = "2026-07-20T12:30:00Z"
+    undated = {
+        "type": "message",
+        "id": "m2",
+        "parentId": "m1",
+        "message": {
+            "role": "user",
+            "content": [{"type": "text", "text": "backward undated note"}],
+        },
+    }
+    _write_pi(
+        archive,
+        "multi.jsonl",
+        session_id="sess-8888bbbb",
+        started="2026-07-10T10:00:00Z",
+        cwd="/work/repo",
+        records=[dated, undated],
+    )
+    # Set file mtime to a much later date (2026-08-12) so session date differs.
+    os.utime(
+        archive / "laptop/pi/sessions/proj/multi.jsonl",
+        (1_786_536_000.0, 1_786_536_000.0),
+    )
+
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="backward",
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            include_tools=False,
+            as_json=False,
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    expected_stamp = format_optional_timestamp("2026-07-20T12:30:00Z")
+    assert expected_stamp is not None
+    assert f"8888bbbb  t1  pi  {expected_stamp}  user  /work/repo" in out
+    assert "8888bbbb  t2  pi  user  /work/repo" in out
+    assert "2026-08-12" not in out
+    assert out.count("times in ") == 1

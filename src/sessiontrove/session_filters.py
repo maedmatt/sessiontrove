@@ -24,6 +24,7 @@ from sessiontrove.session_index import (
     load_indexed_sessions,
     parse_timestamp,
 )
+from sessiontrove.text_format import format_local_day
 
 _DURATION_RE = re.compile(r"^(\d+)([smhdw])$", re.IGNORECASE)
 _DURATION_UNITS: dict[str, str] = {
@@ -319,10 +320,10 @@ def _format_count_hint(
 
 
 def _latest_date(items: Sequence[IndexedSession]) -> str | None:
-    """Return ``YYYY-MM-DD`` of the newest activity in newest-first ``items``."""
+    """Return local ``YYYY-MM-DD`` of the newest activity in newest-first ``items``."""
     for item in items:
         if item.activity_at is not None:
-            return item.activity_at.astimezone(UTC).strftime("%Y-%m-%d")
+            return format_local_day(item.activity_at)
         if item.activity_raw:
             return item.activity_raw[:10]
     return None

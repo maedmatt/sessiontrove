@@ -28,6 +28,7 @@ from sessiontrove.search_engine import (
 )
 from sessiontrove.search_query import CompiledQuery, compile_query, matches_query
 from sessiontrove.text_format import (
+    format_optional_timestamp,
     format_tool_arguments,
     sanitize_line,
     sanitize_multiline,
@@ -147,9 +148,11 @@ def _render_record(
             "context compacted", options.match_query, whole_word=options.whole_word
         ):
             return None, 0, 1
+        stamp = format_optional_timestamp(record.header.timestamp)
+        text = f"[context compacted] [{stamp}]" if stamp else "[context compacted]"
         return (
             RenderedBlock(
-                text="[context compacted]",
+                text=text,
                 data={"role": "compaction", "timestamp": record.header.timestamp},
             ),
             0,
@@ -172,6 +175,8 @@ def _render_user(
     ):
         return None, 0, 1
     label = sanitize_line(format_author_label(record.author, record.sender))
+    stamp = format_optional_timestamp(record.header.timestamp)
+    heading = f"{label} [{stamp}]:" if stamp else f"{label}:"
     data: dict[str, Any] = {
         "role": "user",
         "author": record.author,
@@ -179,7 +184,7 @@ def _render_user(
         "timestamp": record.header.timestamp,
         "parts": parts_json,
     }
-    return RenderedBlock(text=f"{label}:\n" + "\n".join(lines), data=data), 0, 0
+    return RenderedBlock(text=f"{heading}\n" + "\n".join(lines), data=data), 0, 0
 
 
 def _render_assistant(
@@ -193,8 +198,10 @@ def _render_assistant(
     if not lines:
         return None, omitted_tools, omitted_items
     label = (
-        f"assistant ({sanitize_line(record.model)}):" if record.model else "assistant:"
+        f"assistant ({sanitize_line(record.model)})" if record.model else "assistant"
     )
+    stamp = format_optional_timestamp(record.header.timestamp)
+    heading = f"{label} [{stamp}]:" if stamp else f"{label}:"
     data: dict[str, Any] = {
         "role": "assistant",
         "author": "assistant",
@@ -203,7 +210,7 @@ def _render_assistant(
         "model": record.model,
         "parts": parts_json,
     }
-    block = RenderedBlock(text=f"{label}\n" + "\n".join(lines), data=data)
+    block = RenderedBlock(text=f"{heading}\n" + "\n".join(lines), data=data)
     return block, omitted_tools, omitted_items
 
 
@@ -294,7 +301,13 @@ def _render_tool_result(
         "is_error": record.is_error,
         "parts": parts_json,
     }
-    return RenderedBlock(text=f"[tool result: {name}{suffix}]\n{body}", data=data), 0, 0
+    stamp = format_optional_timestamp(record.header.timestamp)
+    heading = (
+        f"[tool result: {name}{suffix}] [{stamp}]"
+        if stamp
+        else f"[tool result: {name}{suffix}]"
+    )
+    return RenderedBlock(text=f"{heading}\n{body}", data=data), 0, 0
 
 
 def _render_common_parts(

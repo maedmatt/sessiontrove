@@ -29,7 +29,9 @@ from sessiontrove.session_filters import (
 from sessiontrove.text_format import (
     encode_json,
     format_cli_command,
-    format_timestamp,
+    format_optional_timestamp,
+    format_timezone_label,
+    parse_timestamp,
     sanitize_line,
 )
 
@@ -335,12 +337,21 @@ def _print_text(
             more_cmd = more_commands[group.item.short_id]
             print(f"  +{group.more_count} more in this session: {more_cmd}")
 
+    tz_note = _hits_timezone_note(shown)
     print(
         f"Showing {len(shown)} of {len(hits)} matches "
-        f"(searched {num_searched} sessions)."
+        f"(searched {num_searched} sessions{tz_note})."
     )
     if next_cmd is not None:
         print(f"Next: {next_cmd}")
+
+
+def _hits_timezone_note(hits: Sequence[SearchHit]) -> str:
+    """Return ``', times in TZ'`` when any hit has a timestamp, else ``''``."""
+    parsed = [dt for hit in hits if (dt := parse_timestamp(hit.timestamp)) is not None]
+    if not parsed:
+        return ""
+    return f", times in {format_timezone_label(parsed)}"
 
 
 def _print_no_matches(
@@ -378,7 +389,7 @@ def _print_hit(hit: SearchHit) -> None:
     session = hit.item.session
     short_id = sanitize_line(hit.item.short_id)
     agent = sanitize_line(session.agent or "-")
-    date_str = format_timestamp(hit.item.activity_at, hit.item.activity_raw)
+    date_str = format_optional_timestamp(hit.timestamp)
     author_label = (
         f"agent ({sanitize_line(hit.sender)})"
         if hit.author == "agent" and hit.sender
@@ -386,10 +397,12 @@ def _print_hit(hit: SearchHit) -> None:
     )
     source_tag = f"  [{hit.source}]" if hit.source != "message" else ""
     cwd = sanitize_line(session.cwd or "-")
-    print(
-        f"{short_id}  t{hit.turn}  {agent}  {date_str}  "
-        f"{author_label}{source_tag}  {cwd}"
-    )
+    fields = [short_id, f"t{hit.turn}", agent]
+    if date_str is not None:
+        fields.append(date_str)
+    fields.append(f"{author_label}{source_tag}")
+    fields.append(cwd)
+    print("  ".join(fields))
     print(f"  {hit.snippet}")
 
 
@@ -424,6 +437,7 @@ def _print_json(
                 "source": hit.source,
                 "agent": hit.item.session.agent,
                 "machine": hit.item.session.machine,
+                "timestamp": hit.timestamp,
                 "started": hit.item.session.started,
                 "updated": hit.item.session.updated,
                 "cwd": hit.item.session.cwd,
@@ -445,6 +459,11 @@ def _print_json(
         "matches": matches,
         "next": next_cmd,
     }
+    parsed_dts = [
+        dt for hit in shown if (dt := parse_timestamp(hit.timestamp)) is not None
+    ]
+    if parsed_dts:
+        payload["timezone"] = format_timezone_label(parsed_dts)
     if text is not None and shown:
         payload["match_mode"] = "substring" if substring_fallback else "whole_word"
     if outside is not None:

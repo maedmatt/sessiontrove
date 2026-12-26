@@ -14,6 +14,7 @@ from sessiontrove.harness import Harness
 from sessiontrove.records import Session
 from sessiontrove.registry import load_harnesses
 from sessiontrove.scan import scan_archive
+from sessiontrove.text_format import parse_timestamp as parse_timestamp
 
 _SHORT_ID_MIN_LEN = 8
 
@@ -58,19 +59,6 @@ class IndexedSession:
 def native_session_id(session: Session) -> str:
     """Return the agent's own session identifier, falling back to name or archive id."""
     return session.session_id or session.name or session.id or ""
-
-
-def parse_timestamp(value: str | None) -> datetime | None:
-    """Parse an ISO 8601 timestamp into UTC, returning None when absent or invalid."""
-    if not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)
 
 
 def assign_short_ids(sessions: Sequence[Session]) -> list[str]:

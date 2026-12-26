@@ -7,7 +7,7 @@ import math
 import re
 import shlex
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 from typing import Any
 
@@ -80,15 +80,80 @@ def build_snippet(text: str, terms: Sequence[str], *, max_chars: int = 200) -> s
     return snippet
 
 
-def format_timestamp(value: datetime | None, fallback: str | None = None) -> str:
-    """Format a UTC timestamp as ``YYYY-MM-DD HH:MM``, or ``-`` when unknown."""
+def parse_timestamp(value: str | None) -> datetime | None:
+    """Parse an ISO 8601 timestamp into UTC, returning None when absent or invalid."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def format_timestamp(
+    value: datetime | None,
+    fallback: str | None = None,
+    *,
+    tz: tzinfo | None = None,
+) -> str:
+    """Format a timestamp in local time as ``YYYY-MM-DD HH:MM``, or ``-`` if unknown."""
     if value is not None:
-        return value.astimezone(UTC).strftime("%Y-%m-%d %H:%M")
+        return value.astimezone(tz).strftime("%Y-%m-%d %H:%M")
     if fallback:
+        parsed = parse_timestamp(fallback)
+        if parsed is not None:
+            return parsed.astimezone(tz).strftime("%Y-%m-%d %H:%M")
         cleaned = sanitize_line(fallback)
         if cleaned:
             return cleaned[:16]
     return "-"
+
+
+def format_optional_timestamp(
+    raw: str | None, *, tz: tzinfo | None = None
+) -> str | None:
+    """Format a raw message timestamp in local time, or return None when absent."""
+    if not raw:
+        return None
+    parsed = parse_timestamp(raw)
+    if parsed is not None:
+        return parsed.astimezone(tz).strftime("%Y-%m-%d %H:%M")
+    cleaned = sanitize_line(raw)
+    return cleaned[:16] if cleaned else None
+
+
+def format_local_day(value: datetime | None, *, tz: tzinfo | None = None) -> str:
+    """Format a timestamp in local time as ``YYYY-MM-DD``, or ``-`` when unknown."""
+    return value.astimezone(tz).strftime("%Y-%m-%d") if value is not None else "-"
+
+
+def format_timezone_label(
+    values: Sequence[datetime | None] = (), *, tz: tzinfo | None = None
+) -> str:
+    """Return a concise timezone label for local-time output, e.g. ``CET``."""
+    samples = [value.astimezone(tz) for value in values if value is not None]
+    if not samples:
+        samples = [datetime.now(UTC).astimezone(tz)]
+    names: list[str] = []
+    for sample in samples:
+        name = _tz_name_or_offset(sample)
+        if name not in names:
+            names.append(name)
+    return "/".join(names)
+
+
+def _tz_name_or_offset(sample: datetime) -> str:
+    """Return ``tzname()`` for an aware datetime, or ``UTC+HH:MM`` if unnamed."""
+    name = sample.tzname()
+    if name:
+        return name
+    offset = sample.strftime("%z")
+    if len(offset) == 5:
+        return f"UTC{offset[:3]}:{offset[3:]}"
+    return "local"
 
 
 def format_cli_command(

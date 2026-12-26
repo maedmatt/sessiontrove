@@ -26,7 +26,13 @@ from sessiontrove.session_filters import (
     parse_from_option,
 )
 from sessiontrove.session_index import IndexedSession, parse_timestamp
-from sessiontrove.text_format import encode_json, format_cli_command, sanitize_line
+from sessiontrove.text_format import (
+    encode_json,
+    format_cli_command,
+    format_local_day,
+    format_timezone_label,
+    sanitize_line,
+)
 from sessiontrove.turns import count_turns, group_turns
 
 type GroupBy = Literal["agent", "project", "sender"]
@@ -306,8 +312,8 @@ def _next_command(
 
 
 def _format_day(value: datetime | None) -> str:
-    """Format a UTC timestamp as ``YYYY-MM-DD``, or ``-`` when unknown."""
-    return value.astimezone(UTC).strftime("%Y-%m-%d") if value is not None else "-"
+    """Format a timestamp in local time as ``YYYY-MM-DD``, or ``-`` when unknown."""
+    return format_local_day(value)
 
 
 def _print_text(report: _StatsReport) -> None:
@@ -346,12 +352,19 @@ def _print_text(report: _StatsReport) -> None:
             f"{label:<{width}}  {row.sessions:>8}  {row.turns:>6}  "
             f"{row.messages:>8}  {first_s:<10}  {last_s:<10}"
         )
+    stamps = [
+        dt for row in report.shown for dt in (row.first, row.last) if dt is not None
+    ]
+    tz_note = f", times in {format_timezone_label(stamps)}" if stamps else ""
     scope = (
         f"{report.matched_sessions} of {report.total_sessions} sessions"
         if report.matched_sessions < report.total_sessions
         else f"{report.total_sessions} sessions"
     )
-    print(f"Showing {len(report.shown)} of {report.total_groups} groups ({scope}).")
+    print(
+        f"Showing {len(report.shown)} of {report.total_groups} groups "
+        f"({scope}{tz_note})."
+    )
     if report.next_cmd is not None:
         print(f"Next: {report.next_cmd}")
 
