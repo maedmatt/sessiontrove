@@ -606,3 +606,13 @@ def test_opposite_codex_instructions_are_both_shown(
     )
     entries = _context(capsys, tmp_path, "22222222")["entries"]
     assert _names(entries) == ["developer: deny", "developer_instructions"]
+
+
+def test_agent_whose_context_is_not_read_gets_a_note(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An empty answer is not presented as proof that nothing was added."""
+    record = {"type": "user", "content": [{"type": "text", "text": "hi"}]}
+    _write(tmp_path, "grok/sessions/p/grok-66666666/chat_history.jsonl", record)
+    note = _context(capsys, tmp_path, "66666666")["note"]
+    assert note == "Sessiontrove does not read added context for grok."

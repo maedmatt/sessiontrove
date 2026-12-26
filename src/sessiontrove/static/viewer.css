@@ -219,6 +219,10 @@ button:hover { color: var(--text); }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.menu-option .menu-label {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .menu-count { color: var(--faint); }
 .menu-options {
   position: absolute;

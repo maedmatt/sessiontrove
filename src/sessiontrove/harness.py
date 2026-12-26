@@ -174,12 +174,15 @@ class Harness(ABC):
         """Return the texts that the harness added to a session, in file order.
 
         Examples are the system prompt, instruction files, and skill lists. Only
-        what the harness saved can be returned. The default returns nothing.
+        what the harness saved can be returned. The default returns a note that
+        added texts are not read for this harness.
 
         Raises:
           OSError: The session cannot be read.
         """
-        return SessionContext()
+        return SessionContext(
+            note=f"Sessiontrove does not read added context for {self.name}."
+        )
 
     def asset(self, session: Session, filename: str) -> Asset | None:
         """Return the attachment ``filename`` of a session, or None to refuse it.

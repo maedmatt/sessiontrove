@@ -187,17 +187,16 @@ function setUpMenus() {
   const menus = [...document.querySelectorAll(".menu")];
   for (const menu of menus) {
     menu.addEventListener("keydown", handleMenuKey);
-    /* Safari does not focus a clicked button, so relatedTarget can be null. */
-    menu.addEventListener("focusout", (event) => {
-      const next = event.relatedTarget;
-      if (next && !menu.contains(next)) openMenu(menu, false);
+  }
+  /* Not focusout: Safari does not focus a clicked button, so the menu would
+     close before the click arrives. */
+  for (const type of ["pointerdown", "focusin"]) {
+    document.addEventListener(type, (event) => {
+      for (const menu of menus) {
+        if (!menu.contains(event.target)) openMenu(menu, false);
+      }
     });
   }
-  document.addEventListener("pointerdown", (event) => {
-    for (const menu of menus) {
-      if (!menu.contains(event.target)) openMenu(menu, false);
-    }
-  });
 }
 
 function renderFilters() {
@@ -1134,7 +1133,7 @@ async function init() {
     renderSessionList();
   });
   document.addEventListener("keydown", (event) => {
-    if (event.target.closest("input") || event.metaKey || event.ctrlKey) return;
+    if (event.target.closest("input, .menu") || event.metaKey || event.ctrlKey) return;
     if (event.key === "e") toggleExpand();
     if (event.key === "c") toggleContext();
   });
