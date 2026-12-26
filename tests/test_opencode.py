@@ -17,7 +17,6 @@ from sessiontrove.harnesses.opencode import HARNESS
 from sessiontrove.records import (
     AssistantRecord,
     AttachmentPart,
-    CompactionRecord,
     CustomRecord,
     ImagePart,
     Session,
@@ -126,8 +125,8 @@ def test_archives_database_and_storage_json_only(
         assert connection.execute("select id from session").fetchall() == [("ses_1",)]
 
 
-def test_find_discovers_database_and_deduplicates_storage(tmp_path: Path) -> None:
-    """Database sessions take precedence over legacy storage, skipping subagents."""
+def test_find_discovers_database_sessions_and_skips_subagents(tmp_path: Path) -> None:
+    """Top-level database sessions are listed; subagents and legacy storage are not."""
     root = tmp_path / "archive"
     store = root / "mac/opencode"
     db_path = store / "opencode.db"
@@ -176,46 +175,16 @@ def test_find_discovers_database_and_deduplicates_storage(tmp_path: Path) -> Non
             ),
         ],
     )
-    # Duplicate of ses_db in legacy storage: must be skipped.
-    _write_json(
-        store / "storage/session/proj/ses_db.json",
-        {"id": "ses_db", "title": "Older title", "directory": "/old"},
-    )
-    # Duplicate subagent in legacy storage: must also be skipped.
-    _write_json(
-        store / "storage/session/proj/ses_sub.json",
-        {"id": "ses_sub", "parentID": "ses_db", "title": "Sub"},
-    )
-    # Legacy-only session: must be listed.
+    # Legacy JSON files under storage are archived, not read by the viewer.
     _write_json(
         store / "storage/session/proj/ses_legacy.json",
-        {
-            "id": "ses_legacy",
-            "title": "Legacy chat",
-            "directory": "/work/legacy",
-            "time": {"created": 1768000000000},
-        },
-    )
-    _write_json(
-        store / "storage/message/ses_legacy/msg_1.json",
-        {"id": "msg_1", "role": "user", "time": {"created": 1768000000100}},
-    )
-    _write_json(
-        store / "storage/part/msg_1/prt_1.json",
-        {"id": "prt_1", "type": "text", "text": "from storage"},
-    )
-    # Legacy subagent: must be skipped.
-    _write_json(
-        store / "storage/session/proj/ses_legacy_sub.json",
-        {"id": "ses_legacy_sub", "parentID": "ses_legacy", "title": "Child"},
+        {"id": "ses_legacy", "title": "Legacy chat", "directory": "/work/legacy"},
     )
 
     found = scan_archive(root, (HARNESS,))
-    by_sid = {session.session_id: session for session in found}
 
-    assert set(by_sid) == {"ses_db", "ses_legacy"}
-
-    db_session = by_sid["ses_db"]
+    assert [session.session_id for session in found] == ["ses_db"]
+    db_session = found[0]
     assert db_session.id == "opencode:mac/opencode/opencode.db#ses_db"
     assert db_session.agent == "opencode"
     assert db_session.machine == "mac"
@@ -223,13 +192,6 @@ def test_find_discovers_database_and_deduplicates_storage(tmp_path: Path) -> Non
     assert db_session.preview == "hello opencode"
     assert db_session.cwd == "/work/repo"
     assert db_session.started == "2026-01-16T20:36:39.493000+00:00"
-
-    legacy_session = by_sid["ses_legacy"]
-    assert legacy_session.id == "mac/opencode/storage/session/proj/ses_legacy.json"
-    assert legacy_session.title == "Legacy chat"
-    assert legacy_session.preview == "from storage"
-    assert legacy_session.cwd == "/work/legacy"
-    assert legacy_session.started == "2026-01-09T23:06:40+00:00"
 
 
 def test_database_read_never_creates_wal_or_shm(tmp_path: Path) -> None:
@@ -461,14 +423,6 @@ def test_parse_database_maps_messages_tools_errors_and_unknowns(tmp_path: Path) 
                 json.dumps({"type": "step-finish", "reason": "stop", "cost": 0.12}),
             ),
             (
-                "prt_11",
-                "msg_2",
-                "ses_1",
-                1768595799380,
-                1768595799380,
-                json.dumps({"type": "compaction", "summary": "trimmed history"}),
-            ),
-            (
                 "prt_12",
                 "msg_2",
                 "ses_1",
@@ -490,7 +444,6 @@ def test_parse_database_maps_messages_tools_errors_and_unknowns(tmp_path: Path) 
         AssistantRecord,
         ToolResultRecord,
         ToolResultRecord,
-        CompactionRecord,
         CustomRecord,
         UnknownRecord,
         UnknownRecord,
@@ -531,11 +484,7 @@ def test_parse_database_maps_messages_tools_errors_and_unknowns(tmp_path: Path) 
     assert err_result.is_error is True
     assert err_result.parts == (TextPart(text="file not found"),)
 
-    compaction = parsed.records[4]
-    assert isinstance(compaction, CompactionRecord)
-    assert compaction.summary == "trimmed history"
-
-    api_error = parsed.records[5]
+    api_error = parsed.records[4]
     assert isinstance(api_error, CustomRecord)
     assert api_error.custom_type == "APIError"
 
@@ -545,76 +494,18 @@ def test_parse_database_maps_messages_tools_errors_and_unknowns(tmp_path: Path) 
     assert parent_ids == expected_parents
 
 
-def test_parse_legacy_storage_session(tmp_path: Path) -> None:
-    """Legacy JSON files under ``storage`` parse into the same typed records."""
-    storage = tmp_path / "storage"
-    session_file = storage / "session/proj/ses_old.json"
-    _write_json(
-        session_file,
-        {
-            "id": "ses_old",
-            "title": "Old session",
-            "directory": "/work/old",
-            "version": "0.9.0",
-            "time": {"created": 1768000000000, "updated": 1768000005000},
-        },
-    )
-    _write_json(
-        storage / "message/ses_old/msg_2.json",
-        {
-            "id": "msg_2",
-            "role": "assistant",
-            "modelID": "gpt-5",
-            "finish": "stop",
-            "time": {"created": 1768000002000},
-        },
-    )
-    _write_json(
-        storage / "message/ses_old/msg_1.json",
-        {"id": "msg_1", "role": "user", "time": {"created": 1768000001000}},
-    )
-    _write_json(
-        storage / "part/msg_1/prt_1.json",
-        {"id": "prt_1", "type": "text", "text": "first"},
-    )
-    _write_json(
-        storage / "part/msg_2/prt_2.json",
-        {"id": "prt_2", "type": "text", "text": "reply"},
-    )
-
-    parsed = HARNESS.parse(Session(path=session_file))
-
-    assert parsed.session_id == "ses_old"
-    assert parsed.title == "Old session"
-    assert parsed.cwd == "/work/old"
-    assert [type(record) for record in parsed.records] == [UserRecord, AssistantRecord]
-    assert isinstance(parsed.records[0], UserRecord)
-    assert parsed.records[0].parts == (TextPart(text="first"),)
-    assert isinstance(parsed.records[1], AssistantRecord)
-    assert parsed.records[1].model == "gpt-5"
-    assert parsed.records[1].parts == (TextPart(text="reply"),)
-
-
-def test_damaged_database_and_files_are_skipped_or_raise_oserror(
-    tmp_path: Path,
-) -> None:
-    """Damaged stores never break listing, and ``parse`` raises ``OSError``."""
+def test_damaged_database_is_skipped_or_raises_oserror(tmp_path: Path) -> None:
+    """Damaged or missing databases yield nothing on listing and raise ``OSError``."""
     store = tmp_path / "mac/opencode"
     store.mkdir(parents=True)
     bad_db = store / "opencode.db"
     bad_db.write_text("not a sqlite database", encoding="utf-8")
-    bad_json = store / "storage/session/proj/bad.json"
-    bad_json.parent.mkdir(parents=True)
-    bad_json.write_text("{broken", encoding="utf-8")
-    good_json = store / "storage/session/proj/ses_ok.json"
-    _write_json(good_json, {"id": "ses_ok", "title": "Good"})
 
-    found = list(HARNESS.find_sessions(store))
-    assert [session.session_id for session in found] == ["ses_ok"]
+    assert list(HARNESS.find_sessions(store)) == []
 
     with pytest.raises(OSError):
         HARNESS.parse(Session(path=bad_db, key="ses_1"))
     with pytest.raises(OSError):
-        HARNESS.parse(Session(path=bad_json))
+        HARNESS.parse(Session(path=bad_db))
     with pytest.raises(OSError):
         HARNESS.parse(Session(path=tmp_path / "missing.db", key="ses_1"))

@@ -328,54 +328,8 @@ def test_parse_maps_messages_reasoning_tools_images_and_unknowns(
     assert parent_ids == expected_parents
 
 
-def test_parse_supports_anthropic_style_tool_result_and_raises_on_bad_files(
-    tmp_path: Path,
-) -> None:
-    """Anthropic-style ``tool_result`` blocks work; bad files raise ``OSError``."""
-    thread_file = tmp_path / "T-anthropic.json"
-    _write_json(
-        thread_file,
-        {
-            "id": "T-anthropic",
-            "messages": [
-                {
-                    "role": "assistant",
-                    "content": [
-                        {
-                            "type": "tool_use",
-                            "id": "call_9",
-                            "name": "shell_command",
-                            "input": {"command": "echo hi"},
-                        }
-                    ],
-                },
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "tool_result",
-                            "tool_use_id": "call_9",
-                            "is_error": False,
-                            "content": "hi\n",
-                        }
-                    ],
-                },
-            ],
-        },
-    )
-
-    parsed = HARNESS.parse(Session(path=thread_file))
-
-    assert [type(record) for record in parsed.records] == [
-        AssistantRecord,
-        ToolResultRecord,
-    ]
-    result = parsed.records[1]
-    assert isinstance(result, ToolResultRecord)
-    assert result.tool_name == "shell_command"
-    assert result.is_error is False
-    assert result.parts == (TextPart(text="hi\n"),)
-
+def test_parse_raises_on_bad_files(tmp_path: Path) -> None:
+    """Broken, non-thread, and missing files raise ``OSError``."""
     broken = tmp_path / "broken.json"
     broken.write_text("{bad", encoding="utf-8")
     with pytest.raises(OSError):

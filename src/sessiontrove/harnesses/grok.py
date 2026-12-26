@@ -41,16 +41,10 @@ from sessiontrove.harnesses._common import (
 from sessiontrove.records import (
     AssistantRecord,
     CustomRecord,
-    Part,
     Record,
     RecordHeader,
     Session,
-    TextPart,
-    ThinkingPart,
-    ToolCallPart,
-    ToolResultRecord,
     Transcript,
-    UnknownPart,
     UnknownRecord,
 )
 
@@ -328,8 +322,6 @@ def _convert_record(
         ]
     if kind in ("user", "assistant"):
         return _convert_message(kind, record, tool_names, default_model, header, record)
-    if kind in ("tool", "tool_result"):
-        return [_convert_tool_result_record(record, tool_names, header)]
     return [UnknownRecord(header=header, raw=record)]
 
 
@@ -344,91 +336,17 @@ def _convert_message(
     """Return user, assistant, or tool result records for a message object."""
     blocks = list_content_blocks(message.get("content"))
     if role == "assistant":
-        parts = _assistant_parts(message, blocks, tool_names)
+        record_tool_names(blocks, tool_names)
         return [
             AssistantRecord(
                 header=header,
-                parts=tuple(parts),
+                parts=tuple(convert_content_block(block) for block in blocks),
                 model=non_empty_str(message.get("model")) or default_model,
             )
         ]
     if role == "user":
         return convert_user_blocks(blocks, tool_names, header)
     return [UnknownRecord(header=header, raw=raw_record)]
-
-
-def _assistant_parts(
-    message: JsonObject, blocks: list[Any], tool_names: dict[Any, Any]
-) -> list[Part]:
-    """Build parts for an assistant message and record tool call names by id."""
-    parts: list[Part] = []
-    reasoning = message.get("thinking") or message.get("reasoning")
-    if isinstance(reasoning, str) and reasoning:
-        parts.append(ThinkingPart(text=reasoning))
-    record_tool_names(blocks, tool_names)
-    for block in blocks:
-        if isinstance(block, dict) and block.get("type") == "tool_call":
-            tool_names[block.get("id")] = block.get("name")
-        parts.append(_convert_part(block))
-    calls = message.get("tool_calls")
-    if isinstance(calls, list):
-        for call in calls:
-            parts.append(_convert_tool_call(call, tool_names))
-    return parts
-
-
-def _convert_tool_result_record(
-    record: JsonObject, tool_names: dict[Any, Any], header: RecordHeader
-) -> ToolResultRecord:
-    """Return a tool result record for a top-level tool output entry."""
-    call_id = record.get("tool_call_id") or record.get("tool_use_id")
-    tool_name = (
-        non_empty_str(record.get("tool_name"))
-        or non_empty_str(record.get("name"))
-        or tool_names.get(call_id)
-    )
-    content = record.get("content")
-    if isinstance(content, str):
-        parts: tuple[Part, ...] = (TextPart(text=content),)
-    elif isinstance(content, list):
-        parts = tuple(_convert_part(inner) for inner in content)
-    else:
-        parts = ()
-    return ToolResultRecord(
-        header=header,
-        tool_name=tool_name,
-        is_error=bool(record.get("is_error") or record.get("error")),
-        parts=parts,
-    )
-
-
-def _convert_tool_call(call: Any, tool_names: dict[Any, Any]) -> Part:
-    """Return a tool call part for an entry in an OpenAI-style ``tool_calls`` list."""
-    if not isinstance(call, dict):
-        return UnknownPart(raw=call)
-    function = call.get("function")
-    if isinstance(function, dict):
-        name = non_empty_str(function.get("name"))
-        arguments = function.get("arguments")
-    else:
-        name = non_empty_str(call.get("name"))
-        arguments = call.get("arguments") or call.get("input")
-    if call.get("id") and name:
-        tool_names[call["id"]] = name
-    return ToolCallPart(name=name, arguments=arguments)
-
-
-def _convert_part(block: Any) -> Part:
-    """Return the viewer part for one content block of a message."""
-    if isinstance(block, dict):
-        kind = block.get("type")
-        if kind == "reasoning":
-            return ThinkingPart(text=block.get("text"))
-        if kind == "tool_call":
-            return ToolCallPart(
-                name=block.get("name"), arguments=block.get("arguments")
-            )
-    return convert_content_block(block)
 
 
 HARNESS = Grok()

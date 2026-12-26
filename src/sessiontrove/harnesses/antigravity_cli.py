@@ -53,15 +53,10 @@ from sessiontrove.records import (
     UserRecord,
 )
 
-_SUMMARY_COLUMNS = (
-    "conversation_id",
-    "title",
-    "preview",
-    "workspace_uris",
-    "parent_conversation_id",
-    "nesting_depth",
-    "non_top_level",
-    "spawner_conversation_id",
+_SUMMARY_QUERY = (
+    "SELECT conversation_id, title, preview, workspace_uris, "
+    "parent_conversation_id, nesting_depth, non_top_level, spawner_conversation_id "
+    "FROM conversation_summaries"
 )
 
 
@@ -233,49 +228,40 @@ def _read_summaries(
     """Read summary metadata from ``conversation_summaries.db`` in one query."""
     if db_path.is_symlink() or not db_path.is_file():
         return {}
+    query = _SUMMARY_QUERY
+    params: tuple[str, ...] = ()
+    if conversation_id is not None:
+        query += " WHERE conversation_id = ?"
+        params = (conversation_id,)
     try:
         with open_sqlite_readonly(db_path) as connection:
-            columns = {
-                row[1]
-                for row in connection.execute(
-                    "PRAGMA table_info(conversation_summaries)"
-                ).fetchall()
-            }
-            if "conversation_id" not in columns:
-                return {}
-            selected = [col for col in _SUMMARY_COLUMNS if col in columns]
-            query = f"SELECT {', '.join(selected)} FROM conversation_summaries"
-            params: tuple[str, ...] = ()
-            if conversation_id is not None:
-                query += " WHERE conversation_id = ?"
-                params = (conversation_id,)
             rows = connection.execute(query, params).fetchall()
     except sqlite3.Error, OSError:
         return {}
-    return _index_summaries(selected, rows)
-
-
-def _index_summaries(
-    columns: list[str], rows: list[tuple[Any, ...]]
-) -> dict[str, _Summary]:
-    """Build a mapping from conversation id to :class:`_Summary`."""
     summaries: dict[str, _Summary] = {}
-    for row in rows:
-        data = dict(zip(columns, row, strict=True))
-        cid = non_empty_str(data.get("conversation_id"))
+    for (
+        raw_cid,
+        title,
+        preview,
+        workspace_uris,
+        parent_id,
+        nesting,
+        non_top_level,
+        spawner_id,
+    ) in rows:
+        cid = non_empty_str(raw_cid)
         if cid is None:
             continue
-        nesting = data.get("nesting_depth")
         is_subagent = (
-            bool(data.get("non_top_level"))
+            bool(non_top_level)
             or (isinstance(nesting, int) and nesting > 0)
-            or bool(data.get("parent_conversation_id"))
-            or bool(data.get("spawner_conversation_id"))
+            or bool(parent_id)
+            or bool(spawner_id)
         )
         summaries[cid] = _Summary(
-            title=non_empty_str(data.get("title")),
-            preview=str(data.get("preview") or ""),
-            cwd=_first_workspace(data.get("workspace_uris")),
+            title=non_empty_str(title),
+            preview=str(preview or ""),
+            cwd=_first_workspace(workspace_uris),
             is_subagent=is_subagent,
         )
     return summaries

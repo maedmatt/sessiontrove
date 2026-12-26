@@ -1,10 +1,10 @@
 """OpenCode harness.
 
-OpenCode stores its current sessions in ``opencode.db`` (tables ``session``,
-``message``, and ``part`` with JSON in ``data``) and kept older sessions as
-JSON files under ``storage``. Both live under ``$XDG_DATA_HOME/opencode``
-(default ``~/.local/share/opencode``). ``opencode.db`` also contains
-``account`` and ``credential`` tables.
+OpenCode stores its sessions in ``opencode.db`` (tables ``session``,
+``message``, and ``part`` with JSON in ``data``) under
+``$XDG_DATA_HOME/opencode`` (default ``~/.local/share/opencode``).
+``sources()`` also archives legacy JSON files under ``storage``.
+``opencode.db`` also contains ``account`` and ``credential`` tables.
 """
 
 from __future__ import annotations
@@ -17,22 +17,16 @@ from typing import Any
 
 from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._common import (
-    PREVIEW_RECORDS,
     chain_records,
     format_preview,
-    list_files,
-    list_subdirs,
     non_empty_str,
     open_sqlite_readonly,
     parse_json_line,
-    read_json_file,
-    real_dir,
     timestamp_from_ms,
 )
 from sessiontrove.records import (
     AssistantRecord,
     AttachmentPart,
-    CompactionRecord,
     CustomRecord,
     ImagePart,
     Part,
@@ -53,7 +47,6 @@ from sessiontrove.records import (
 _SKIPPED_PART_TYPES = frozenset({"step-start", "step-finish", "patch", "snapshot"})
 
 type _RawPart = tuple[str, Any]
-type _RawMessage = tuple[str, int | float | None, Any, list[_RawPart]]
 
 
 class OpenCode(Harness):
@@ -78,61 +71,84 @@ class OpenCode(Harness):
         )
 
     def find_sessions(self, store_dir: Path) -> Iterator[Session]:
-        db_sessions, seen_ids = _find_database_sessions(store_dir / "opencode.db")
-        yield from db_sessions
-        storage_dir = real_dir(store_dir, "storage")
-        if storage_dir is None:
+        db_path = store_dir / "opencode.db"
+        if db_path.is_symlink() or not db_path.is_file():
             return
-        for path in _list_storage_files(storage_dir):
-            session = _summarize_storage(path, storage_dir, seen_ids)
-            if session is not None:
-                yield session
-
-    def parse(self, session: Session) -> Transcript:
-        if session.path.is_symlink() or not session.path.is_file():
-            raise OSError(f"cannot read {session.path}")
-        if session.key:
-            return _parse_database_session(self.name, session.path, session.key)
-        return _parse_storage_session(self.name, session.path)
-
-
-def _find_database_sessions(db_path: Path) -> tuple[list[Session], set[str]]:
-    """Return top-level sessions from ``opencode.db`` and every session id seen."""
-    if db_path.is_symlink() or not db_path.is_file():
-        return [], set()
-    try:
-        with open_sqlite_readonly(db_path) as connection:
-            rows = connection.execute(
-                "SELECT id, parent_id, directory, title, time_created FROM session"
-            ).fetchall()
-            previews = _read_database_previews(connection)
-    except OSError, sqlite3.Error:
-        return [], set()
-
-    seen_ids: set[str] = set()
-    sessions: list[Session] = []
-    for session_id, parent_id, directory, title, time_created in rows:
-        if not isinstance(session_id, str) or not session_id:
-            continue
-        seen_ids.add(session_id)
-        if parent_id:
-            continue
-        sessions.append(
-            Session(
+        try:
+            with open_sqlite_readonly(db_path) as connection:
+                rows = connection.execute(
+                    "SELECT id, parent_id, directory, title, time_created FROM session"
+                ).fetchall()
+                previews = _read_previews(connection)
+        except OSError, sqlite3.Error:
+            return
+        for session_id, parent_id, directory, title, time_created in rows:
+            if not isinstance(session_id, str) or not session_id or parent_id:
+                continue
+            yield Session(
                 path=db_path,
                 key=session_id,
                 name=session_id,
                 session_id=session_id,
-                title=title or None,
+                title=non_empty_str(title),
                 preview=previews.get(session_id, ""),
                 started=timestamp_from_ms(time_created),
-                cwd=directory or None,
+                cwd=non_empty_str(directory),
             )
+
+    def parse(self, session: Session) -> Transcript:
+        if session.path.is_symlink() or not session.path.is_file() or not session.key:
+            raise OSError(f"cannot read {session.path}")
+        try:
+            with open_sqlite_readonly(session.path) as connection:
+                row = connection.execute(
+                    "SELECT id, directory, title, time_created "
+                    "FROM session WHERE id = ?",
+                    (session.key,),
+                ).fetchone()
+                if row is None:
+                    raise OSError(f"session {session.key} not found in {session.path}")
+                message_rows = connection.execute(
+                    "SELECT id, time_created, data FROM message "
+                    "WHERE session_id = ? ORDER BY time_created, id",
+                    (session.key,),
+                ).fetchall()
+                part_rows = connection.execute(
+                    "SELECT id, message_id, data FROM part "
+                    "WHERE session_id = ? ORDER BY time_created, id",
+                    (session.key,),
+                ).fetchall()
+        except sqlite3.Error as error:
+            raise OSError(f"cannot read {session.path}: {error}") from error
+
+        parts_by_message: dict[str, list[_RawPart]] = {}
+        for part_id, message_id, raw_part in part_rows:
+            parts_by_message.setdefault(str(message_id), []).append(
+                (str(part_id), _decode_json(raw_part))
+            )
+        records: list[Record] = []
+        for msg_id, created_ms, raw_msg in message_rows:
+            msg_key = str(msg_id)
+            records.extend(
+                _convert_message(
+                    msg_key,
+                    created_ms,
+                    _decode_json(raw_msg),
+                    parts_by_message.get(msg_key, []),
+                )
+            )
+        row_id, directory, title, time_created = row
+        return Transcript(
+            agent=self.name,
+            records=chain_records(records),
+            session_id=str(row_id),
+            title=non_empty_str(title),
+            started=timestamp_from_ms(time_created),
+            cwd=non_empty_str(directory),
         )
-    return sessions, seen_ids
 
 
-def _read_database_previews(connection: sqlite3.Connection) -> dict[str, str]:
+def _read_previews(connection: sqlite3.Connection) -> dict[str, str]:
     """Return the first typed user text of each session in ``opencode.db``."""
     rows = connection.execute(
         "SELECT p.session_id, p.data "
@@ -145,180 +161,14 @@ def _read_database_previews(connection: sqlite3.Connection) -> dict[str, str]:
     for session_id, raw_part in rows:
         if not isinstance(session_id, str) or session_id in previews:
             continue
-        preview = _extract_preview(parse_json_line(raw_part) if raw_part else None)
+        part = parse_json_line(raw_part) if raw_part else None
+        if not isinstance(part, dict) or part.get("synthetic") is True:
+            continue
+        text = part.get("text")
+        preview = format_preview(text) if isinstance(text, str) else ""
         if preview:
             previews[session_id] = preview
     return previews
-
-
-def _list_storage_files(storage_dir: Path) -> list[Path]:
-    """Return legacy session JSON files below ``storage/session/<project>/``."""
-    sessions_dir = real_dir(storage_dir, "session")
-    files: list[Path] = []
-    for project in list_subdirs(sessions_dir):
-        files.extend(list_files(project, suffixes=(".json",), recursive=False))
-    return files
-
-
-def _summarize_storage(
-    path: Path, storage_dir: Path, seen_ids: set[str]
-) -> Session | None:
-    """Return the session row of one legacy JSON file, or None to skip it."""
-    record = read_json_file(path)
-    if not isinstance(record, dict):
-        return None
-    session_id = record.get("id")
-    if not isinstance(session_id, str) or not session_id or session_id in seen_ids:
-        return None
-    seen_ids.add(session_id)
-    if record.get("parentID"):
-        return None
-    time_info = record.get("time")
-    created = time_info.get("created") if isinstance(time_info, dict) else None
-    return Session(
-        path=path,
-        name=session_id,
-        session_id=session_id,
-        title=record.get("title") or None,
-        preview=_read_storage_preview(storage_dir, session_id),
-        started=timestamp_from_ms(created),
-        cwd=record.get("directory") or None,
-    )
-
-
-def _read_storage_preview(storage_dir: Path, session_id: str) -> str:
-    """Return the first typed user text from legacy ``storage`` files, or ``""``."""
-    message_dir = real_dir(storage_dir, "message", session_id)
-    for message_path in list_files(message_dir, suffixes=(".json",), recursive=False)[
-        :PREVIEW_RECORDS
-    ]:
-        message = read_json_file(message_path)
-        if not isinstance(message, dict) or message.get("role") != "user":
-            continue
-        message_id = message.get("id")
-        if not isinstance(message_id, str):
-            continue
-        part_dir = real_dir(storage_dir, "part", message_id)
-        for part_path in list_files(part_dir, suffixes=(".json",), recursive=False):
-            preview = _extract_preview(read_json_file(part_path))
-            if preview:
-                return preview
-    return ""
-
-
-def _extract_preview(part: Any) -> str:
-    """Return formatted preview text from a non-synthetic text part, or ``""``."""
-    if not isinstance(part, dict) or part.get("type") != "text":
-        return ""
-    if part.get("synthetic") is True:
-        return ""
-    text = part.get("text")
-    return format_preview(text) if isinstance(text, str) else ""
-
-
-def _parse_database_session(agent: str, db_path: Path, session_id: str) -> Transcript:
-    """Parse one session, its messages, and its parts from ``opencode.db``."""
-    try:
-        with open_sqlite_readonly(db_path) as connection:
-            row = connection.execute(
-                "SELECT id, directory, title, time_created FROM session WHERE id = ?",
-                (session_id,),
-            ).fetchone()
-            if row is None:
-                raise OSError(f"session {session_id} not found in {db_path}")
-            message_rows = connection.execute(
-                "SELECT id, time_created, data FROM message "
-                "WHERE session_id = ? ORDER BY time_created, id",
-                (session_id,),
-            ).fetchall()
-            part_rows = connection.execute(
-                "SELECT id, message_id, data FROM part "
-                "WHERE session_id = ? ORDER BY time_created, id",
-                (session_id,),
-            ).fetchall()
-    except sqlite3.Error as error:
-        raise OSError(f"cannot read {db_path}: {error}") from error
-
-    parts_by_message: dict[str, list[_RawPart]] = {}
-    for part_id, message_id, raw_part in part_rows:
-        parts_by_message.setdefault(str(message_id), []).append(
-            (str(part_id), _decode_json(raw_part))
-        )
-    messages: list[_RawMessage] = [
-        (
-            str(msg_id),
-            created,
-            _decode_json(raw_msg),
-            parts_by_message.get(str(msg_id), []),
-        )
-        for msg_id, created, raw_msg in message_rows
-    ]
-    row_id, directory, title, time_created = row
-    return Transcript(
-        agent=agent,
-        records=_convert_messages(messages),
-        session_id=str(row_id),
-        title=title or None,
-        started=timestamp_from_ms(time_created),
-        cwd=directory or None,
-    )
-
-
-def _parse_storage_session(agent: str, path: Path) -> Transcript:
-    """Parse one legacy session and its messages and parts from ``storage``."""
-    record = read_json_file(path)
-    if not isinstance(record, dict) or not isinstance(record.get("id"), str):
-        raise OSError(f"cannot read session {path}")
-    session_id = record["id"]
-    storage_dir = path.parent.parent.parent
-    message_dir = real_dir(storage_dir, "message", session_id)
-    raw_messages: list[tuple[int | float, str, JsonObject]] = []
-    for message_path in list_files(message_dir, suffixes=(".json",), recursive=False):
-        message = read_json_file(message_path)
-        if not isinstance(message, dict):
-            continue
-        msg_id = str(message.get("id") or message_path.stem)
-        raw_messages.append((_read_created_ms(message, None) or 0, msg_id, message))
-    raw_messages.sort(key=lambda item: (item[0], item[1]))
-    messages: list[_RawMessage] = [
-        (msg_id, created or None, message, _load_storage_parts(storage_dir, msg_id))
-        for created, msg_id, message in raw_messages
-    ]
-    time_info = record.get("time")
-    created_ms = time_info.get("created") if isinstance(time_info, dict) else None
-    return Transcript(
-        agent=agent,
-        records=_convert_messages(messages),
-        session_id=session_id,
-        title=record.get("title") or None,
-        started=timestamp_from_ms(created_ms),
-        cwd=record.get("directory") or None,
-    )
-
-
-def _load_storage_parts(storage_dir: Path, message_id: str) -> list[_RawPart]:
-    """Return ``(part_id, part_data)`` pairs for one legacy message."""
-    part_dir = real_dir(storage_dir, "part", message_id)
-    found: list[_RawPart] = []
-    for part_path in list_files(part_dir, suffixes=(".json",), recursive=False):
-        part = read_json_file(part_path)
-        if part is None:
-            continue
-        part_id = (
-            str(part["id"])
-            if isinstance(part, dict) and part.get("id")
-            else part_path.stem
-        )
-        found.append((part_id, part))
-    return found
-
-
-def _convert_messages(messages: Sequence[_RawMessage]) -> tuple[Record, ...]:
-    """Convert raw OpenCode messages into a linearly chained record tuple."""
-    records: list[Record] = []
-    for msg_id, created_ms, message, parts in messages:
-        records.extend(_convert_message(msg_id, created_ms, message, parts))
-    return chain_records(records)
 
 
 def _convert_message(
@@ -328,7 +178,7 @@ def _convert_message(
     parts: list[_RawPart],
 ) -> list[Record]:
     """Return the viewer records for one OpenCode message and its parts."""
-    timestamp = timestamp_from_ms(_read_created_ms(message, created_ms))
+    timestamp = timestamp_from_ms(created_ms)
     header = RecordHeader(id=msg_id, timestamp=timestamp)
     if not isinstance(message, dict):
         return [UnknownRecord(header=header, raw=message)]
@@ -361,12 +211,18 @@ def _build_assistant_records(
     error = message.get("error")
     records: list[Record] = []
     if parts or error is None:
+        raw_cost = message.get("cost")
+        cost = (
+            raw_cost
+            if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool)
+            else None
+        )
         records.append(
             AssistantRecord(
                 header=header,
                 parts=parts,
-                model=message.get("modelID"),
-                cost=_read_cost(message),
+                model=non_empty_str(message.get("modelID")),
+                cost=cost,
             )
         )
     if error is not None:
@@ -384,7 +240,7 @@ def _build_assistant_records(
 def _collect_parts(
     parts: list[_RawPart], fallback_timestamp: str | None, *, allow_tools: bool
 ) -> tuple[tuple[Part, ...], list[Record]]:
-    """Convert raw parts into message parts and follow-up records."""
+    """Convert raw parts into message parts and follow-up tool-result records."""
     converted: list[Part] = []
     follow_ups: list[Record] = []
     for part_id, part in parts:
@@ -397,17 +253,6 @@ def _collect_parts(
             if result is not None:
                 follow_ups.append(result)
             continue
-        if kind == "compaction" and isinstance(part, dict):
-            summary = part.get("summary") or part.get("text")
-            follow_ups.append(
-                CompactionRecord(
-                    header=RecordHeader(
-                        id=f"{part_id}:compaction", timestamp=fallback_timestamp
-                    ),
-                    summary=summary if isinstance(summary, str) else None,
-                )
-            )
-            continue
         converted.append(_convert_part(part))
     return tuple(converted), follow_ups
 
@@ -419,10 +264,8 @@ def _convert_tool_part(
     state = part.get("state")
     if not isinstance(state, dict):
         return UnknownPart(raw=part), None
-    tool_name = part.get("tool")
     call = ToolCallPart(
-        name=tool_name if isinstance(tool_name, str) else None,
-        arguments=state.get("input"),
+        name=non_empty_str(part.get("tool")), arguments=state.get("input")
     )
     status = state.get("status")
     if status not in ("completed", "error"):
@@ -494,33 +337,9 @@ def _convert_file_part(part: Any) -> Part:
         resolved_mime = non_empty_str(mime) or prefix.removeprefix("data:")
         if resolved_mime.startswith("image/"):
             return ImagePart(
-                mime_type=resolved_mime,
-                data=data,
-                name=non_empty_str(filename),
+                mime_type=resolved_mime, data=data, name=non_empty_str(filename)
             )
-    return AttachmentPart(
-        name=non_empty_str(filename),
-        mime_type=non_empty_str(mime),
-    )
-
-
-def _read_cost(message: JsonObject) -> float | None:
-    """Return the total cost of an assistant message, or None."""
-    cost = message.get("cost")
-    if isinstance(cost, (int, float)) and not isinstance(cost, bool):
-        return cost
-    return None
-
-
-def _read_created_ms(message: Any, fallback: int | float | None) -> int | float | None:
-    """Return the creation time in milliseconds from a message dict or fallback."""
-    if isinstance(message, dict):
-        time_info = message.get("time")
-        if isinstance(time_info, dict) and isinstance(
-            time_info.get("created"), (int, float)
-        ):
-            return time_info["created"]
-    return fallback
+    return AttachmentPart(name=non_empty_str(filename), mime_type=non_empty_str(mime))
 
 
 def _decode_json(raw: Any) -> Any:

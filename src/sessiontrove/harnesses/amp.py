@@ -21,7 +21,6 @@ from typing import Any
 from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._blocks import (
     convert_content_block,
-    convert_tool_result_block,
     convert_user_blocks,
     list_content_blocks,
     record_tool_names,
@@ -45,6 +44,7 @@ from sessiontrove.records import (
     TextPart,
     ToolResultRecord,
     Transcript,
+    UnknownPart,
     UnknownRecord,
 )
 
@@ -212,17 +212,19 @@ def _convert_tool_result(
     block: JsonObject, tool_names: Mapping[Any, Any], header: RecordHeader
 ) -> ToolResultRecord:
     """Return a tool-result record for an Amp ``tool_result`` content block."""
+    tool_name = non_empty_str(tool_names.get(block.get("toolUseID")))
     run = block.get("run")
-    if isinstance(run, dict):
-        call_id = block.get("toolUseID") or block.get("tool_use_id")
-        parts, is_error = _convert_run_result(run)
+    if not isinstance(run, dict):
         return ToolResultRecord(
             header=header,
-            tool_name=non_empty_str(tool_names.get(call_id)),
-            is_error=is_error,
-            parts=parts,
+            tool_name=tool_name,
+            is_error=False,
+            parts=(UnknownPart(raw=block),),
         )
-    return convert_tool_result_block(block, tool_names, header)
+    parts, is_error = _convert_run_result(run)
+    return ToolResultRecord(
+        header=header, tool_name=tool_name, is_error=is_error, parts=parts
+    )
 
 
 def _convert_run_result(run: JsonObject) -> tuple[tuple[Part, ...], bool]:

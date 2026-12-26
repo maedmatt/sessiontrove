@@ -323,7 +323,7 @@ def test_parse_agent_host_transcript_converts_messages_tools_and_unknowns(
     assert unknown_line.raw == "broken line"
 
 
-def test_parse_legacy_chat_history_converts_system_synthetic_and_tools(
+def test_parse_legacy_chat_history_converts_system_synthetic_and_messages(
     tmp_path: Path,
 ) -> None:
     """Legacy ``chat_history.jsonl`` files use ``summary.json`` and convert turns."""
@@ -335,9 +335,7 @@ def test_parse_legacy_chat_history_converts_system_synthetic_and_tools(
             "info": {"id": "s2", "cwd": "/work/legacy"},
             "session_summary": "Legacy run",
             "created_at": "2026-12-01T10:00:00Z",
-            "updated_at": "2026-12-01T10:05:00Z",
             "current_model_id": "grok-4",
-            "chat_format_version": 1,
         },
     )
     _write_lines(
@@ -350,23 +348,7 @@ def test_parse_legacy_chat_history_converts_system_synthetic_and_tools(
                 "content": [{"type": "text", "text": "reminder"}],
             },
             {"type": "user", "content": [{"type": "text", "text": "run tests"}]},
-            {
-                "type": "assistant",
-                "reasoning": "running pytest",
-                "content": "Checking.",
-                "tool_calls": [
-                    {
-                        "id": "tc_1",
-                        "function": {"name": "Bash", "arguments": '{"cmd":"pytest"}'},
-                    }
-                ],
-            },
-            {
-                "type": "tool",
-                "tool_call_id": "tc_1",
-                "is_error": True,
-                "content": "failed",
-            },
+            {"type": "assistant", "content": [{"type": "text", "text": "Checking."}]},
         ],
     )
 
@@ -380,9 +362,8 @@ def test_parse_legacy_chat_history_converts_system_synthetic_and_tools(
         CustomRecord,
         UserRecord,
         AssistantRecord,
-        ToolResultRecord,
     ]
-    sys_rec, synth_rec, user_rec, assistant_rec, tool_rec = parsed.records
+    sys_rec, synth_rec, user_rec, assistant_rec = parsed.records
     assert isinstance(sys_rec, CustomRecord) and sys_rec.custom_type == "system"
     assert (
         isinstance(synth_rec, CustomRecord)
@@ -391,15 +372,7 @@ def test_parse_legacy_chat_history_converts_system_synthetic_and_tools(
     assert isinstance(user_rec, UserRecord)
     assert isinstance(assistant_rec, AssistantRecord)
     assert assistant_rec.model == "grok-4"
-    assert assistant_rec.parts == (
-        ThinkingPart(text="running pytest"),
-        TextPart(text="Checking."),
-        ToolCallPart(name="Bash", arguments='{"cmd":"pytest"}'),
-    )
-    assert isinstance(tool_rec, ToolResultRecord)
-    assert tool_rec.tool_name == "Bash"
-    assert tool_rec.is_error is True
-    assert tool_rec.parts == (TextPart(text="failed"),)
+    assert assistant_rec.parts == (TextPart(text="Checking."),)
 
 
 def test_parse_raises_os_error_for_missing_file(tmp_path: Path) -> None:
