@@ -129,7 +129,7 @@ def run_search(
         groups=groups,
         shown=shown,
         more_commands=more_commands,
-        substring_fallback=result.matched_substring_fallback,
+        prefix_fallback=result.matched_prefix_fallback,
         other_scopes=result.other_scopes,
         project_note=loaded.project_note,
         outside=outside,

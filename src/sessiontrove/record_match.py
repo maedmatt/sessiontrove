@@ -57,7 +57,7 @@ def count_other_scopes(
     check_tools: bool,
     check_reasoning: bool,
 ) -> tuple[int, int, int, int]:
-    """Count turns matching ``query`` in tools and/or reasoning (whole and sub)."""
+    """Count turns matching ``query`` in tools and/or reasoning (whole and prefix)."""
     tools_whole = tools_sub = reasoning_whole = reasoning_sub = 0
     for turn in turns:
         if check_tools:
@@ -147,7 +147,7 @@ def _match_assistant_record(
 
 
 def _turn_tools_match_level(records: Sequence[Record], query: CompiledQuery) -> int:
-    """Return 2 on whole-word tool match, 1 on substring match, else 0."""
+    """Return 2 on whole-word tool match, 1 on word-prefix match, else 0."""
     level = 0
     for record in records:
         for text in _record_tool_texts(record):
@@ -172,7 +172,7 @@ def _record_tool_texts(record: Record) -> list[str]:
 
 
 def _turn_reasoning_match_level(records: Sequence[Record], query: CompiledQuery) -> int:
-    """Return 2 on whole-word reasoning match, 1 on substring match, else 0."""
+    """Return 2 on whole-word reasoning match, 1 on word-prefix match, else 0."""
     level = 0
     for record in records:
         if not isinstance(record, AssistantRecord):

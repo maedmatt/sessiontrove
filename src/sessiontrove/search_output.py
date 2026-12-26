@@ -36,7 +36,7 @@ class SearchReport:
     groups: tuple[SessionHitGroup, ...]
     shown: tuple[SearchHit, ...]
     more_commands: dict[str, str]
-    substring_fallback: bool
+    prefix_fallback: bool
     other_scopes: OtherScopeCounts | None
     project_note: ProjectMatchNote | None
     outside: OutsideHint | None
@@ -50,10 +50,10 @@ def print_search_text(report: SearchReport) -> None:
         _print_no_matches(report)
         return
 
-    if report.substring_fallback and report.text is not None:
+    if report.prefix_fallback and report.text is not None:
         print(
             f"No whole-word matches for {sanitize_line(report.text)!r}; "
-            "showing matches inside longer words."
+            "showing matches at the start of longer words."
         )
 
     for group in report.groups:
@@ -186,9 +186,7 @@ def _attach_optional_json_fields(payload: dict[str, Any], report: SearchReport) 
     if parsed_dts:
         payload["timezone"] = format_timezone_label(parsed_dts)
     if report.text is not None and report.shown:
-        payload["match_mode"] = (
-            "substring" if report.substring_fallback else "whole_word"
-        )
+        payload["match_mode"] = "prefix" if report.prefix_fallback else "whole_word"
     other_dict = _other_scopes_dict(report)
     if other_dict:
         payload["other_scopes"] = other_dict

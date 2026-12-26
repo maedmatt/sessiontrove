@@ -1,4 +1,4 @@
-"""Query parsing, whole-word/substring matching, and snippet building."""
+"""Query parsing, whole-word and word-prefix matching, and snippet building."""
 
 from __future__ import annotations
 
@@ -17,10 +17,11 @@ _MAX_MATCH_WINDOWS = 8
 
 @dataclass(frozen=True, slots=True)
 class CompiledQuery:
-    """Parsed search query with precompiled whole-word patterns."""
+    """Parsed search query with precompiled whole-word and word-prefix patterns."""
 
     terms: tuple[str, ...]
     word_patterns: tuple[re.Pattern[str], ...]
+    prefix_patterns: tuple[re.Pattern[str], ...] = ()
 
     @property
     def is_empty(self) -> bool:
@@ -48,15 +49,24 @@ def parse_search_query(text: str) -> tuple[str, ...]:
 def compile_query(terms: Sequence[str]) -> CompiledQuery:
     """Compile lowercased ``terms`` into a :class:`CompiledQuery`."""
     cleaned = tuple(term.lower() for term in terms if term)
-    patterns = tuple(_build_word_pattern(term) for term in cleaned)
-    return CompiledQuery(terms=cleaned, word_patterns=patterns)
+    word_patterns = tuple(
+        _build_word_pattern(term, whole_word=True) for term in cleaned
+    )
+    prefix_patterns = tuple(
+        _build_word_pattern(term, whole_word=False) for term in cleaned
+    )
+    return CompiledQuery(
+        terms=cleaned,
+        word_patterns=word_patterns,
+        prefix_patterns=prefix_patterns,
+    )
 
 
-def _build_word_pattern(term: str) -> re.Pattern[str]:
-    """Build a case-insensitive whole-word regex for one lowercased term."""
+def _build_word_pattern(term: str, *, whole_word: bool) -> re.Pattern[str]:
+    """Build a whole-word or word-prefix regex for one lowercased term."""
     escaped = re.escape(term)
     prefix = r"(?<!\w)" if _WORD_CHAR_RE.match(term[0]) else ""
-    suffix = r"(?!\w)" if _WORD_CHAR_RE.match(term[-1]) else ""
+    suffix = r"(?!\w)" if whole_word and _WORD_CHAR_RE.match(term[-1]) else ""
     return re.compile(f"{prefix}{escaped}{suffix}")
 
 
@@ -69,19 +79,8 @@ def matches_query(text: str, query: CompiledQuery, *, whole_word: bool = True) -
     lowered = text.lower()
     if not all(term in lowered for term in query.terms):
         return False
-    if not whole_word:
-        return True
-    return all(pattern.search(lowered) is not None for pattern in query.word_patterns)
-
-
-def contains_all(text: str, terms: tuple[str, ...]) -> bool:
-    """Return whether ``text`` contains every lowercased term as a substring."""
-    if not text:
-        return False
-    if not terms:
-        return True
-    lowered = text.lower()
-    return all(term in lowered for term in terms)
+    patterns = query.word_patterns if whole_word else query.prefix_patterns
+    return all(pattern.search(lowered) is not None for pattern in patterns)
 
 
 def find_match_spans(
@@ -91,17 +90,10 @@ def find_match_spans(
     if not text or query.is_empty:
         return []
     lowered = text.lower()
+    patterns = query.word_patterns if whole_word else query.prefix_patterns
     spans: list[tuple[int, int]] = []
-    if whole_word:
-        for pattern in query.word_patterns:
-            spans.extend((m.start(), m.end()) for m in pattern.finditer(lowered))
-    else:
-        for term in query.terms:
-            start = 0
-            step = len(term)
-            while (pos := lowered.find(term, start)) >= 0:
-                spans.append((pos, pos + step))
-                start = pos + step
+    for pattern in patterns:
+        spans.extend((m.start(), m.end()) for m in pattern.finditer(lowered))
     spans.sort()
     return spans
 
@@ -143,17 +135,12 @@ def _first_match_offset(cleaned: str, query: CompiledQuery, *, whole_word: bool)
     if query.is_empty:
         return 0
     lowered = cleaned.lower()
-    positions: list[int] = []
-    if whole_word:
-        for pattern in query.word_patterns:
-            found = pattern.search(lowered)
-            if found is not None:
-                positions.append(found.start())
-    else:
-        for term in query.terms:
-            pos = lowered.find(term)
-            if pos >= 0:
-                positions.append(pos)
+    patterns = query.word_patterns if whole_word else query.prefix_patterns
+    positions = [
+        found.start()
+        for pattern in patterns
+        if (found := pattern.search(lowered)) is not None
+    ]
     return min(positions) if positions else 0
 
 

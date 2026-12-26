@@ -107,7 +107,7 @@ def run_show(
         for turn in selected
         if (item := render_turn(turn, render_options)) is not None
     ]
-    substring_fallback = False
+    prefix_fallback = False
     if match_terms and not any(item.blocks for item in rendered_all):
         fallback_options = RenderOptions(
             include_tools=include_tools,
@@ -125,7 +125,7 @@ def run_show(
         if any(item.blocks for item in fallback_rendered):
             render_options = fallback_options
             rendered_all = fallback_rendered
-            substring_fallback = True
+            prefix_fallback = True
     config = ShowConfig(
         explicit_archive=explicit_archive,
         turn_range=turn_range,
@@ -154,7 +154,7 @@ def run_show(
                     total_turns,
                     candidate,
                     match_text=match,
-                    substring_fallback=substring_fallback,
+                    prefix_fallback=prefix_fallback,
                     omitted_items=omitted_items,
                     tz_label=tz_label,
                 )
@@ -164,7 +164,7 @@ def run_show(
             candidate,
             total_turns=total_turns,
             config=config,
-            substring_fallback=substring_fallback,
+            prefix_fallback=prefix_fallback,
             omitted_items=omitted_items,
             omitted_tools=omitted_tools,
         )
@@ -267,7 +267,7 @@ def _render_full_text(
     *,
     total_turns: int,
     config: ShowConfig,
-    substring_fallback: bool,
+    prefix_fallback: bool,
     omitted_items: int,
     omitted_tools: int,
 ) -> str:
@@ -283,10 +283,11 @@ def _render_full_text(
             )
         )
         return "\n\n".join(parts)
-    if substring_fallback and config.match_text is not None:
+    if prefix_fallback and config.match_text is not None:
         query = sanitize_line(config.match_text)
         parts.append(
-            f"No whole-word matches for {query!r}; showing matches inside longer words."
+            f"No whole-word matches for {query!r}; "
+            "showing matches at the start of longer words."
         )
     parts.extend(format_turn_text(turn) for turn in bounded.turns)
     if config.match_text is not None:
@@ -339,7 +340,7 @@ def _build_json_payload(
     bounded: BoundedOutput,
     *,
     match_text: str | None,
-    substring_fallback: bool,
+    prefix_fallback: bool,
     omitted_items: int,
     tz_label: str | None,
 ) -> dict[str, Any]:
@@ -363,6 +364,6 @@ def _build_json_payload(
     if match_text is not None:
         payload["match"] = match_text
         if bounded.turns:
-            payload["match_mode"] = "substring" if substring_fallback else "whole_word"
+            payload["match_mode"] = "prefix" if prefix_fallback else "whole_word"
         payload["omitted_items"] = omitted_items
     return payload

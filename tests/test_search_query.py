@@ -23,37 +23,48 @@ def test_parse_search_query_splits_words_and_phrases() -> None:
         parse_search_query('  ""  ')
 
 
-def test_matches_query_distinguishes_whole_words_from_substrings() -> None:
-    """Whole-word mode rejects ``localhost`` for ``host`` and ``password``."""
+def test_matches_query_distinguishes_whole_words_from_word_prefixes() -> None:
+    """Fallback matches word starts (deploy finds deployed) without mid-word noise."""
+    deploy = compile_query(("deploy",))
+    assert matches_query("run deploy now", deploy, whole_word=True)
+    assert not matches_query("service deployed cleanly", deploy, whole_word=True)
+    assert matches_query("service deployed cleanly", deploy, whole_word=False)
+    assert not matches_query("redeploy soon", deploy, whole_word=False)
+
+    rust = compile_query(("rust",))
+    assert not matches_query("do not trust that", rust, whole_word=True)
+    assert not matches_query("do not trust that", rust, whole_word=False)
+    assert not matches_query("frustrated user", rust, whole_word=False)
+    assert matches_query("run rustc check", rust, whole_word=False)
+
     host = compile_query(("host",))
     assert matches_query("the host is up", host, whole_word=True)
     assert matches_query("connect to host:8080", host, whole_word=True)
     assert not matches_query("http://localhost:3111", host, whole_word=True)
-    assert matches_query("http://localhost:3111", host, whole_word=False)
-
-    word = compile_query(("word",))
-    assert not matches_query("[sudo] password:", word, whole_word=True)
-    assert matches_query("pick one word.", word, whole_word=True)
+    assert not matches_query("http://localhost:3111", host, whole_word=False)
 
     dotted = compile_query(("settings.json",))
     assert matches_query("edit shared/pi/settings.json now", dotted, whole_word=True)
     assert not matches_query("mysettings.json", dotted, whole_word=True)
+    assert not matches_query("mysettings.json", dotted, whole_word=False)
 
     flag = compile_query(("--tools",))
     assert matches_query("pass --tools here", flag, whole_word=True)
     assert not matches_query("pass --toolset here", flag, whole_word=True)
+    assert matches_query("pass --toolset here", flag, whole_word=False)
 
 
 def test_find_match_spans_and_snippet_prefer_whole_word_location() -> None:
-    """Snippet centering anchors on the whole-word match over an earlier substring."""
-    query = compile_query(("host",))
-    text = "localhost " + ("filler " * 40) + "target host ready" + (" tail" * 30)
+    """Snippet centering anchors on the whole-word match over an earlier prefix."""
+    query = compile_query(("deploy",))
+    text = "deployed " + ("filler " * 40) + "target deploy ready" + (" tail" * 30)
 
     assert find_match_spans(text, query, whole_word=True) == [
-        (text.index("target host") + 7, text.index("target host") + 11)
+        (text.index("target deploy") + 7, text.index("target deploy") + 13)
     ]
+    assert len(find_match_spans(text, query, whole_word=False)) == 2
     snippet = build_query_snippet(text, query, whole_word=True, max_chars=80)
-    assert "target host ready" in snippet
+    assert "target deploy ready" in snippet
 
 
 def test_extract_match_windows_joins_close_matches_and_names_omitted_chars() -> None:

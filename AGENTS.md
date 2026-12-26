@@ -26,9 +26,9 @@ Sessiontrove copies the session files of coding-agent harnesses into a private a
 - `src/sessiontrove/project_filter.py`: exact-folder-first, wildcard, path-prefix, and substring matching for `--project`, plus sibling-folder notices.
 - `src/sessiontrove/session_filters.py`: `SessionFilter`, `--since`/`--from`/`--project` filtering, and archive loading.
 - `src/sessiontrove/filter_hints.py`: zero-match diagnostics describing sessions just outside active filters.
-- `src/sessiontrove/search_query.py`: query parsing, whole-word and substring matching, match-centered snippets, and `show --match` context-window excerpting.
+- `src/sessiontrove/search_query.py`: query parsing, whole-word and word-prefix matching, match-centered snippets, and `show --match` context-window excerpting.
 - `src/sessiontrove/record_match.py`: record-level text extraction, record matching, and excluded-scope turn counting.
-- `src/sessiontrove/search_engine.py`: parallel single-pass search (whole-word first, automatic substring fallback, zero-match tool/reasoning counts, and 3-per-session capping).
+- `src/sessiontrove/search_engine.py`: parallel single-pass search (whole-word first, automatic word-prefix fallback, zero-match tool/reasoning counts, and 3-per-session capping).
 - `src/sessiontrove/search_output.py`: plain-text and JSON output formatters for `search`.
 - `src/sessiontrove/stats_engine.py`: parallel session, turn, message, and activity aggregation for `stats`.
 - `src/sessiontrove/turn_render.py`: sanitized, bounded rendering of turns, message timestamps, tools, reasoning, images, attachments, `--from`, and `--match`.

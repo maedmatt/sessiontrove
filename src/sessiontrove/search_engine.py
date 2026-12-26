@@ -22,7 +22,6 @@ from sessiontrove.search_query import (
     CompiledQuery,
     build_query_snippet,
     compile_query,
-    contains_all,
     parse_search_query,
 )
 from sessiontrove.session_index import IndexedSession, parse_session_records
@@ -40,7 +39,6 @@ __all__ = [
     "SearchResult",
     "SessionHitGroup",
     "cap_hits_per_session",
-    "contains_all",
     "join_text_parts",
     "parse_search_query",
     "search_sessions",
@@ -77,7 +75,7 @@ class SearchResult:
     """Search hits, fallback flag, and zero-match counts in other scopes."""
 
     hits: tuple[SearchHit, ...]
-    matched_substring_fallback: bool = False
+    matched_prefix_fallback: bool = False
     other_scopes: OtherScopeCounts | None = None
 
 
@@ -157,7 +155,7 @@ def search_sessions(
     include_reasoning: bool = False,
     from_filter: tuple[Author, str | None] | None = None,
 ) -> SearchResult:
-    """Search ``items`` whole-word first, falling back to substrings if empty."""
+    """Search ``items`` whole-word first, falling back to word prefixes if empty."""
     query = compile_query(terms)
     worker = partial(
         _search_batch,
@@ -175,19 +173,19 @@ def search_sessions(
     )
     raw_hits = [hit for outcome in outcomes for hit in outcome.hits]
     if query.is_empty:
-        return SearchResult(hits=tuple(raw_hits), matched_substring_fallback=False)
+        return SearchResult(hits=tuple(raw_hits), matched_prefix_fallback=False)
     whole_hits = tuple(hit for hit in raw_hits if hit.whole_word)
     if whole_hits:
-        return SearchResult(hits=whole_hits, matched_substring_fallback=False)
+        return SearchResult(hits=whole_hits, matched_prefix_fallback=False)
     if raw_hits:
-        return SearchResult(hits=tuple(raw_hits), matched_substring_fallback=True)
+        return SearchResult(hits=tuple(raw_hits), matched_prefix_fallback=True)
     other = _merge_other_scopes(
         outcomes,
         include_tools=include_tools,
         include_reasoning=include_reasoning,
         from_filter=from_filter,
     )
-    return SearchResult(hits=(), matched_substring_fallback=False, other_scopes=other)
+    return SearchResult(hits=(), matched_prefix_fallback=False, other_scopes=other)
 
 
 def _merge_other_scopes(
@@ -310,7 +308,7 @@ def _match_turn(
     *,
     collect_fallback: bool,
 ) -> SearchHit | None:
-    """Return the first whole-word hit in a turn, else the first substring hit."""
+    """Return the first whole-word hit in a turn, else the first word-prefix hit."""
     fallback_hit: SearchHit | None = None
     for record in records:
         matched = match_record(
