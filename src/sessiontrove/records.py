@@ -122,6 +122,11 @@ _COMPACTION_FIELDS = (
     ("tokens_before", _clean_opt_int),
 )
 _CUSTOM_FIELDS = (("custom_type", _clean_opt_str),)
+_CONTEXT_FIELDS = (
+    ("name", _clean_str),
+    ("text", _clean_str),
+    ("timestamp", _clean_timestamp),
+)
 _TRANSCRIPT_FIELDS = (
     ("agent", _clean_str),
     ("id", _clean_opt_str),
@@ -408,6 +413,20 @@ class Transcript:
 
     def __post_init__(self) -> None:
         _set_normalized(self, _TRANSCRIPT_FIELDS)
+
+
+@dataclass(frozen=True, slots=True)
+class ContextItem:
+    """One text that the harness, not a person, added to a conversation."""
+
+    name: str
+    """What the text is, such as ``system prompt`` or ``instructions: PATH``."""
+
+    text: str
+    timestamp: str | None = None
+
+    def __post_init__(self) -> None:
+        _set_normalized(self, _CONTEXT_FIELDS)
 
 
 _WIRE_TAGS: dict[type, tuple[str, str]] = {

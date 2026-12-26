@@ -632,6 +632,26 @@ def test_non_finite_floats_are_serialized_as_json_null(tmp_path: Path) -> None:
         thread.join()
 
 
+def test_serves_the_context_of_a_session(tmp_path: Path) -> None:
+    """``/api/context`` returns full texts, and unknown sessions are not found."""
+    path = tmp_path / "laptop/pi/sessions/p/ctx.jsonl"
+    path.parent.mkdir(parents=True)
+    header = {"type": "session", "id": "ctx", "timestamp": "2026-12-18T10:00:00Z"}
+    system = {"role": "system", "content": "be kind"}
+    message = {"type": "message", "id": "s", "message": system}
+    path.write_text(f"{json.dumps(header)}\n{json.dumps(message)}\n")
+    with run_server(tmp_path) as server:
+        session_id = quote(json.loads(get(server, "/api/sessions")[2])[0]["id"])
+        status, _, body = get(server, f"/api/context?id={session_id}")
+        [entry] = json.loads(body)
+        assert status == 200
+        assert (entry["name"], entry["texts"][0]["text"]) == (
+            "system prompt",
+            "be kind",
+        )
+        assert get(server, "/api/context?id=unknown")[0] == 404
+
+
 def test_deeply_nested_record_returns_an_error_response(tmp_path: Path) -> None:
     """A record too deep to encode answers with HTTP 500 instead of no response."""
     path = tmp_path / "laptop/pi/sessions/p/deep.jsonl"
@@ -1090,6 +1110,17 @@ for (const session of cyclicSessions) {
   sandbox.segmentsFrom(session, roots);
   sandbox.segmentsFrom(session, [session.records[0].id]);
 }
+
+// The context view shows a summary line and every version of a text.
+sandbox.renderContext([
+  {
+    name: "system prompt", chars: 1200, times: 3, versions: 2,
+    texts: [{ text: "one", times: 2 }, { text: "two", times: 1 }],
+  },
+]);
+const contextText = collectText(byId.get("conversation"));
+assert.match(contextText, /system prompt \(1,200 chars, saved 3x, 2 versions\)/);
+assert.match(contextText, /one.*two/);
 """
     result = subprocess.run(
         [node, "-e", harness, viewer_js],

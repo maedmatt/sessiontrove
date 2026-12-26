@@ -588,6 +588,11 @@ pre.raw {
   overflow-y: auto;
 }
 
+.context-note, .context-version {
+  color: var(--faint);
+  font-size: 11px;
+}
+
 img.attachment {
   display: block;
   margin: 6px 0;

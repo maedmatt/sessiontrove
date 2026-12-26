@@ -9,9 +9,9 @@ module of that package.
 
 The interface has two sides. :meth:`Harness.sources` names the files that the
 ``archive`` command copies. :meth:`Harness.find_sessions`,
-:meth:`Harness.store_dirs`, :meth:`Harness.parse`, and :meth:`Harness.asset`
-read archived sessions for the viewer. The reading side has defaults, so a
-harness that the viewer cannot read implements ``sources`` only.
+:meth:`Harness.store_dirs`, :meth:`Harness.parse`, :meth:`Harness.context`, and
+:meth:`Harness.asset` read archived sessions for the viewer. The reading side has
+defaults, so a harness that the viewer cannot read implements ``sources`` only.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from sessiontrove.records import Session, Transcript
+from sessiontrove.records import ContextItem, Session, Transcript
 
 JsonObject = dict[str, Any]
 """A JSON object read from a harness file."""
@@ -169,6 +169,17 @@ class Harness(ABC):
             f"{type(self).__name__} returns sessions from find_sessions() and "
             "must implement parse()."
         )
+
+    def context(self, session: Session) -> Sequence[ContextItem]:
+        """Return the texts that the harness added to a session, in file order.
+
+        Examples are the system prompt, instruction files, and skill lists. Only
+        what the harness saved can be returned. The default returns nothing.
+
+        Raises:
+          OSError: The session cannot be read.
+        """
+        return ()
 
     def asset(self, session: Session, filename: str) -> Asset | None:
         """Return the attachment ``filename`` of a session, or None to refuse it.

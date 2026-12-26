@@ -11,6 +11,7 @@ takes reasoning and tool calls from ``response_item``.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Generator, Iterator, Sequence
 from compression import zstd
 from contextlib import contextmanager
@@ -24,6 +25,7 @@ from sessiontrove.harnesses._common import (
     READER_ERRORS,
     chain_records,
     format_preview,
+    format_tool_definitions,
     iter_head_records,
     iter_json_lines,
     iter_sessions,
@@ -37,6 +39,7 @@ from sessiontrove.records import (
     AssistantRecord,
     Author,
     CompactionRecord,
+    ContextItem,
     CustomRecord,
     ModelChangeRecord,
     Part,
@@ -60,6 +63,9 @@ _ROLLOUT_SUFFIXES = (".jsonl", ".jsonl.zst")
 _OLDER_COPY_NOTE = (
     "The newest archived copy of this session is damaged. This is the other copy."
 )
+# Messages with the role ``user`` that Codex itself writes.
+_ADDED_PREFIXES = ("# AGENTS.md", "<environment_context", "<user_instructions")
+_LEADING_TAG_RE = re.compile(r"\s*<([A-Za-z][\w-]{0,60})")
 _ROLLOUT_DIRS = ("sessions", "archived_sessions")
 _SKIPPED_EVENTS = frozenset(
     {
@@ -138,6 +144,15 @@ class Codex(Harness):
                 raise
             return self._parse_rollout(session, sibling, _OLDER_COPY_NOTE)
 
+    def context(self, session: Session) -> Sequence[ContextItem]:
+        try:
+            return _read_context(session.path)
+        except OSError:
+            sibling = _find_sibling(session.path)
+            if sibling is None or not _is_same_session(sibling, session):
+                raise
+            return _read_context(sibling)
+
     # Private methods.
 
     def _parse_rollout(
@@ -193,6 +208,56 @@ class Codex(Harness):
             cwd=cwd,
             note=note,
         )
+
+
+def _read_context(path: Path) -> list[ContextItem]:
+    """Return the base instructions and the messages that Codex itself added."""
+    items: list[ContextItem] = []
+    with _open_rollout(path) as handle:
+        for _, _, record in iter_json_lines(handle):
+            payload = record.get("payload") if record is not None else None
+            if record is None or not isinstance(payload, dict):
+                continue
+            timestamp = non_empty_str(record.get("timestamp"))
+            items.extend(
+                ContextItem(name, text, timestamp)
+                for name, text in _read_context_texts(record.get("type"), payload)
+            )
+    return items
+
+
+def _read_context_texts(kind: Any, payload: JsonObject) -> list[tuple[str, str]]:
+    """Return ``(name, text)`` for each text that a rollout item adds."""
+    if kind == "session_meta":
+        base = payload.get("base_instructions")
+        text = base.get("text") if isinstance(base, dict) else base
+        prompt = [("base instructions", text)] if isinstance(text, str) else []
+        return prompt + format_tool_definitions(payload.get("dynamic_tools"))
+    role = payload.get("role")
+    content = payload.get("content")
+    if payload.get("type") != "message" or not isinstance(content, list):
+        return []
+    texts = [
+        block["text"]
+        for block in content
+        if isinstance(block, dict) and isinstance(block.get("text"), str)
+    ]
+    if role in ("developer", "system"):
+        return [(f"{role}: {_read_tag(text) or 'message'}", text) for text in texts]
+    if role != "user":
+        return []
+    return [
+        (_read_tag(text) or "AGENTS.md", text)
+        for text in texts
+        if text.lstrip().startswith(_ADDED_PREFIXES)
+        or classify_text(text)[0] == "system"
+    ]
+
+
+def _read_tag(text: str) -> str | None:
+    """Return the name of the tag that ``text`` starts with, if any."""
+    match = _LEADING_TAG_RE.match(text)
+    return match[1] if match else None
 
 
 def _list_session_groups(store_dir: Path) -> list[list[Path]]:

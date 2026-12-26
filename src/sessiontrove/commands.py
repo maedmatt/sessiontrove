@@ -31,6 +31,7 @@ def _int_type() -> type[int]:
 
 
 SUBCOMMAND_SUMMARIES: dict[str, str] = {
+    "context": "Show what an agent program added to one session, such as prompts.",
     "archive": "Copy new and changed coding-agent sessions into the archive.",
     "list": "List recent archived sessions, newest activity first.",
     "search": "Search archived sessions and print matching turns with snippets.",
@@ -40,6 +41,12 @@ SUBCOMMAND_SUMMARIES: dict[str, str] = {
 }
 
 SUBCOMMAND_DESCRIPTIONS: dict[str, str] = {
+    "context": (
+        f"{SUBCOMMAND_SUMMARIES['context']}\n\n"
+        "Examples:\n"
+        "  sessiontrove context a1b2c3d4\n"
+        "  sessiontrove context a1b2c3d4 --item 2"
+    ),
     "archive": (
         f"{SUBCOMMAND_SUMMARIES['archive']}\n\n"
         "Examples:\n"
@@ -248,6 +255,26 @@ class ShowCommand(ArchiveOptions):
 
 
 @dataclass(frozen=True, kw_only=True)
+class ContextCommand(ArchiveOptions):
+    """Show what the agent program added to one session."""
+
+    id: Positional[str]
+    """Short session id, full native id, or any unique part of it."""
+
+    item: Annotated[
+        int | None,
+        arg(metavar="N", help_behavior_hint="", constructor_factory=_int_type),
+    ] = None
+    """Print the text of item N of the list."""
+
+    max_chars: Annotated[int, arg(metavar="N")] = DEFAULT_MAX_CHARS
+    """Shorten the text of an item to about N characters (0 for all)."""
+
+    json: Annotated[bool, arg(help_behavior_hint="")] = False
+    """Print JSON instead of text."""
+
+
+@dataclass(frozen=True, kw_only=True)
 class StatsCommand(FilterOptions):
     """Summarize sessions, turns, messages, and activity by group."""
 
@@ -284,6 +311,10 @@ type Command = (
         subcommand("show", description=SUBCOMMAND_SUMMARIES["show"]),
     ]
     | Annotated[
+        ContextCommand,
+        subcommand("context", description=SUBCOMMAND_SUMMARIES["context"]),
+    ]
+    | Annotated[
         StatsCommand,
         subcommand("stats", description=SUBCOMMAND_SUMMARIES["stats"]),
     ]
@@ -298,6 +329,7 @@ _SUBCOMMAND_TYPES: dict[str, type[ArchiveOptions]] = {
     "list": ListCommand,
     "search": SearchCommand,
     "show": ShowCommand,
+    "context": ContextCommand,
     "stats": StatsCommand,
     "view": ViewCommand,
 }
@@ -350,7 +382,7 @@ def _validate_non_empty_options(command: Command) -> None:
     agents = getattr(command, "agent", ())
     if any(not name.strip() for name in agents):
         raise UsageError("--agent must not be empty.")
-    if isinstance(command, ShowCommand) and not command.id.strip():
+    if isinstance(command, (ShowCommand, ContextCommand)) and not command.id.strip():
         raise UsageError(
             "session id must not be empty. Run 'sessiontrove list' to see session ids."
         )

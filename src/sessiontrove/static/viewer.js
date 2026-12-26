@@ -221,7 +221,70 @@ async function openSession(id) {
   renderSessionList();
   renderMeta(session);
   renderBranches(session);
-  renderConversation(session);
+  showConversation();
+}
+
+/* Switch from the context back to the conversation of the open session. */
+function showConversation() {
+  state.showsContext = false;
+  $("toggle-context").classList.toggle("on", false);
+  renderConversation(state.session);
+}
+
+async function toggleContext() {
+  const session = state.session;
+  if (!session) return;
+  if (state.showsContext) {
+    showConversation();
+    return;
+  }
+  state.showsContext = true;
+  $("toggle-context").classList.toggle("on", true);
+  let entries;
+  try {
+    entries = await fetchJSON(`/api/context?id=${encodeURIComponent(session.id)}`);
+  } catch (error) {
+    entries = null;
+  }
+  // The user may have opened another session or gone back in the meantime.
+  if (state.session !== session || !state.showsContext) return;
+  renderContext(entries);
+}
+
+function renderContext(entries) {
+  const container = $("conversation");
+  container.replaceChildren();
+  if (state.expanded) setExpanded(false);
+  if (!entries) {
+    container.append(el("p", "session-empty", "Failed to load the context."));
+    return;
+  }
+  container.append(
+    el(
+      "p",
+      "context-note",
+      entries.length
+        ? "Added by the agent program, not typed by a person. Only what it saved " +
+          "to disk; the model may have received more."
+        : "This agent saved no added context for this session."
+    )
+  );
+  for (const entry of entries) {
+    const facts = [`${entry.chars.toLocaleString("en")} chars`];
+    if (entry.times > 1) facts.push(`saved ${entry.times}x`);
+    if (entry.versions > 1) facts.push(`${entry.versions} versions`);
+    const body = el("div", "tool-body");
+    for (const version of entry.texts) {
+      if (entry.versions > 1) {
+        const when = fmtDate(version.first);
+        body.append(el("div", "context-version", `${when}, saved ${version.times}x`));
+      }
+      body.append(el("pre", "raw", version.text));
+    }
+    const card = el("article", "record system");
+    card.append(collapsible(`${entry.name} (${facts.join(", ")})`, body));
+    container.append(card);
+  }
 }
 
 function indexRecords(session) {
@@ -1011,8 +1074,10 @@ async function init() {
   document.addEventListener("keydown", (event) => {
     if (event.target.closest("input") || event.metaKey || event.ctrlKey) return;
     if (event.key === "e") toggleExpand();
+    if (event.key === "c") toggleContext();
   });
   $("toggle-expand").addEventListener("click", toggleExpand);
+  $("toggle-context").addEventListener("click", toggleContext);
   $("machine").addEventListener("change", (event) => {
     state.machineFilter = event.target.value;
     renderSessionList();

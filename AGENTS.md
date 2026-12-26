@@ -4,7 +4,7 @@ Sessiontrove copies the session files of coding-agent harnesses into a private a
 
 ## Layout
 
-- `src/sessiontrove/harness.py`: the `Harness` interface and the `Host`, `Source`, and `Asset` dataclasses. `sources()` serves the `archive` command. `find_sessions()`, `store_dirs()`, `parse()`, and `asset()` serve the viewer.
+- `src/sessiontrove/harness.py`: the `Harness` interface and the `Host`, `Source`, and `Asset` dataclasses. `sources()` serves the `archive` command. `find_sessions()`, `store_dirs()`, `parse()`, `context()`, and `asset()` serve the viewer.
 - `src/sessiontrove/records.py`: the frozen dataclasses returned by readers (`Session`, `Transcript`, `RecordHeader`, records, and parts) and `to_json()`.
 - `src/sessiontrove/scan.py`: `scan_archive()` and `list_machine_dirs()` for discovering archived sessions.
 - `src/sessiontrove/harnesses/`: one module per harness. Each module defines `HARNESS`. Modules whose names start with an underscore hold shared code (`_common.py`, `_blocks.py`, `_pi_format.py`).
@@ -19,6 +19,7 @@ Sessiontrove copies the session files of coding-agent harnesses into a private a
 - `src/sessiontrove/viewer.py`: the web server of the `view` command. It gets its harnesses from `registry.py`.
 - `src/sessiontrove/static/`: the viewer page.
 - `src/sessiontrove/authors.py`: shared `user`/`agent`/`system` message-author classification and `--from` filter matching.
+- `src/sessiontrove/session_context.py`: grouping of the `ContextItem` texts of a session by name, shared by `context` and the viewer.
 - `src/sessiontrove/turns.py`: turn grouping (turns start at user or agent messages; system messages stay inside the turn), turn counting, and `--turns` range parsing shared by `list`, `search`, `show`, and `stats`.
 - `src/sessiontrove/text_format.py`: control-character sanitization, local-time timestamp and timezone formatting, snippets, tool argument formatting, CLI command formatting, and strict JSON encoding.
 - `src/sessiontrove/archive_query.py`: archive location resolution, option/agent validation, archive freshness checks, and shared parallel session-batch mapping.
@@ -38,7 +39,7 @@ Sessiontrove copies the session files of coding-agent harnesses into a private a
 - `src/sessiontrove/cli.py`: fast-path entry point (`--version`, `--skill`, overview) and lazy command dispatch.
 - `src/sessiontrove/skill.md`: packaged skill instructions printed by `sessiontrove --skill`.
 - `skills/sessiontrove/SKILL.md`: repository pointer skill for agents.
-- `tests/test_<module>.py`: one test file per module (with `_pi_format.py` covered by `tests/test_pi.py`, `project_filter.py` and `filter_hints.py` by `tests/test_session_filters.py`, `record_match.py`, `search_engine.py`, and `search_output.py` by `tests/test_cmd_search.py`, `stats_engine.py` by `tests/test_cmd_stats.py`, and `turn_render.py` plus `show_budget.py` by `tests/test_cmd_show.py`). Shared builders are in `tests/conftest.py`.
+- `tests/test_<module>.py`: one test file per module (with `_pi_format.py` covered by `tests/test_pi.py`, `project_filter.py` and `filter_hints.py` by `tests/test_session_filters.py`, `record_match.py`, `search_engine.py`, and `search_output.py` by `tests/test_cmd_search.py`, `stats_engine.py` by `tests/test_cmd_stats.py`, `session_context.py` by `tests/test_cmd_context.py`, and `turn_render.py` plus `show_budget.py` by `tests/test_cmd_show.py`). Shared builders are in `tests/conftest.py`.
 
 ## Rules
 

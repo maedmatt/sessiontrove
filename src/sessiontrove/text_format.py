@@ -46,6 +46,7 @@ _VALUE_OPTIONS = frozenset(
         "--limit",
         "--turns",
         "--last",
+        "--item",
         "--match",
         "--max-chars",
         "--by",

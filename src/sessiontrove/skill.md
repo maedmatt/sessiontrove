@@ -39,10 +39,11 @@ Use `sessiontrove` when the user asks about a past conversation, an earlier desi
 | `sessiontrove list` | Recent sessions, newest activity first, with starter author and turn counts |
 | `sessiontrove search TEXT` | Whole-word search (auto-fallback to word prefixes); `TEXT` optional with filters |
 | `sessiontrove show ID` | Conversation of one session (`--turns`, `--last`, `--match`, `--from`, `--tools`, `--reasoning`, `--full`) |
+| `sessiontrove context ID` | What the agent program added to a session: system prompt, instruction files, skills, tool definitions (`--item N` prints one; Claude Code, Codex, Pi, OMP) |
 | `sessiontrove archive` | Back up new and changed sessions (`--machine`, `--agent`, `--dry-run`) |
 | `sessiontrove view` | Open the read-only local web viewer (`--port`, `--no-browser`) |
 
-Add `--json` on `archive`, `list`, `search`, `show`, or `stats` for structured JSON (`total_sessions`, `matched_sessions`, `total`, `shown`, `turns`, `author`, `sender`, `next`). Run `sessiontrove <command> --help` for full options.
+Add `--json` on `archive`, `list`, `search`, `show`, `context`, or `stats` for structured JSON (`total_sessions`, `matched_sessions`, `total`, `shown`, `turns`, `author`, `sender`, `next`). Run `sessiontrove <command> --help` for full options.
 
 ## Filters, matching, authors, dates, turns, and IDs
 

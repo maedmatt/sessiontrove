@@ -14,9 +14,10 @@ from typing import Any, TextIO
 
 from sessiontrove.authors import build_user_record, classify_parts
 from sessiontrove.harness import JsonObject
-from sessiontrove.harnesses._blocks import list_content_blocks
+from sessiontrove.harnesses._blocks import extract_block_texts, list_content_blocks
 from sessiontrove.harnesses._common import (
     format_preview,
+    format_tool_definitions,
     iter_head_records,
     iter_json_lines,
     iter_sessions,
@@ -30,6 +31,7 @@ from sessiontrove.records import (
     AssistantRecord,
     Author,
     CompactionRecord,
+    ContextItem,
     CustomRecord,
     ImagePart,
     ModelChangeRecord,
@@ -92,6 +94,46 @@ def parse_session(path: Path, agent: str) -> Transcript:
         started=header.started,
         cwd=header.cwd,
     )
+
+
+def read_context(path: Path) -> list[ContextItem]:
+    """Return the system prompts and other texts added by the harness."""
+    items: list[ContextItem] = []
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for _, _, record in iter_json_lines(handle):
+            if record is None:
+                continue
+            timestamp = non_empty_str(record.get("timestamp"))
+            items.extend(
+                ContextItem(name, text, timestamp)
+                for name, text in _read_context_texts(record)
+            )
+    return items
+
+
+def _read_context_texts(record: JsonObject) -> list[tuple[str, str]]:
+    """Return ``(name, text)`` for each text that ``record`` adds to the context."""
+    kind = record.get("type")
+    if kind == "custom_message":
+        name = f"custom message: {record.get('customType')}"
+        return [(name, text) for text in extract_block_texts(record.get("content"))]
+    message = record.get("message")
+    if kind != "message" or not isinstance(message, dict):
+        return []
+    role = message.get("role")
+    if role not in ("system", "developer", "custom"):
+        return []
+    tools = format_tool_definitions(message.get("toolsAdded"))
+    sections = message.get("sections")
+    if role == "system" and isinstance(sections, dict):
+        return [
+            (f"system prompt: {name}", text)
+            for name, text in sections.items()
+            if isinstance(text, str)
+        ] + tools
+    name = "system prompt" if role == "system" else f"{role} message"
+    texts = extract_block_texts(message.get("content"))
+    return [(name, text) for text in texts] + tools
 
 
 @dataclass(slots=True)

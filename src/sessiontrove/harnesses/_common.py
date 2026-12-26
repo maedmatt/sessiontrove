@@ -174,6 +174,13 @@ def read_json_file(path: Path) -> Any:
         return None
 
 
+def format_tool_definitions(tools: Any) -> list[tuple[str, str]]:
+    """Return a named context text for a non-empty list of tool definitions."""
+    if not isinstance(tools, list) or not tools:
+        return []
+    return [("tool definitions", json.dumps(tools, indent=2, ensure_ascii=False))]
+
+
 def real_dir(base: Path, *parts: str) -> Path | None:
     """Return ``base`` joined with ``parts`` when it is a real, non-hidden directory.
 
