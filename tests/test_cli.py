@@ -15,7 +15,12 @@ from pathlib import Path
 import pytest
 
 from sessiontrove.cli import main, read_skill_text
-from sessiontrove.commands import SUBCOMMAND_DESCRIPTIONS, parse_command
+from sessiontrove.commands import (
+    SUBCOMMAND_DESCRIPTIONS,
+    SearchCommand,
+    ShowCommand,
+    parse_command,
+)
 from sessiontrove.file_copy import ArchiveWriter
 from sessiontrove.harness import Harness, Source
 
@@ -128,12 +133,26 @@ def test_progressive_help_exits_zero(
         ["list", "--limit", "-1"],
         ["list", "--since", "not-a-date"],
         ["list", "--agent", "nonexistent"],
+        ["list", "--archive", ""],
+        ["list", "--archive", "   "],
+        ["list", "--project", ""],
+        ["list", "--since", ""],
+        ["list", "--from", ""],
+        ["list", "--agent", ""],
+        ["archive", "--archive", ""],
+        ["archive", "--machine", ""],
+        ["search", ""],
         ["search", "   "],
+        ["show", ""],
+        ["show", "abc", "--turns", ""],
         ["show", "abc", "--turns", "15-12"],
         ["show", "abc", "--last", "0"],
         ["show", "abc", "--last", "-2"],
+        ["show", "abc", "--last", "None"],
         ["show", "abc", "--turns", "1-3", "--last", "2"],
+        ["show", "abc", "--match", ""],
         ["show", "abc", "--match", "   "],
+        ["show", "abc", "--from", ""],
         ["show", "abc", "--max-chars", "-5"],
         ["stats", "--by", "invalid"],
         ["stats", "--limit", "-1"],
@@ -148,6 +167,56 @@ def test_wrong_usage_exits_with_code_two(
     archive.mkdir()
     monkeypatch.setenv("SESSIONTROVE_ARCHIVE", str(archive))
     assert main(argv) == 2
+
+
+def test_empty_archive_env_var_exits_two_and_does_not_touch_cwd(
+    tmp_path: Path,
+    session_harness: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Empty ``SESSIONTROVE_ARCHIVE`` or ``--archive ""`` exits 2 without writing."""
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("SESSIONTROVE_ARCHIVE", "")
+
+    assert main(["archive", "--machine", "m"]) == 2
+    assert "SESSIONTROVE_ARCHIVE" in capsys.readouterr().err
+    assert list(cwd.iterdir()) == []
+
+    monkeypatch.delenv("SESSIONTROVE_ARCHIVE")
+    assert main(["archive", "--archive", "", "--machine", "m"]) == 2
+    assert "--archive must not be empty" in capsys.readouterr().err
+    assert list(cwd.iterdir()) == []
+
+
+def test_literal_none_is_preserved_for_all_string_and_path_options(
+    tmp_path: Path,
+    session_harness: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Passing ``None`` to path or text flags keeps the literal string ``'None'``."""
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    other = tmp_path / "other"
+    monkeypatch.setenv("SESSIONTROVE_ARCHIVE", str(other))
+
+    assert main(["archive", "--archive", "None", "--machine", "None"]) == 0
+    assert (cwd / "None/None/pi/sessions/session.jsonl").is_file()
+    assert not other.exists()
+
+    parsed_search = parse_command(["search", "None", "--project", "None"])
+    assert isinstance(parsed_search, SearchCommand)
+    assert parsed_search.text == ("None",)
+    assert parsed_search.project == "None"
+
+    parsed_show = parse_command(["show", "None", "--match", "None"])
+    assert isinstance(parsed_show, ShowCommand)
+    assert parsed_show.id == "None"
+    assert parsed_show.match == "None"
 
 
 def test_archive_copies_sessions_and_reports_updates(

@@ -30,8 +30,8 @@ def run_archive(
 ) -> int:
     """Archive selected agents, print the outcome, and return the exit code."""
     exit_on_termination_signals()
-    destination = resolve_archive_path(explicit_archive)
     try:
+        destination = resolve_archive_path(explicit_archive)
         harnesses = _select_agents(load_harnesses(), agent_names)
         machine_name = _resolve_machine(machine)
         report = archive(destination, machine_name, harnesses, dry_run=dry_run)

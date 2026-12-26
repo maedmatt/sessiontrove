@@ -69,17 +69,21 @@ def _run(args: list[str]) -> int:
         command = commands_mod.parse_command(args)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else 1
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
     return _dispatch(command)
 
 
 def _dispatch(command: Any) -> int:
     """Import only the chosen command module and execute ``command``."""
     kind = type(command).__name__
+    explicit_archive = Path(command.archive) if command.archive is not None else None
     if kind == "ArchiveCommand":
         mod = importlib.import_module("sessiontrove.cmd_archive")
         return int(
             mod.run_archive(
-                explicit_archive=command.archive,
+                explicit_archive=explicit_archive,
                 machine=command.machine,
                 agent_names=command.agent,
                 dry_run=command.dry_run,
@@ -90,7 +94,7 @@ def _dispatch(command: Any) -> int:
         mod = importlib.import_module("sessiontrove.cmd_list")
         return int(
             mod.run_list(
-                explicit_archive=command.archive,
+                explicit_archive=explicit_archive,
                 agents=command.agent,
                 project=command.project,
                 since=command.since,
@@ -104,7 +108,7 @@ def _dispatch(command: Any) -> int:
         query_text = " ".join(command.text) if command.text else None
         return int(
             mod.run_search(
-                explicit_archive=command.archive,
+                explicit_archive=explicit_archive,
                 text=query_text,
                 agents=command.agent,
                 project=command.project,
@@ -120,7 +124,7 @@ def _dispatch(command: Any) -> int:
         mod = importlib.import_module("sessiontrove.cmd_show")
         return int(
             mod.run_show(
-                explicit_archive=command.archive,
+                explicit_archive=explicit_archive,
                 session_query=command.id,
                 turns_spec=command.turns,
                 last=command.last,
@@ -137,7 +141,7 @@ def _dispatch(command: Any) -> int:
         mod = importlib.import_module("sessiontrove.cmd_stats")
         return int(
             mod.run_stats(
-                explicit_archive=command.archive,
+                explicit_archive=explicit_archive,
                 by=command.by,
                 agents=command.agent,
                 project=command.project,
@@ -151,7 +155,7 @@ def _dispatch(command: Any) -> int:
         mod = importlib.import_module("sessiontrove.cmd_view")
         return int(
             mod.run_view(
-                explicit_archive=command.archive,
+                explicit_archive=explicit_archive,
                 port=command.port,
                 no_browser=command.no_browser,
             )

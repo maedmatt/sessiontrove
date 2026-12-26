@@ -9,6 +9,7 @@ import pytest
 
 from sessiontrove.archive_query import (
     ARCHIVE_ENV_VAR,
+    UsageError,
     archive_last_updated,
     format_freshness_warning,
     require_archive_dir,
@@ -34,10 +35,13 @@ def test_resolve_archive_path_priority(tmp_path: Path) -> None:
     env_dir = tmp_path / "from-env"
     assert resolve_archive_path(explicit, {ARCHIVE_ENV_VAR: str(env_dir)}) == explicit
     assert resolve_archive_path(None, {ARCHIVE_ENV_VAR: str(env_dir)}) == env_dir
-    assert resolve_archive_path(None, {ARCHIVE_ENV_VAR: "   "}) == (
-        Path("~/.sessiontrove").expanduser()
-    )
     assert resolve_archive_path(None, {}) == Path("~/.sessiontrove").expanduser()
+
+    for blank in ("", "   "):
+        with pytest.raises(UsageError, match="--archive must not be empty"):
+            resolve_archive_path(blank, {})
+        with pytest.raises(UsageError, match=ARCHIVE_ENV_VAR):
+            resolve_archive_path(None, {ARCHIVE_ENV_VAR: blank})
 
 
 def test_require_archive_dir_names_archive_command_when_missing(tmp_path: Path) -> None:

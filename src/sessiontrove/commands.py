@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Annotated, Literal, cast
 
 import tyro
@@ -17,7 +16,19 @@ from tyro.conf import (
     subcommand,
 )
 
+from sessiontrove.archive_query import UsageError
 from sessiontrove.text_format import DEFAULT_MAX_CHARS
+
+
+def _str_type() -> type[str]:
+    """Return ``str`` so tyro keeps literal strings including ``'None'``."""
+    return str
+
+
+def _int_type() -> type[int]:
+    """Return ``int`` so tyro rejects ``'None'`` for optional integer flags."""
+    return int
+
 
 SUBCOMMAND_SUMMARIES: dict[str, str] = {
     "archive": "Copy new and changed coding-agent sessions into the archive.",
@@ -82,7 +93,10 @@ _TYRO_CONFIG = (FlagCreatePairsOff, PositionalMetavarFromFieldName)
 class ArchiveOptions:
     """Shared archive location option accepted by every command."""
 
-    archive: Annotated[Path | None, arg(metavar="PATH", help_behavior_hint="")] = None
+    archive: Annotated[
+        str | None,
+        arg(metavar="PATH", help_behavior_hint="", constructor_factory=_str_type),
+    ] = None
     """Archive directory (default: SESSIONTROVE_ARCHIVE or ~/.sessiontrove)."""
 
 
@@ -95,14 +109,26 @@ class FilterOptions(ArchiveOptions):
     ] = ()
     """Filter by agent name. Repeat for several."""
 
-    project: Annotated[str | None, arg(metavar="TEXT", help_behavior_hint="")] = None
+    project: Annotated[
+        str | None,
+        arg(metavar="TEXT", help_behavior_hint="", constructor_factory=_str_type),
+    ] = None
     """Exact folder name when present, else path substring (use '*NAME*' for all)."""
 
-    since: Annotated[str | None, arg(metavar="WHEN", help_behavior_hint="")] = None
+    since: Annotated[
+        str | None,
+        arg(metavar="WHEN", help_behavior_hint="", constructor_factory=_str_type),
+    ] = None
     """Only sessions active since a duration or date (e.g. 7d, 24h, 2026-12-01)."""
 
     from_author: Annotated[
-        str | None, arg(name="from", metavar="WHO", help_behavior_hint="")
+        str | None,
+        arg(
+            name="from",
+            metavar="WHO",
+            help_behavior_hint="",
+            constructor_factory=_str_type,
+        ),
     ] = None
     """Filter by message author: user, agents, system, or an agent name."""
 
@@ -117,7 +143,10 @@ class FilterOptions(ArchiveOptions):
 class ArchiveCommand(ArchiveOptions):
     """Copy new and changed sessions into the archive."""
 
-    machine: Annotated[str | None, arg(metavar="NAME", help_behavior_hint="")] = None
+    machine: Annotated[
+        str | None,
+        arg(metavar="NAME", help_behavior_hint="", constructor_factory=_str_type),
+    ] = None
     """Directory name for this machine in the archive (default: the hostname)."""
 
     agent: Annotated[
@@ -137,7 +166,13 @@ class ListCommand(FilterOptions):
     """List recent archived sessions, newest activity first."""
 
     from_author: Annotated[
-        str | None, arg(name="from", metavar="WHO", help_behavior_hint="")
+        str | None,
+        arg(
+            name="from",
+            metavar="WHO",
+            help_behavior_hint="",
+            constructor_factory=_str_type,
+        ),
     ] = None
     """Filter by who started the session: user, agents, system, or an agent name.
     Use 'stats --by sender' for all messages."""
@@ -164,18 +199,33 @@ class ShowCommand(ArchiveOptions):
     id: Positional[str]
     """Short session id, full native id, or any unique part of it."""
 
-    turns: Annotated[str | None, arg(metavar="RANGE", help_behavior_hint="")] = None
+    turns: Annotated[
+        str | None,
+        arg(metavar="RANGE", help_behavior_hint="", constructor_factory=_str_type),
+    ] = None
     """Turn number or range to show (e.g. 12, 12-15, 12-, -5)."""
 
-    last: Annotated[int | None, arg(metavar="N", help_behavior_hint="")] = None
+    last: Annotated[
+        int | None,
+        arg(metavar="N", help_behavior_hint="", constructor_factory=_int_type),
+    ] = None
     """Show only the last N turns (cannot be combined with --turns)."""
 
     from_author: Annotated[
-        str | None, arg(name="from", metavar="WHO", help_behavior_hint="")
+        str | None,
+        arg(
+            name="from",
+            metavar="WHO",
+            help_behavior_hint="",
+            constructor_factory=_str_type,
+        ),
     ] = None
     """Show only messages from WHO (user, agents, system, or agent name); no replies."""
 
-    match: Annotated[str | None, arg(metavar="TEXT", help_behavior_hint="")] = None
+    match: Annotated[
+        str | None,
+        arg(metavar="TEXT", help_behavior_hint="", constructor_factory=_str_type),
+    ] = None
     """Show only matching items, windowed around matches (~600 chars) unless --full."""
 
     tools: Annotated[bool, arg(help_behavior_hint="")] = False
@@ -250,23 +300,60 @@ _SUBCOMMAND_TYPES: dict[str, type[ArchiveOptions]] = {
 }
 
 
+_OPTIONAL_TEXT_FLAGS: tuple[tuple[str, str], ...] = (
+    ("archive", "--archive"),
+    ("machine", "--machine"),
+    ("project", "--project"),
+    ("since", "--since"),
+    ("from_author", "--from"),
+    ("turns", "--turns"),
+    ("match", "--match"),
+)
+
+
 def parse_command(argv: Sequence[str]) -> Command:
     """Parse ``argv`` into one typed command dataclass using tyro."""
     args = list(argv)
     if args and args[0] in _SUBCOMMAND_TYPES:
         name = args[0]
+        parsed = cast(
+            Command,
+            tyro.cli(
+                _SUBCOMMAND_TYPES[name],
+                args=args[1:],
+                prog=f"sessiontrove {name}",
+                description=SUBCOMMAND_DESCRIPTIONS[name],
+                config=_TYRO_CONFIG,
+            ),
+        )
+    else:
         parsed = tyro.cli(
-            _SUBCOMMAND_TYPES[name],
-            args=args[1:],
-            prog=f"sessiontrove {name}",
-            description=SUBCOMMAND_DESCRIPTIONS[name],
+            Command,
+            args=args,
+            prog="sessiontrove",
+            description=_ROOT_DESCRIPTION,
             config=_TYRO_CONFIG,
         )
-        return cast(Command, parsed)
-    return tyro.cli(
-        Command,
-        args=args,
-        prog="sessiontrove",
-        description=_ROOT_DESCRIPTION,
-        config=_TYRO_CONFIG,
-    )
+    _validate_non_empty_options(parsed)
+    return parsed
+
+
+def _validate_non_empty_options(command: Command) -> None:
+    """Reject empty or whitespace-only values for any path or text option."""
+    for field_name, flag in _OPTIONAL_TEXT_FLAGS:
+        value = getattr(command, field_name, None)
+        if isinstance(value, str) and not value.strip():
+            raise UsageError(f"{flag} must not be empty.")
+    agents = getattr(command, "agent", ())
+    if any(not name.strip() for name in agents):
+        raise UsageError("--agent must not be empty.")
+    if isinstance(command, ShowCommand) and not command.id.strip():
+        raise UsageError(
+            "session id must not be empty. Run 'sessiontrove list' to see session ids."
+        )
+    if isinstance(command, SearchCommand) and any(
+        not token.strip() for token in command.text
+    ):
+        raise UsageError(
+            'search text must not be empty. Example: sessiontrove search "rate limit".'
+        )

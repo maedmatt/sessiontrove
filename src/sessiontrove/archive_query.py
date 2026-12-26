@@ -30,14 +30,23 @@ class UsageError(ValueError):
 
 
 def resolve_archive_path(
-    explicit: Path | None, environ: Mapping[str, str] | None = None
+    explicit: Path | str | None, environ: Mapping[str, str] | None = None
 ) -> Path:
     """Resolve the archive path from flag, ``SESSIONTROVE_ARCHIVE``, or default."""
     if explicit is not None:
+        if isinstance(explicit, str):
+            if not explicit.strip():
+                raise UsageError("--archive must not be empty.")
+            return Path(explicit).expanduser()
         return explicit.expanduser()
     env = os.environ if environ is None else environ
-    override = env.get(ARCHIVE_ENV_VAR, "").strip()
-    if override:
+    if ARCHIVE_ENV_VAR in env:
+        override = env[ARCHIVE_ENV_VAR].strip()
+        if not override:
+            raise UsageError(
+                f"{ARCHIVE_ENV_VAR} is set but empty. "
+                "Unset it or set it to a directory path."
+            )
         return Path(override).expanduser()
     return DEFAULT_ARCHIVE.expanduser()
 
