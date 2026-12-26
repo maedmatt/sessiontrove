@@ -149,7 +149,7 @@ class OpenCode(Harness):
 def _summarize_row(
     db_path: Path,
     row: tuple[Any, ...],
-    previews: dict[str, tuple[str, Author, str | None]],
+    previews: dict[str, tuple[str, Author | None, str | None]],
 ) -> Session | None:
     """Return the session row for one ``session`` table record, or None."""
     session_id, parent_id, directory, title, time_created, time_updated = row
@@ -173,32 +173,56 @@ def _summarize_row(
 
 def _read_previews(
     connection: sqlite3.Connection,
-) -> dict[str, tuple[str, Author, str | None]]:
-    """Return ``(preview, author, sender)`` of the first non-system user text."""
+) -> dict[str, tuple[str, Author | None, str | None]]:
+    """Return ``(preview, author, sender)`` from each session's user messages."""
     rows = connection.execute(
-        "SELECT p.session_id, p.data "
-        "FROM part p JOIN message m ON m.id = p.message_id "
+        "SELECT m.session_id, m.id, p.data "
+        "FROM message m LEFT JOIN part p ON p.message_id = m.id "
         "WHERE json_valid(m.data) AND json_extract(m.data, '$.role') = 'user' "
-        "AND json_valid(p.data) AND json_extract(p.data, '$.type') = 'text' "
         "ORDER BY m.time_created, m.id, p.time_created, p.id"
     ).fetchall()
-    previews: dict[str, tuple[str, Author, str | None]] = {}
-    for session_id, raw_part in rows:
-        if not isinstance(session_id, str) or session_id in previews:
+    messages_by_session: dict[str, dict[str, list[str]]] = {}
+    for session_id, msg_id, raw_part in rows:
+        if not isinstance(session_id, str) or not session_id:
             continue
+        texts = messages_by_session.setdefault(session_id, {}).setdefault(
+            str(msg_id), []
+        )
         part = _decode_json(raw_part) if raw_part else None
-        if not isinstance(part, dict) or part.get("synthetic") is True:
+        if (
+            isinstance(part, dict)
+            and part.get("type") == "text"
+            and part.get("synthetic") is not True
+            and isinstance(part.get("text"), str)
+        ):
+            texts.append(part["text"])
+    return {
+        sid: _starter_and_preview(msg_map.values())
+        for sid, msg_map in messages_by_session.items()
+    }
+
+
+def _starter_and_preview(
+    message_texts: Any,
+) -> tuple[str, Author | None, str | None]:
+    """Derive starter ``(author, sender)`` separately from ``preview`` text."""
+    author: Author | None = None
+    sender: str | None = None
+    preview = ""
+    for texts in message_texts:
+        non_empty = [text for text in texts if text]
+        msg_author, msg_sender = classify_text("\n".join(non_empty))
+        if msg_author == "system":
             continue
-        text = part.get("text")
-        if not isinstance(text, str) or not text.strip():
-            continue
-        author, sender = classify_text(text)
-        if author == "system":
-            continue
-        preview = format_preview(text)
-        if preview:
-            previews[session_id] = (preview, author, sender)
-    return previews
+        if author is None:
+            author, sender = msg_author, msg_sender
+        if not preview:
+            candidate = format_preview(" ".join(non_empty))
+            if candidate:
+                preview = candidate
+        if author is not None and preview:
+            break
+    return preview, author, sender
 
 
 def _convert_message(
@@ -215,12 +239,22 @@ def _convert_message(
         return [UnknownRecord(header=header, raw=message)]
     role = message.get("role")
     if role == "user":
-        converted = tuple(
-            _convert_part(part)
-            for _, part in parts
-            if not (isinstance(part, dict) and part.get("type") in _SKIPPED_PART_TYPES)
-        )
-        return [build_user_record(header, converted)]
+        converted: list[Part] = []
+        non_synthetic: list[Part] = []
+        for _, part in parts:
+            if isinstance(part, dict) and part.get("type") in _SKIPPED_PART_TYPES:
+                continue
+            item = _convert_part(part)
+            converted.append(item)
+            if not (isinstance(part, dict) and part.get("synthetic") is True):
+                non_synthetic.append(item)
+        return [
+            build_user_record(
+                header,
+                tuple(converted),
+                classification_parts=non_synthetic,
+            )
+        ]
     if role == "assistant":
         return _convert_assistant(msg_id, message, parts, header)
     return [UnknownRecord(header=header, raw=message)]

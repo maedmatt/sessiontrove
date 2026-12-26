@@ -509,3 +509,79 @@ def test_damaged_database_is_skipped_or_raises_oserror(tmp_path: Path) -> None:
         HARNESS.parse(Session(path=bad_db))
     with pytest.raises(OSError):
         HARNESS.parse(Session(path=tmp_path / "missing.db", key="ses_1"))
+
+
+def test_starter_matches_transcript_for_synthetic_and_image_only_turns(
+    tmp_path: Path,
+) -> None:
+    """Synthetic text before peer marker and image-only turns agree across paths."""
+    store = tmp_path / "mac/opencode"
+    db_path = store / "opencode.db"
+    _create_full_database(
+        db_path,
+        sessions=[
+            ("ses_synth", None, "/work", "Synth", "1.0", 1768595799000, 1768595799500),
+            ("ses_img", None, "/work", "Img", "1.0", 1768595799000, 1768595799500),
+        ],
+        messages=[
+            ("m_s1", "ses_synth", 1768595799100, 1768595799100, '{"role":"user"}'),
+            ("m_i1", "ses_img", 1768595799100, 1768595799100, '{"role":"user"}'),
+            ("m_i2", "ses_img", 1768595799200, 1768595799200, '{"role":"user"}'),
+        ],
+        parts=[
+            (
+                "p_s1",
+                "m_s1",
+                "ses_synth",
+                1768595799101,
+                1768595799101,
+                json.dumps({"type": "text", "text": "context", "synthetic": True}),
+            ),
+            (
+                "p_s2",
+                "m_s1",
+                "ses_synth",
+                1768595799102,
+                1768595799102,
+                json.dumps({"type": "text", "text": "[from peer] check build"}),
+            ),
+            (
+                "p_i1",
+                "m_i1",
+                "ses_img",
+                1768595799101,
+                1768595799101,
+                json.dumps(
+                    {
+                        "type": "file",
+                        "filename": "shot.png",
+                        "mime": "image/png",
+                        "url": "data:image/png;base64,aGk=",
+                    }
+                ),
+            ),
+            (
+                "p_i2",
+                "m_i2",
+                "ses_img",
+                1768595799201,
+                1768595799201,
+                json.dumps({"type": "text", "text": "[from peer] later"}),
+            ),
+        ],
+    )
+
+    by_id = {s.session_id: s for s in HARNESS.find_sessions(store)}
+
+    synth = by_id["ses_synth"]
+    synth_user = HARNESS.parse(synth).records[0]
+    assert isinstance(synth_user, UserRecord)
+    assert (synth.author, synth.sender) == ("agent", "peer")
+    assert (synth_user.author, synth_user.sender) == ("agent", "peer")
+
+    img = by_id["ses_img"]
+    img_user = HARNESS.parse(img).records[0]
+    assert isinstance(img_user, UserRecord)
+    assert (img.author, img.sender) == ("user", None)
+    assert (img_user.author, img_user.sender) == ("user", None)
+    assert img.preview == "[from peer] later"

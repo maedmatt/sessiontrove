@@ -342,3 +342,42 @@ def test_parse_raises_on_bad_files(tmp_path: Path) -> None:
 
     with pytest.raises(OSError):
         HARNESS.parse(Session(path=tmp_path / "missing.json"))
+
+
+def test_image_only_first_user_turn_keeps_user_starter(tmp_path: Path) -> None:
+    """An image-only first user turn keeps starter ``user`` before a peer turn."""
+    store = tmp_path / "amp"
+    _write_json(
+        store / "threads/T-img.json",
+        {
+            "id": "T-img",
+            "created": 1768178184664,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": "image/png",
+                                "data": "aGk=",
+                            },
+                        }
+                    ],
+                },
+                {
+                    "role": "user",
+                    "content": [{"type": "text", "text": "[from peer] follow up"}],
+                },
+            ],
+        },
+    )
+
+    [session] = list(HARNESS.find_sessions(store))
+    first_user = HARNESS.parse(session).records[0]
+
+    assert isinstance(first_user, UserRecord)
+    assert (first_user.author, first_user.sender) == ("user", None)
+    assert (session.author, session.sender) == ("user", None)
+    assert session.preview == "[from peer] follow up"

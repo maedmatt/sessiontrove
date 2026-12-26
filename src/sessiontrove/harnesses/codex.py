@@ -305,35 +305,43 @@ def _summarize(path: Path, titles: dict[str, str]) -> Session | None:
 
 
 def _read_preview(handle: TextIO) -> tuple[str, Author | None, str | None]:
-    """Return ``(preview, author, sender)`` from the first non-system user message."""
+    """Return ``(preview, author, sender)`` from the first non-system user turns."""
+    author: Author | None = None
+    sender: str | None = None
+    preview = ""
     for record in iter_head_records(handle):
         if not isinstance(record, dict) or record.get("type") != "event_msg":
             continue
-        raw_text = _read_user_text(record.get("payload"))
-        if not raw_text.strip():
+        texts = _read_user_texts(record.get("payload"))
+        if texts is None:
             continue
-        author, sender = classify_text(raw_text)
-        if author == "system":
+        non_empty = [text for text in texts if text]
+        msg_author, msg_sender = classify_text("\n".join(non_empty))
+        if msg_author == "system":
             continue
-        preview = format_preview(raw_text)
-        if preview:
-            return preview, author, sender
-    return "", None, None
+        if author is None:
+            author, sender = msg_author, msg_sender
+        if not preview:
+            preview = format_preview(" ".join(non_empty))
+        if author is not None and preview:
+            break
+    return preview, author, sender
 
 
-def _read_user_text(payload: Any) -> str:
-    """Return the text of a user message event in either format, or ``""``."""
+def _read_user_texts(payload: Any) -> list[str] | None:
+    """Return text parts of a user message event, or None for other events."""
     if not isinstance(payload, dict):
-        return ""
+        return None
     if payload.get("type") == "user_message":
-        return str(payload.get("message") or "")
+        text = payload.get("message")
+        return [text] if isinstance(text, str) else []
     item = payload.get("item")
     if payload.get("type") != "item_completed" or not isinstance(item, dict):
-        return ""
+        return None
     if item.get("type") != "UserMessage":
-        return ""
+        return None
     parts = [_convert_part(part) for part in item.get("content") or []]
-    return " ".join(part.text or "" for part in parts if isinstance(part, TextPart))
+    return [part.text for part in parts if isinstance(part, TextPart) and part.text]
 
 
 def _title_for_session(session: Session, session_id: str | None) -> str | None:

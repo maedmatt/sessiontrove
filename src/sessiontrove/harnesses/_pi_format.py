@@ -12,9 +12,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
-from sessiontrove.authors import build_user_record, classify_text
+from sessiontrove.authors import build_user_record, classify_parts
 from sessiontrove.harness import JsonObject
-from sessiontrove.harnesses._blocks import extract_block_texts, list_content_blocks
+from sessiontrove.harnesses._blocks import list_content_blocks
 from sessiontrove.harnesses._common import (
     format_preview,
     iter_head_records,
@@ -156,7 +156,10 @@ def _read_header(handle: TextIO) -> tuple[JsonObject | None, str | None]:
 
 
 def _read_preview(handle: TextIO) -> tuple[str, Author | None, str | None] | None:
-    """Return ``(preview, author, sender)`` from first non-system user text, or None."""
+    """Return ``(preview, author, sender)`` from the first non-system user turns."""
+    author: Author | None = None
+    sender: str | None = None
+    preview = ""
     for record in iter_head_records(handle):
         if not isinstance(record, dict):
             continue
@@ -167,17 +170,20 @@ def _read_preview(handle: TextIO) -> tuple[str, Author | None, str | None] | Non
         message = record.get("message")
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
-        texts = extract_block_texts(message.get("content"))
-        joined = "\n".join(filter(None, texts))
-        if not joined.strip():
+        parts = tuple(
+            _convert_part(part) for part in list_content_blocks(message.get("content"))
+        )
+        msg_author, msg_sender = classify_parts(parts)
+        if msg_author == "system":
             continue
-        author, sender = classify_text(joined)
-        if author == "system":
-            continue
-        preview = format_preview(" ".join(filter(None, texts)))
-        if preview:
-            return preview, author, sender
-    return "", None, None
+        if author is None:
+            author, sender = msg_author, msg_sender
+        if not preview:
+            texts = [p.text for p in parts if isinstance(p, TextPart) and p.text]
+            preview = format_preview(" ".join(texts))
+        if author is not None and preview:
+            break
+    return preview, author, sender
 
 
 def _read_header_record(record: JsonObject, header: _Header) -> bool:

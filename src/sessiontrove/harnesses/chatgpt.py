@@ -13,7 +13,7 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
-from sessiontrove.authors import build_user_record, classify_text
+from sessiontrove.authors import build_user_record
 from sessiontrove.harness import (
     Asset,
     Harness,
@@ -46,6 +46,7 @@ from sessiontrove.records import (
     ThinkingPart,
     Transcript,
     UnknownPart,
+    UserRecord,
     to_json,
 )
 
@@ -163,7 +164,7 @@ def _list_exports(root: Path) -> list[Path]:
 
 def _summarize(shard: Path, conversation_id: str, conversation: JsonObject) -> Session:
     """Return the session row of one ChatGPT conversation object."""
-    preview, author, sender = _read_preview(conversation)
+    preview, author, sender = _read_preview(conversation, shard.parent)
     return Session(
         path=shard,
         key=conversation_id,
@@ -214,57 +215,38 @@ def _read_asset_names(export: Path) -> dict[str, str]:
 
 
 def _read_preview(
-    conversation: JsonObject,
+    conversation: JsonObject, export: Path
 ) -> tuple[str, Author | None, str | None]:
-    """Return ``(preview, author, sender)`` from the first non-system user message."""
+    """Return ``(preview, author, sender)`` from the first non-system user turns."""
     mapping = conversation.get("mapping")
     if not isinstance(mapping, dict):
         return "", None, None
+    author: Author | None = None
+    sender: str | None = None
+    preview = ""
+    placeholder = RecordHeader(id="preview")
     for node in mapping.values():
         message = node.get("message") if isinstance(node, dict) else None
         if not isinstance(message, dict):
             continue
-        author = message.get("author")
-        if not isinstance(author, dict) or author.get("role") != "user":
+        msg_author_obj = message.get("author")
+        if not isinstance(msg_author_obj, dict) or msg_author_obj.get("role") != "user":
             continue
-        texts = _list_texts(message.get("content"))
-        joined = "\n".join(texts)
-        if not joined.strip():
+        converted = _convert_message(message, export, {}, placeholder)
+        if not isinstance(converted, UserRecord) or converted.author == "system":
             continue
-        msg_author, msg_sender = classify_text(joined)
-        if msg_author == "system":
-            continue
-        preview = format_preview(" ".join(texts))
-        if preview:
-            return preview, msg_author, msg_sender
-    return "", None, None
-
-
-def _list_texts(content: Any) -> list[str]:
-    """Return the texts in the content of one message, including transcriptions."""
-    if not isinstance(content, dict):
-        return []
-    parts = content.get("parts")
-    texts = [
-        text
-        for part in (parts if isinstance(parts, list) else ())
-        if (text := _part_preview_text(part)) is not None
-    ]
-    if texts:
-        return texts
-    fallback = non_empty_str(content.get("text")) or non_empty_str(
-        content.get("content")
-    )
-    return [fallback] if fallback is not None else []
-
-
-def _part_preview_text(part: Any) -> str | None:
-    """Return the text of one content part for previews, or None."""
-    if isinstance(part, str):
-        return part
-    if isinstance(part, dict) and part.get("content_type") == "audio_transcription":
-        return non_empty_str(part.get("text"))
-    return None
+        if author is None:
+            author, sender = converted.author, converted.sender
+        if not preview:
+            texts = [
+                part.text
+                for part in converted.parts
+                if isinstance(part, TextPart) and part.text
+            ]
+            preview = format_preview(" ".join(texts))
+        if author is not None and preview:
+            break
+    return preview, author, sender
 
 
 def _convert_message(

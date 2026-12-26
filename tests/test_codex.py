@@ -579,3 +579,29 @@ def test_sibling_of_another_session_is_not_shown(tmp_path: Path) -> None:
 
     with pytest.raises(OSError, match="cannot decompress"):
         HARNESS.parse(session)
+
+
+def test_image_only_first_user_item_keeps_user_starter(tmp_path: Path) -> None:
+    """A non-text first user turn keeps starter ``user`` before a peer turn."""
+    path = tmp_path / "codex/sessions/2026/11/20/rollout-img.jsonl"
+    write_lines(
+        path,
+        [
+            META,
+            completed_item(
+                {
+                    "type": "UserMessage",
+                    "content": [{"type": "local_image", "path": "/tmp/shot.png"}],
+                }
+            ),
+            user_message("[from peer] follow up"),
+        ],
+    )
+
+    [session] = scan_archive(tmp_path, (HARNESS,))
+    first_user = HARNESS.parse(session).records[0]
+
+    assert isinstance(first_user, UserRecord)
+    assert (first_user.author, first_user.sender) == ("user", None)
+    assert (session.author, session.sender) == ("user", None)
+    assert session.preview == "[from peer] follow up"

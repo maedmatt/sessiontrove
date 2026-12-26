@@ -395,3 +395,34 @@ def test_parse_and_find_normalize_overflowing_dates_numeric_fields_and_surrogate
     assert assistant.header.timestamp is None
     assert assistant.model is None
     assert assistant.parts == (TextPart(text=None),)
+
+
+def test_image_only_first_user_turn_keeps_user_starter(tmp_path: Path) -> None:
+    """An image-only first user turn keeps starter ``user`` before a peer turn."""
+    store = tmp_path / "pi"
+    write_session(
+        store / "sessions/img_first.jsonl",
+        [
+            message(
+                "m1",
+                None,
+                "user",
+                [{"type": "image", "mimeType": "image/png", "data": "aGk="}],
+            ),
+            message(
+                "m2",
+                "m1",
+                "user",
+                [{"type": "text", "text": "[from peer] follow up"}],
+            ),
+        ],
+    )
+
+    [session] = list(HARNESS.find_sessions(store))
+    parsed = HARNESS.parse(session)
+    first_user = parsed.records[0]
+
+    assert isinstance(first_user, UserRecord)
+    assert (first_user.author, first_user.sender) == ("user", None)
+    assert (session.author, session.sender) == ("user", None)
+    assert session.preview == "[from peer] follow up"
