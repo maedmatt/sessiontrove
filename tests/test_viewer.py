@@ -609,3 +609,65 @@ def test_viewer_refuses_session_swapped_for_symlink_after_scan(tmp_path: Path) -
 
         status2, _, _ = get(server, "/api/session?id=mac/pi/sessions/a.jsonl")
         assert status2 == 404
+
+
+def test_viewer_exposes_author_and_sender_on_sessions_and_records(
+    tmp_path: Path,
+) -> None:
+    """``/api/sessions`` and ``/api/session`` carry ``author`` and ``sender``."""
+    root = tmp_path / "archive"
+    path = root / "mac/pi/sessions/agent_task.jsonl"
+    path.parent.mkdir(parents=True)
+    lines = [
+        {
+            "type": "session",
+            "version": 3,
+            "id": "sess-agent",
+            "timestamp": "2026-08-20T10:00:00.000Z",
+            "cwd": "/work/proj",
+        },
+        {
+            "type": "message",
+            "id": "m1",
+            "parentId": None,
+            "timestamp": "2026-08-20T10:01:00.000Z",
+            "message": {
+                "role": "user",
+                "content": [{"type": "text", "text": "[from claude] run checks"}],
+            },
+        },
+        {
+            "type": "message",
+            "id": "m2",
+            "parentId": "m1",
+            "timestamp": "2026-08-20T10:02:00.000Z",
+            "message": {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "<task-notification>done</task-notification>",
+                    }
+                ],
+            },
+        },
+    ]
+    path.write_text(
+        "".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8"
+    )
+
+    with run_server(root) as server:
+        status, _, body = get(server, "/api/sessions")
+        assert status == 200
+        [summary] = json.loads(body)
+        assert summary["author"] == "agent"
+        assert summary["sender"] == "claude"
+        assert summary["updated"]
+
+        status2, _, body2 = get(server, f"/api/session?id={quote(summary['id'])}")
+        assert status2 == 200
+        records = json.loads(body2)["records"]
+        assert [(r["author"], r.get("sender")) for r in records] == [
+            ("agent", "claude"),
+            ("system", None),
+        ]
