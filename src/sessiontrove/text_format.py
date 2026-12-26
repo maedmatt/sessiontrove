@@ -270,9 +270,9 @@ def format_tool_arguments(arguments: Any) -> str:
 
 
 def encode_json(payload: Any, *, indent: int | None = 2) -> str:
-    """Serialize ``payload`` as strict JSON, replacing non-finite floats/surrogates."""
+    """Serialize ``payload`` as strict UTF-8 JSON without ``\\u`` escapes for text."""
     cleaned = _sanitize_json_value(payload)
-    return json.dumps(cleaned, allow_nan=False, indent=indent)
+    return json.dumps(cleaned, allow_nan=False, indent=indent, ensure_ascii=False)
 
 
 def _sanitize_json_value(value: Any) -> Any:

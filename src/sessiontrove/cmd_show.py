@@ -32,6 +32,7 @@ from sessiontrove.text_format import (
     format_timezone_label,
     parse_timestamp,
     sanitize_line,
+    truncate_text,
 )
 from sessiontrove.turn_render import (
     RenderOptions,
@@ -48,6 +49,7 @@ from sessiontrove.turns import (
 )
 
 _MAX_AMBIGUOUS_CANDIDATES = 10
+_HEADER_FIELD_MAX_CHARS = 500
 
 
 def run_show(
@@ -148,7 +150,9 @@ def run_show(
         else tuple(rendered_all)
     )
     tz_label = _show_timezone_label(target, rendered)
-    header_lines = _format_header(target, total_turns, tz_label=tz_label)
+    header_lines = _format_header(
+        target, total_turns, tz_label=tz_label, max_chars=max_chars
+    )
 
     def render_output(candidate: BoundedOutput) -> str:
         if as_json:
@@ -162,6 +166,7 @@ def run_show(
                     prefix_fallback=prefix_fallback,
                     omitted_items=omitted_items,
                     tz_label=tz_label,
+                    max_chars=max_chars,
                 )
             )
         return _render_full_text(
@@ -269,8 +274,21 @@ def _show_timezone_label(target: IndexedSession, rendered: Sequence[Any]) -> str
     return format_timezone_label(stamps) if stamps else None
 
 
+def _bound_header_field(value: str, max_chars: int) -> str:
+    """Truncate oversized header metadata so it cannot exceed ``--max-chars``."""
+    if max_chars <= 0:
+        return value
+    limit = min(_HEADER_FIELD_MAX_CHARS, max(80, max_chars // 4))
+    bounded, _ = truncate_text(value, limit, hint="pass --max-chars 0")
+    return bounded
+
+
 def _format_header(
-    target: IndexedSession, total_turns: int, *, tz_label: str | None = None
+    target: IndexedSession,
+    total_turns: int,
+    *,
+    tz_label: str | None = None,
+    max_chars: int = 0,
 ) -> list[str]:
     """Build the sanitized header lines for one session."""
     session = target.session
@@ -282,16 +300,18 @@ def _format_header(
         if target.forked_from
         else ""
     )
+    cwd_display = _bound_header_field(sanitize_line(session.cwd or "-"), max_chars)
     lines = [
         f"session: {sanitize_line(target.short_id)} "
         f"({sanitize_line(target.native_id)}){fork_part}",
         f"agent: {sanitize_line(session.agent or '-')}  "
         f"started: {started_str}  updated: {updated_str}  "
         f"turns: {total_turns}{tz_part}",
-        f"cwd: {sanitize_line(session.cwd or '-')}",
+        f"cwd: {cwd_display}",
     ]
     if session.title:
-        lines.append(f"title: {sanitize_line(session.title)}")
+        title_display = _bound_header_field(sanitize_line(session.title), max_chars)
+        lines.append(f"title: {title_display}")
     return lines
 
 
@@ -378,11 +398,18 @@ def _build_json_payload(
     prefix_fallback: bool,
     omitted_items: int,
     tz_label: str | None,
+    max_chars: int = 0,
 ) -> dict[str, Any]:
     """Build the JSON payload for ``show --json``."""
+    session_meta = session_json_fields(target, turns=total_turns)
+    if max_chars > 0:
+        for field_name in ("title", "cwd"):
+            value = session_meta.get(field_name)
+            if isinstance(value, str) and value:
+                session_meta[field_name] = _bound_header_field(value, max_chars)
     payload: dict[str, Any] = {
         "archive": str(root),
-        "session": session_json_fields(target, turns=total_turns),
+        "session": session_meta,
         "turns": [
             {
                 "turn": turn.number,

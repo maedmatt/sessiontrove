@@ -1046,3 +1046,105 @@ def test_show_match_prints_only_matching_parts_and_matches_sanitized_text(
     ghost_out = capsys.readouterr().out
     assert "No items matching --match 'ghostword'" in ghost_out
     assert "plain message" not in ghost_out
+
+
+def test_show_budget_holds_for_emoji_json_and_oversized_titles(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``--max-chars`` bounds JSON/text output, keeping fields and ``--json``."""
+    archive = tmp_path / "arc"
+    rockets = "\U0001f680" * 30000
+    _write_pi(
+        archive,
+        "emoji.jsonl",
+        session_id="sess-ee112233",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/repo",
+        records=[
+            _msg(
+                "m1",
+                None,
+                "user",
+                [{"type": "text", "text": f"[from peer] {rockets}"}],
+            ),
+        ],
+    )
+
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="ee112233",
+            turns_spec=None,
+            include_tools=False,
+            include_reasoning=False,
+            full=False,
+            max_chars=20000,
+            as_json=True,
+        )
+        == 0
+    )
+    raw_json = capsys.readouterr().out.strip()
+    assert len(raw_json) <= 20000
+    assert "\\ud83d" not in raw_json
+    assert "\U0001f680" in raw_json
+    payload = json.loads(raw_json)
+    assert payload["truncated"] is True
+    assert "--json" in (payload["next"] or "")
+    msg = payload["turns"][0]["messages"][0]
+    assert msg["author"] == "agent"
+    assert msg["sender"] == "peer"
+    assert msg["truncated"] is True
+    assert msg["parts"][0]["truncated"] is True
+
+    # A 50,000-character title must not blow past --max-chars even with zero matches.
+    huge_title_path = archive / "laptop/pi/sessions/proj/huge_title.jsonl"
+    huge_title_path.write_text(
+        json.dumps(
+            {
+                "type": "session",
+                "version": 3,
+                "id": "sess-ff445566",
+                "timestamp": "2026-12-18T10:00:00Z",
+                "cwd": "/work/repo",
+                "title": "T" * 50000,
+            }
+        )
+        + "\n"
+        + json.dumps(_msg("m1", None, "user", [{"type": "text", "text": "hello"}]))
+        + "\n",
+        encoding="utf-8",
+    )
+
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="ff445566",
+            turns_spec=None,
+            match="missing_term",
+            include_tools=False,
+            include_reasoning=False,
+            full=False,
+            max_chars=2000,
+            as_json=False,
+        )
+        == 0
+    )
+    title_text = capsys.readouterr().out
+    assert len(title_text) <= 2000
+
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="ff445566",
+            turns_spec=None,
+            match="missing_term",
+            include_tools=False,
+            include_reasoning=False,
+            full=False,
+            max_chars=2000,
+            as_json=True,
+        )
+        == 0
+    )
+    title_json = capsys.readouterr().out
+    assert len(title_json) <= 2000

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from sessiontrove.session_index import IndexedSession
 from sessiontrove.text_format import (
@@ -112,20 +113,12 @@ def _trim_single_turn(
             kept.append(block)
             continue
         if not kept:
-            overhead = len(render_output(candidate_for(())))
-            remaining = max(80, config.max_chars - overhead - 40)
-            cut_text, _ = truncate_text(
-                block.text, remaining, hint="pass --max-chars 0"
-            )
             kept.append(
-                RenderedBlock(
-                    text=cut_text,
-                    data={
-                        "role": block.data.get("role"),
-                        "timestamp": block.data.get("timestamp"),
-                        "truncated": True,
-                        "text_preview": cut_text,
-                    },
+                _fit_oversized_block(
+                    block,
+                    candidate_for=candidate_for,
+                    render_output=render_output,
+                    max_chars=config.max_chars,
                 )
             )
         break
@@ -135,6 +128,90 @@ def _trim_single_turn(
         omitted_tools=turn.omitted_tools,
         omitted_items=turn.omitted_items,
     )
+
+
+def _fit_oversized_block(
+    block: RenderedBlock,
+    *,
+    candidate_for: Callable[[Sequence[RenderedBlock]], BoundedOutput],
+    render_output: Callable[[BoundedOutput], str],
+    max_chars: int,
+) -> RenderedBlock:
+    """Shorten ``block`` via binary search so rendered output stays <= ``max_chars``."""
+    upper = max(len(block.text), _block_data_text_len(block.data))
+    lo, hi = 0, upper
+    best = _shorten_block(block, 0)
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        trial = _shorten_block(block, mid)
+        if len(render_output(candidate_for((trial,)))) <= max_chars:
+            best = trial
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best
+
+
+def _block_data_text_len(data: dict[str, Any]) -> int:
+    """Return total character length of textual fields inside ``data['parts']``."""
+    parts = data.get("parts")
+    if not isinstance(parts, list):
+        return 0
+    total = 0
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        for key in ("text", "arguments"):
+            val = part.get(key)
+            if isinstance(val, str):
+                total += len(val)
+    return total
+
+
+def _shorten_block(block: RenderedBlock, char_limit: int) -> RenderedBlock:
+    """Build a truncated copy of ``block`` keeping all structured JSON fields."""
+    cut_text, _ = truncate_text(
+        block.text, max(1, char_limit), hint="pass --max-chars 0"
+    )
+    new_data = dict(block.data)
+    new_data["truncated"] = True
+    parts = block.data.get("parts")
+    if isinstance(parts, list):
+        new_data["parts"] = _shorten_parts(parts, char_limit)
+    return RenderedBlock(text=cut_text, data=new_data)
+
+
+def _shorten_parts(parts: list[Any], char_limit: int) -> list[Any]:
+    """Truncate text/argument fields across ``parts`` to fit ``char_limit`` chars."""
+    remaining = max(0, char_limit)
+    shortened: list[Any] = []
+    for part in parts:
+        if not isinstance(part, dict):
+            shortened.append(part)
+            continue
+        copy = dict(part)
+        key = "text" if isinstance(copy.get("text"), str) else None
+        if key is None and isinstance(copy.get("arguments"), str):
+            key = "arguments"
+        if key is None:
+            shortened.append(copy)
+            continue
+        raw = copy[key]
+        if remaining <= 0:
+            if not shortened:
+                copy[key], _ = truncate_text(raw, 1, hint="pass --max-chars 0")
+                copy["truncated"] = True
+                shortened.append(copy)
+            break
+        if len(raw) <= remaining:
+            remaining -= len(raw)
+            shortened.append(copy)
+            continue
+        copy[key], _ = truncate_text(raw, remaining, hint="pass --max-chars 0")
+        copy["truncated"] = True
+        shortened.append(copy)
+        break
+    return shortened
 
 
 def continue_from_turn(
@@ -190,6 +267,8 @@ def build_show_command(
         parts.append("--reasoning")
     if config.render.full:
         parts.append("--full")
+    if config.as_json:
+        parts.append("--json")
     max_chars = (
         override_max_chars if override_max_chars is not None else config.max_chars
     )
