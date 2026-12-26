@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from sessiontrove.archive import archive
-from sessiontrove.harness import Host
+from sessiontrove.harness import Host, scan_archive
 from sessiontrove.harnesses.omp import HARNESS
 from sessiontrove.records import Session, UserRecord
 
@@ -112,7 +112,7 @@ def test_find_reads_the_omp_store_with_titles(tmp_path: Path) -> None:
     attachment.parent.mkdir(parents=True)
     attachment.write_text("sidecar attachment", encoding="utf-8")
 
-    found = HARNESS.find(root)
+    found = scan_archive(root, (HARNESS,))
 
     assert [session.id for session in found] == ["mac/omp/sessions/project/a.jsonl"]
     session = found[0]
@@ -140,7 +140,7 @@ def test_find_hides_spawned_subagent_sessions(tmp_path: Path) -> None:
     ]
     write_lines(root / "mac/omp/sessions/task.jsonl", subagent)
 
-    found = HARNESS.find(root)
+    found = scan_archive(root, (HARNESS,))
 
     assert [session.id for session in found] == ["mac/omp/sessions/chat.jsonl"]
 

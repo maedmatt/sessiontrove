@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import pytest
@@ -13,8 +13,9 @@ from sessiontrove.harness import (
     Source,
     check_directory_name,
     list_machine_dirs,
+    scan_archive,
 )
-from sessiontrove.records import Session
+from sessiontrove.records import Session, Transcript
 
 
 class ArchiveOnlyHarness(Harness):
@@ -63,16 +64,18 @@ def test_archive_only_harness_has_no_sessions_to_view(tmp_path: Path) -> None:
     """Without a reader, a harness finds nothing and serves no attachment."""
     harness = ArchiveOnlyHarness()
 
-    assert harness.find(tmp_path) == []
+    assert list(harness.find_sessions(tmp_path)) == []
+    assert scan_archive(tmp_path, (harness,)) == []
     assert harness.asset(Session(path=tmp_path / "session.jsonl"), "file.dat") is None
     with pytest.raises(NotImplementedError, match="must implement parse"):
         harness.parse(Session(path=tmp_path / "session.jsonl"))
 
 
 def test_list_machine_dirs_starts_with_the_root(tmp_path: Path) -> None:
-    """The root comes first without a machine name, then its real directories."""
+    """The root comes first without a machine name, then real non-hidden dirs."""
     (tmp_path / "mac").mkdir()
     (tmp_path / "linux").mkdir()
+    (tmp_path / ".previous").mkdir()
     (tmp_path / "notes.txt").write_text("not a machine", encoding="utf-8")
     (tmp_path / "link").symlink_to(tmp_path / "mac", target_is_directory=True)
 
@@ -80,6 +83,46 @@ def test_list_machine_dirs_starts_with_the_root(tmp_path: Path) -> None:
         ("", tmp_path),
         ("linux", tmp_path / "linux"),
         ("mac", tmp_path / "mac"),
+    ]
+
+
+class _NotesHarness(Harness):
+    """Minimal reader used to test archive scanning."""
+
+    name = "notes"
+
+    def sources(self, host: Host) -> Sequence[Source]:
+        return ()
+
+    def find_sessions(self, store_dir: Path) -> Iterator[Session]:
+        for path in sorted(store_dir.glob("*.txt")):
+            yield Session(path=path, name=path.stem)
+
+    def parse(self, session: Session) -> Transcript:
+        return Transcript(agent=self.name)
+
+
+def test_scan_archive_skips_hidden_dirs_and_symlinks_and_sets_metadata(
+    tmp_path: Path,
+) -> None:
+    """Archive scan handles machines, ignores .previous and symlinks, sets ids."""
+    root = tmp_path / "archive"
+    (root / "mac/notes").mkdir(parents=True)
+    (root / "mac/notes/a.txt").write_text("hi", encoding="utf-8")
+    (root / ".previous/notes").mkdir(parents=True)
+    (root / ".previous/notes/old.txt").write_text("old", encoding="utf-8")
+    (root / "linux/notes").mkdir(parents=True)
+    (root / "linux/notes/b.txt").write_text("hi", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "c.txt").write_text("secret", encoding="utf-8")
+    (root / "mac/linked").symlink_to(outside, target_is_directory=True)
+
+    found = scan_archive(root, (_NotesHarness(),))
+
+    assert [(s.id, s.agent, s.machine) for s in found] == [
+        ("linux/notes/b.txt", "notes", "linux"),
+        ("mac/notes/a.txt", "notes", "mac"),
     ]
 
 

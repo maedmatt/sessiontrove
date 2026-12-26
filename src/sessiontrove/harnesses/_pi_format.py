@@ -7,13 +7,22 @@ form a tree through ``id`` and ``parentId``.
 
 from __future__ import annotations
 
-import os
-from dataclasses import dataclass, replace
+from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
-from sessiontrove.harness import JsonObject, list_machine_dirs
-from sessiontrove.harnesses._jsonl import list_jsonl_files, parse_json_line
+from sessiontrove.harness import JsonObject
+from sessiontrove.harnesses._reading import (
+    LINE_LIMIT,
+    PREVIEW_RECORDS,
+    format_preview,
+    iter_json_lines,
+    list_files,
+    parse_json_line,
+    real_dir,
+    unreadable_line_record,
+)
 from sessiontrove.records import (
     AssistantRecord,
     CompactionRecord,
@@ -34,62 +43,22 @@ from sessiontrove.records import (
     UserRecord,
 )
 
-_LINE_LIMIT = 65536
-_PREVIEW_RECORDS = 50
-_PREVIEW_CHARS = 160
+
+def find_sessions(store_dir: Path) -> Iterator[Session]:
+    """Yield every Pi-format session inside ``<store_dir>/sessions``."""
+    return find_sessions_in_dir(real_dir(store_dir, "sessions"))
 
 
-def scan(root: Path, agent: str, parts: tuple[str, ...]) -> list[Session]:
-    """Return the sessions in the directory ``parts`` below each machine.
+def find_sessions_in_dir(directory: Path | None) -> Iterator[Session]:
+    """Yield every Pi-format session below ``directory``.
 
-    Args:
-      root: Directory given to the ``view`` command.
-      agent: Harness name written into each session.
-      parts: Path components from a machine directory to the session store,
-        such as ``("pi", "sessions")``.
+    A file without a session header and the task session of a spawned subagent
+    are left out.
     """
-    root = Path(os.path.abspath(root))
-    found: list[Session] = []
-    for machine, base in list_machine_dirs(root):
-        directory = _descend(base, parts)
-        if directory is not None:
-            found += scan_directory(directory, root, agent, machine)
-    return found
-
-
-def scan_directory(
-    directory: Path, root: Path, agent: str, machine: str
-) -> list[Session]:
-    """Return the sessions in one directory tree.
-
-    A file without a session header and the task session of a spawned
-    subagent are left out.
-    """
-    found: list[Session] = []
-    for path in list_jsonl_files(directory):
+    for path in list_files(directory):
         session = _summarize(path)
-        if session is None:
-            continue
-        found.append(
-            replace(
-                session,
-                agent=agent,
-                machine=machine,
-                id=path.relative_to(root).as_posix(),
-            )
-        )
-    return found
-
-
-@dataclass(slots=True)
-class _Header:
-    """Session-level metadata gathered while reading a Pi-format file."""
-
-    session_id: str | None = None
-    title: str | None = None
-    started: str | None = None
-    cwd: str | None = None
-    version: int | str | None = None
+        if session is not None:
+            yield session
 
 
 def parse_session(path: Path, agent: str) -> Transcript:
@@ -98,18 +67,9 @@ def parse_session(path: Path, agent: str) -> Transcript:
     records: list[Record] = []
     last_id: str | None = None
     with open(path, encoding="utf-8", errors="replace") as handle:
-        for number, line in enumerate(handle, start=1):
-            line = line.strip()
-            if not line:
-                continue
-            record = parse_json_line(line)
+        for number, line, record in iter_json_lines(handle):
             if record is None:
-                entry: Record = UnknownRecord(
-                    id=f"line-{number}",
-                    parent_id=last_id,
-                    timestamp=None,
-                    raw=line,
-                )
+                entry: Record = unreadable_line_record(number, line, last_id)
                 records.append(entry)
                 last_id = entry.id
                 continue
@@ -129,39 +89,15 @@ def parse_session(path: Path, agent: str) -> Transcript:
     )
 
 
-def _descend(base: Path, parts: tuple[str, ...]) -> Path | None:
-    """Return ``base`` joined with ``parts``, or None when it is not a real directory.
+@dataclass(slots=True)
+class _Header:
+    """Session-level metadata gathered while reading a Pi-format file."""
 
-    A symlink at any component counts as not real.
-    """
-    directory = base
-    for part in parts:
-        directory = directory / part
-        if directory.is_symlink():
-            return None
-    return directory if directory.is_dir() else None
-
-
-def _read_header_record(record: JsonObject, header: _Header) -> bool:
-    """Copy title and session data into ``header`` and return whether to skip it.
-
-    A ``title_change`` record updates the title and is also kept as a record.
-    """
-    kind = record.get("type")
-    if kind == "title":
-        header.title = record.get("title") or header.title
-        return True
-    if kind == "title_change" and record.get("title"):
-        header.title = record["title"]
-    if kind == "session" and header.session_id is None:
-        header.session_id = record.get("id")
-        header.started = record.get("timestamp")
-        header.cwd = record.get("cwd")
-        header.version = record.get("version")
-        if record.get("title"):
-            header.title = record["title"]
-        return True
-    return False
+    session_id: str | None = None
+    title: str | None = None
+    started: str | None = None
+    cwd: str | None = None
+    version: int | str | None = None
 
 
 def _summarize(path: Path) -> Session | None:
@@ -193,7 +129,7 @@ def _read_header(handle: TextIO) -> tuple[JsonObject | None, str | None]:
     """Return the session header and title, allowing a ``title`` record before it."""
     title = None
     for _ in range(4):
-        record = parse_json_line(handle.readline(_LINE_LIMIT))
+        record = parse_json_line(handle.readline(LINE_LIMIT))
         if record is None:
             return None, None
         if record.get("type") == "title":
@@ -207,8 +143,8 @@ def _read_header(handle: TextIO) -> tuple[JsonObject | None, str | None]:
 
 def _read_preview(handle: TextIO) -> str | None:
     """Return the first user text, or None for the task session of a subagent."""
-    for _ in range(_PREVIEW_RECORDS):
-        line = handle.readline(_LINE_LIMIT)
+    for _ in range(PREVIEW_RECORDS):
+        line = handle.readline(LINE_LIMIT)
         if not line:
             break
         record = parse_json_line(line)
@@ -222,14 +158,36 @@ def _read_preview(handle: TextIO) -> str | None:
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
         texts = [
-            part.get("text")
+            part["text"]
             for part in _list_parts(message.get("content"))
             if isinstance(part, dict) and isinstance(part.get("text"), str)
         ]
-        text = " ".join(" ".join(filter(None, texts)).split())
-        if text:
-            return text[:_PREVIEW_CHARS]
+        preview = format_preview(" ".join(filter(None, texts)))
+        if preview:
+            return preview
     return ""
+
+
+def _read_header_record(record: JsonObject, header: _Header) -> bool:
+    """Copy title and session data into ``header`` and return whether to skip it.
+
+    A ``title_change`` record updates the title and is also kept as a record.
+    """
+    kind = record.get("type")
+    if kind == "title":
+        header.title = record.get("title") or header.title
+        return True
+    if kind == "title_change" and record.get("title"):
+        header.title = record["title"]
+    if kind == "session" and header.session_id is None:
+        header.session_id = record.get("id")
+        header.started = record.get("timestamp")
+        header.cwd = record.get("cwd")
+        header.version = record.get("version")
+        if record.get("title"):
+            header.title = record["title"]
+        return True
+    return False
 
 
 def _convert_record(record: JsonObject, number: int, last_id: str | None) -> Record:

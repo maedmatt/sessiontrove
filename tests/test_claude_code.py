@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from sessiontrove.archive import archive
-from sessiontrove.harness import Host
+from sessiontrove.harness import Host, scan_archive
 from sessiontrove.harnesses.claude_code import HARNESS
 from sessiontrove.records import (
     AssistantRecord,
@@ -121,8 +121,12 @@ def test_find_discovers_sessions_with_titles_and_previews(tmp_path: Path) -> Non
         outside, [record("user", "o1", None, message={"role": "user", "content": "x"})]
     )
     (root / "mac/claude-code/projects/proj/link.jsonl").symlink_to(outside)
+    write_lines(
+        root / "mac/claude-code/projects/.previous/old.jsonl",
+        [record("user", "p1", None, message={"role": "user", "content": "old"})],
+    )
 
-    found = HARNESS.find(root)
+    found = scan_archive(root, (HARNESS,))
 
     assert [session.id for session in found] == [
         "mac/claude-code/projects/proj/abc.jsonl"

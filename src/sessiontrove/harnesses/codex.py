@@ -11,22 +11,24 @@ takes reasoning and tool calls from ``response_item``.
 from __future__ import annotations
 
 import json
-import os
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, Iterator, Sequence
 from compression import zstd
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, TextIO
 
-from sessiontrove.harness import (
-    Harness,
-    Host,
-    JsonObject,
-    Source,
-    list_machine_dirs,
+from sessiontrove.harness import Harness, Host, JsonObject, Source
+from sessiontrove.harnesses._reading import (
+    LINE_LIMIT,
+    PREVIEW_RECORDS,
+    format_preview,
+    iter_json_lines,
+    list_files,
+    parse_json_line,
+    real_dir,
+    unreadable_line_record,
 )
-from sessiontrove.harnesses._jsonl import list_jsonl_files, parse_json_line
 from sessiontrove.records import (
     AssistantRecord,
     CompactionRecord,
@@ -50,12 +52,7 @@ from sessiontrove.records import (
 # uncompressed file as a prefix.
 _ROLLOUT_PATTERNS = ("*.jsonl", "*.jsonl.zst")
 _ROLLOUT_SUFFIXES = (".jsonl", ".jsonl.zst")
-
-_LINE_LIMIT = 65536
-_PREVIEW_RECORDS = 50
-_PREVIEW_CHARS = 160
-
-_ROLLOUT_DIRS = (Path("sessions"), Path("archived_sessions"))
+_ROLLOUT_DIRS = ("sessions", "archived_sessions")
 _SKIPPED_EVENTS = {
     "token_count",
     "task_started",
@@ -104,29 +101,14 @@ class Codex(Harness):
             ),
         )
 
-    def find(self, root: Path) -> list[Session]:
-        root = Path(os.path.abspath(root))
-        found: list[Session] = []
-        for machine, base in list_machine_dirs(root):
-            codex_dir = base / "codex"
-            if codex_dir.is_symlink():
+    def find_sessions(self, store_dir: Path) -> Iterator[Session]:
+        titles = _read_titles(store_dir / "session_index.jsonl")
+        for path in _list_session_files(store_dir):
+            session = _summarize(path)
+            if session is None:
                 continue
-            titles = _read_titles(codex_dir / "session_index.jsonl")
-            for path in _list_rollout_files(codex_dir):
-                session = _summarize(path)
-                if session is None:
-                    continue
-                title = titles.get(session.session_id) if session.session_id else None
-                found.append(
-                    replace(
-                        session,
-                        title=title,
-                        agent=self.name,
-                        machine=machine,
-                        id=path.relative_to(root).as_posix(),
-                    )
-                )
-        return found
+            title = titles.get(session.session_id) if session.session_id else None
+            yield replace(session, title=title)
 
     def parse(self, session: Session) -> Transcript:
         session_id: str | None = None
@@ -138,31 +120,28 @@ class Codex(Harness):
         context = _TurnContext()
         last_id: str | None = None
         with _open_rollout(session.path) as handle:
-            for number, line in enumerate(handle, start=1):
-                line = line.strip()
-                if not line:
-                    continue
-                record = parse_json_line(line)
-                entries: list[Record]
+            for number, line, record in iter_json_lines(handle):
                 if record is None:
-                    entries = [UnknownRecord(id="", raw=line)]
-                elif record.get("type") == "session_meta" and not saw_meta:
+                    entry = unreadable_line_record(number, line, last_id)
+                    records.append(entry)
+                    last_id = entry.id
+                    continue
+                if record.get("type") == "session_meta" and not saw_meta:
                     payload = record.get("payload") or {}
                     session_id = payload.get("id")
                     started = payload.get("timestamp") or record.get("timestamp")
                     cwd = payload.get("cwd")
                     saw_meta = True
                     continue
-                else:
-                    entries = _convert_envelope(record, tool_names, context)
-                timestamp = record.get("timestamp") if record else None
-                for offset, entry in enumerate(entries):
+                entries = _convert_record(record, tool_names, context)
+                timestamp = record.get("timestamp")
+                for offset, item in enumerate(entries):
                     suffix = "" if len(entries) == 1 else f"-{offset}"
                     stamped = replace(
-                        entry,
+                        item,
                         id=f"line-{number}{suffix}",
                         parent_id=last_id,
-                        timestamp=entry.timestamp or timestamp,
+                        timestamp=item.timestamp or timestamp,
                     )
                     records.append(stamped)
                     last_id = stamped.id
@@ -175,15 +154,7 @@ class Codex(Harness):
         )
 
 
-@dataclass(slots=True)
-class _TurnContext:
-    """Active model and reasoning effort tracked across Codex turn contexts."""
-
-    model: str | None = None
-    effort: str | None = None
-
-
-def _list_rollout_files(codex_dir: Path) -> list[Path]:
+def _list_session_files(store_dir: Path) -> list[Path]:
     """Return the rollout files of the current and archived sessions.
 
     Codex compresses a finished rollout, and the archive keeps the plain file
@@ -192,10 +163,8 @@ def _list_rollout_files(codex_dir: Path) -> list[Path]:
     """
     newest: dict[Path, Path] = {}
     for rollout_dir in _ROLLOUT_DIRS:
-        directory = codex_dir / rollout_dir
-        if not directory.is_dir() or directory.is_symlink():
-            continue
-        for path in list_jsonl_files(directory, suffixes=_ROLLOUT_SUFFIXES):
+        directory = real_dir(store_dir, rollout_dir)
+        for path in list_files(directory, suffixes=_ROLLOUT_SUFFIXES):
             plain = path.with_name(path.name.removesuffix(".zst"))
             other = newest.get(plain)
             if other is None or _read_mtime_ns(path) >= _read_mtime_ns(other):
@@ -233,7 +202,7 @@ def _summarize(path: Path) -> Session | None:
     """Return the session row of one rollout, or None when it is not a chat."""
     try:
         with _open_rollout(path) as handle:
-            header = parse_json_line(handle.readline(_LINE_LIMIT))
+            header = parse_json_line(handle.readline(LINE_LIMIT))
             if header is None or header.get("type") != "session_meta":
                 return None
             payload = header.get("payload") or {}
@@ -255,35 +224,19 @@ def _summarize(path: Path) -> Session | None:
     )
 
 
-def _read_titles(path: Path) -> dict[str, str]:
-    """Return the thread name of each session id in ``session_index.jsonl``."""
-    titles: dict[str, str] = {}
-    if path.is_symlink() or not path.is_file():
-        return titles
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            for line in handle:
-                record = parse_json_line(line)
-                if record and record.get("id") and record.get("thread_name"):
-                    titles[record["id"]] = record["thread_name"]
-    except OSError:
-        pass
-    return titles
-
-
 def _read_preview(handle: TextIO) -> str:
     """Return the first user message that the user typed, or ``""``."""
-    for _ in range(_PREVIEW_RECORDS):
-        line = handle.readline(_LINE_LIMIT)
+    for _ in range(PREVIEW_RECORDS):
+        line = handle.readline(LINE_LIMIT)
         if not line:
             break
         record = parse_json_line(line)
         if record is None or record.get("type") != "event_msg":
             continue
         payload = record.get("payload")
-        text = " ".join(_read_user_text(payload).split())
-        if text and not text.startswith("<"):
-            return text[:_PREVIEW_CHARS]
+        preview = format_preview(_read_user_text(payload))
+        if preview and not preview.startswith("<"):
+            return preview
     return ""
 
 
@@ -298,11 +251,34 @@ def _read_user_text(payload: Any) -> str:
         return ""
     if item.get("type") != "UserMessage":
         return ""
-    parts = [_convert_message_part(part) for part in item.get("content") or []]
+    parts = [_convert_part(part) for part in item.get("content") or []]
     return " ".join(part.text or "" for part in parts if isinstance(part, TextPart))
 
 
-def _convert_envelope(
+def _read_titles(path: Path) -> dict[str, str]:
+    """Return the thread name of each session id in ``session_index.jsonl``."""
+    titles: dict[str, str] = {}
+    if path.is_symlink() or not path.is_file():
+        return titles
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            for _, _, record in iter_json_lines(handle):
+                if record and record.get("id") and record.get("thread_name"):
+                    titles[record["id"]] = record["thread_name"]
+    except OSError:
+        pass
+    return titles
+
+
+@dataclass(slots=True)
+class _TurnContext:
+    """Active model and reasoning effort tracked across Codex turn contexts."""
+
+    model: str | None = None
+    effort: str | None = None
+
+
+def _convert_record(
     record: JsonObject, tool_names: dict[Any, Any], context: _TurnContext
 ) -> list[Record]:
     """Return the viewer records for one envelope, which may be none.
@@ -359,19 +335,12 @@ def _convert_completed_item(item: Any, context: _TurnContext) -> list[Record]:
     """
     if not isinstance(item, dict):
         return []
-    parts = tuple(_convert_message_part(part) for part in item.get("content") or [])
+    parts = tuple(_convert_part(part) for part in item.get("content") or [])
     if item.get("type") == "UserMessage":
         return [UserRecord(id="", parts=parts)]
     if item.get("type") == "AgentMessage":
         return [AssistantRecord(id="", model=context.model, parts=parts)]
     return []
-
-
-def _convert_message_part(part: Any) -> Part:
-    """Return the viewer part for one content part of a message item."""
-    if isinstance(part, dict) and part.get("type") in ("text", "Text"):
-        return TextPart(text=part.get("text"))
-    return UnknownPart(raw=part)
 
 
 def _convert_item(
@@ -460,6 +429,13 @@ def _convert_turn_context(payload: JsonObject, context: _TurnContext) -> list[Re
         entries.append(ThinkingLevelRecord(id="", level=effort))
         context.effort = effort
     return entries
+
+
+def _convert_part(part: Any) -> Part:
+    """Return the viewer part for one content part of a message item."""
+    if isinstance(part, dict) and part.get("type") in ("text", "Text"):
+        return TextPart(text=part.get("text"))
+    return UnknownPart(raw=part)
 
 
 HARNESS = Codex()

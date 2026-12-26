@@ -13,16 +13,21 @@ once when OpenClaw wrote it twice during a delivery retry.
 
 from __future__ import annotations
 
-import json
 import os
 import stat
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 
-from sessiontrove.harness import Harness, Host, Source, list_machine_dirs
+from sessiontrove.harness import Harness, Host, Source
 from sessiontrove.harnesses import _pi_format
-from sessiontrove.harnesses._jsonl import parse_json_line
+from sessiontrove.harnesses._reading import (
+    follow_redirects,
+    iter_json_lines,
+    list_subdirs,
+    read_json_file,
+    real_dir,
+)
 from sessiontrove.records import Record, Session, Transcript
 
 _TEMPORARY_PATTERNS = ("*.lock", "*.tmp")
@@ -58,13 +63,15 @@ class OpenClaw(Harness):
             if _has_sessions(agent_dir)
         )
 
-    def find(self, root: Path) -> list[Session]:
-        root = Path(os.path.abspath(root))
-        found: list[Session] = []
-        for machine, base in list_machine_dirs(root):
-            for sessions_dir in _list_sessions_dirs(base):
-                found += self._find_in_sessions_dir(sessions_dir, root, machine)
-        return found
+    def find_sessions(self, store_dir: Path) -> Iterator[Session]:
+        for sessions_dir in _list_session_dirs(store_dir):
+            labels = _read_titles(sessions_dir / "sessions.json")
+            agent_name = sessions_dir.parent.name
+            for session in _pi_format.find_sessions_in_dir(sessions_dir):
+                if session.preview.startswith(_SELF_STARTED_PREFIXES):
+                    continue
+                label = labels.get(session.session_id) if session.session_id else None
+                yield replace(session, title=session.title or label or agent_name)
 
     def parse(self, session: Session) -> Transcript:
         parsed = _pi_format.parse_session(session.path, self.name)
@@ -75,33 +82,12 @@ class OpenClaw(Harness):
         redirects: dict[str, str | None] = {}
         records: list[Record] = []
         for record in parsed.records:
-            parent = record.parent_id
-            while parent in redirects:
-                parent = redirects[parent]
+            parent = follow_redirects(record.parent_id, redirects)
             if record.id in duplicate_ids:
                 redirects[record.id] = parent
                 continue
             records.append(replace(record, parent_id=parent))
         return replace(parsed, records=tuple(records))
-
-    # Private methods.
-
-    def _find_in_sessions_dir(
-        self, sessions_dir: Path, root: Path, machine: str
-    ) -> list[Session]:
-        """Return the sessions of one agent that a user started, with titles."""
-        labels = _read_labels(sessions_dir / "sessions.json")
-        agent_name = sessions_dir.parent.name
-        found: list[Session] = []
-        for session in _pi_format.scan_directory(
-            sessions_dir, root, self.name, machine
-        ):
-            if session.preview.startswith(_SELF_STARTED_PREFIXES):
-                continue
-            label = labels.get(session.session_id) if session.session_id else None
-            title = session.title or label or agent_name
-            found.append(replace(session, title=title))
-        return found
 
 
 def _has_sessions(agent_dir: Path) -> bool:
@@ -123,16 +109,26 @@ def _has_sessions(agent_dir: Path) -> bool:
         return True
 
 
-def _list_sessions_dirs(base: Path) -> list[Path]:
-    """Return the ``sessions`` directory of every agent archived below ``base``."""
-    agents_dir = base / "openclaw" / "agents"
-    if (base / "openclaw").is_symlink() or not _is_real_directory(agents_dir):
-        return []
+def _list_session_dirs(store_dir: Path) -> list[Path]:
+    """Return the ``sessions`` directory of every agent inside ``store_dir``."""
+    agents_dir = real_dir(store_dir, "agents")
     return [
-        agent_dir / "sessions"
-        for agent_dir in sorted(agents_dir.iterdir())
-        if _is_real_directory(agent_dir) and _is_real_directory(agent_dir / "sessions")
+        sessions_dir
+        for agent_dir in list_subdirs(agents_dir)
+        if (sessions_dir := real_dir(agent_dir, "sessions")) is not None
     ]
+
+
+def _read_titles(path: Path) -> dict[str, str]:
+    """Return the label of each session id in the ``sessions.json`` of an agent."""
+    index = read_json_file(path)
+    if not isinstance(index, dict):
+        return {}
+    return {
+        entry["sessionId"]: entry["label"]
+        for entry in index.values()
+        if isinstance(entry, dict) and entry.get("sessionId") and entry.get("label")
+    }
 
 
 def _find_duplicate_ids(path: Path) -> set[str]:
@@ -141,8 +137,7 @@ def _find_duplicate_ids(path: Path) -> set[str]:
     duplicate_ids: set[str] = set()
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
-            for line in handle:
-                record = parse_json_line(line)
+            for _, _, record in iter_json_lines(handle):
                 if record is None or record.get("type") != "message":
                     continue
                 message = record.get("message")
@@ -158,32 +153,6 @@ def _find_duplicate_ids(path: Path) -> set[str]:
     except OSError:
         pass
     return duplicate_ids
-
-
-def _read_labels(path: Path) -> dict[str, str]:
-    """Return the label of each session id in the ``sessions.json`` of an agent."""
-    if path.is_symlink() or not path.is_file():
-        return {}
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            index = json.load(handle)
-    except OSError, json.JSONDecodeError:
-        return {}
-    if not isinstance(index, dict):
-        return {}
-    return {
-        entry["sessionId"]: entry["label"]
-        for entry in index.values()
-        if isinstance(entry, dict) and entry.get("sessionId") and entry.get("label")
-    }
-
-
-def _is_real_directory(path: Path) -> bool:
-    """Return whether ``path`` is a readable directory and not a symlink to one."""
-    try:
-        return stat.S_ISDIR(os.lstat(path).st_mode)
-    except OSError:
-        return False
 
 
 HARNESS = OpenClaw()

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from sessiontrove.harness import Asset, Host
+from sessiontrove.harness import Asset, Host, scan_archive
 from sessiontrove.harnesses.chatgpt import HARNESS
 from sessiontrove.records import (
     AssistantRecord,
@@ -111,11 +111,12 @@ def make_export(root: Path) -> Path:
 
 
 def test_finds_conversations_in_an_export_or_its_parent(tmp_path: Path) -> None:
-    """An export is found as the root or as a child, but not through a symlink."""
+    """An export is found as the root or as a child, without symlinks or dots."""
     export = make_export(tmp_path)
+    make_export(tmp_path / ".previous")
 
-    parent_found = HARNESS.find(tmp_path)
-    direct_found = HARNESS.find(export)
+    parent_found = scan_archive(tmp_path, (HARNESS,))
+    direct_found = scan_archive(export, (HARNESS,))
 
     assert len(parent_found) == len(direct_found) == 1
     session = direct_found[0]
@@ -134,7 +135,7 @@ def test_finds_conversations_in_an_export_or_its_parent(tmp_path: Path) -> None:
 
     linked = tmp_path / "linked-export"
     linked.symlink_to(export, target_is_directory=True)
-    assert HARNESS.find(linked) == []
+    assert scan_archive(linked, (HARNESS,)) == []
 
 
 def test_finds_account_export_inside_a_complete_archive(tmp_path: Path) -> None:
@@ -142,7 +143,7 @@ def test_finds_account_export_inside_a_complete_archive(tmp_path: Path) -> None:
     archive = tmp_path / "archive"
     export = make_export(archive / "chatGPT")
 
-    found = HARNESS.find(archive)
+    found = scan_archive(archive, (HARNESS,))
 
     assert len(found) == 1
     session = found[0]
@@ -154,7 +155,7 @@ def test_finds_account_export_inside_a_complete_archive(tmp_path: Path) -> None:
 def test_parses_messages_reasoning_and_attachments(tmp_path: Path) -> None:
     """Messages, thoughts, images, and attachments are converted."""
     export = make_export(tmp_path)
-    session = HARNESS.find(export)[0]
+    session = scan_archive(export, (HARNESS,))[0]
 
     parsed = HARNESS.parse(session)
 
@@ -193,7 +194,7 @@ def test_parses_messages_reasoning_and_attachments(tmp_path: Path) -> None:
 def test_resolves_only_assets_inside_the_export(tmp_path: Path) -> None:
     """Only a regular ``.dat`` file inside the export is served."""
     export = make_export(tmp_path)
-    session = HARNESS.find(export)[0]
+    session = scan_archive(export, (HARNESS,))[0]
     outside = tmp_path / "outside.dat"
     outside.write_bytes(PNG)
     (export / "linked.dat").symlink_to(outside)

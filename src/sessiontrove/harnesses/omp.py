@@ -6,7 +6,7 @@ which the shared Pi-format reader understands.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 from sessiontrove.harness import Harness, Host, Source
@@ -46,8 +46,8 @@ class Omp(Harness):
             ),
         )
 
-    def find(self, root: Path) -> list[Session]:
-        return _pi_format.scan(root, self.name, ("omp", "sessions"))
+    def find_sessions(self, store_dir: Path) -> Iterator[Session]:
+        return _pi_format.find_sessions(store_dir)
 
     def parse(self, session: Session) -> Transcript:
         return _pi_format.parse_session(session.path, self.name)

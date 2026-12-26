@@ -141,7 +141,7 @@ HARNESS = Example()
 
 `name` is the agent's directory inside `<archive>/<machine>`. `host` gives the home directory, the environment, and the platform of the computer. Each `Source` is a file or directory tree to copy: `path` on this computer, `target` inside the agent's directory, and optional `patterns` and `exclude_patterns`. A pattern without `/` is matched against the file name, and one with `/` against the path below `path`. `kind="sqlite"` marks files that are SQLite databases, so they are copied as consistent snapshots. Sources that do not exist are skipped. Modules whose names start with an underscore are not loaded, so shared code can live there. `tests/test_pi.py` is the shortest test to copy, and `harnesses/antigravity_cli.py` shows every option in use.
 
-To show the agent's sessions in the viewer, the same class also implements `find(root)`, which returns a summary and a `SessionRef` for each archived session, and `parse(session)`, which returns the records the viewer renders. `asset(session, filename)` is optional and serves attachments. An agent without these methods is archived but not listed in the viewer. `harnesses/pi.py` with the shared `harnesses/_pi_format.py` is the shortest reader to copy.
+To show the agent's sessions in the viewer, the same class also implements `find_sessions(store_dir)`, which yields a `Session` for each session in one harness directory of one machine, and `parse(session)`, which returns a `Transcript` of typed records from `sessiontrove.records`. `asset(session, filename)` is optional and serves attachments. An agent without these methods is archived but not listed in the viewer. `harnesses/pi.py` with the shared `harnesses/_pi_format.py` is the shortest reader to copy.
 
 ## Development
 

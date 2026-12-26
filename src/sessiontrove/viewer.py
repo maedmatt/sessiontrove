@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qs, quote, urlsplit
 
-from sessiontrove.harness import Asset, Harness
+from sessiontrove.harness import Asset, Harness, scan_archive
 from sessiontrove.records import Session, to_json
 from sessiontrove.registry import load_harnesses
 
@@ -64,13 +64,12 @@ class ViewerServer(ThreadingHTTPServer):
 
     def sessions(self) -> list[dict[str, Any]]:
         """Scan the archive again and return the session list, newest first."""
-        found: list[Session] = []
-        sessions: dict[str, tuple[Harness, Session]] = {}
-        for harness in self._harnesses:
-            for session in harness.find(self.root):
-                sessions[session.id] = (harness, session)
-                found.append(session)
+        harnesses_by_name = {harness.name: harness for harness in self._harnesses}
+        found = scan_archive(self.root, self._harnesses)
         found.sort(key=lambda session: session.started or "", reverse=True)
+        sessions = {
+            session.id: (harnesses_by_name[session.agent], session) for session in found
+        }
         with self._lock:
             self._sessions = sessions
         return [to_json(session) for session in found]

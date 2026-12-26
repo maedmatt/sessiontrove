@@ -9,9 +9,7 @@ holds a list of conversations, next to the attachment files, which are named
 
 from __future__ import annotations
 
-import json
-import os
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -22,6 +20,13 @@ from sessiontrove.harness import (
     Host,
     JsonObject,
     Source,
+)
+from sessiontrove.harnesses._reading import (
+    follow_redirects,
+    format_preview,
+    list_files,
+    list_subdirs,
+    read_json_file,
 )
 from sessiontrove.records import (
     AssistantRecord,
@@ -38,8 +43,6 @@ from sessiontrove.records import (
     UserRecord,
     to_json,
 )
-
-_PREVIEW_CHARS = 160
 
 # First bytes of a file and the content type they identify.
 _SIGNATURES = (
@@ -60,30 +63,20 @@ class ChatGpt(Harness):
     def sources(self, host: Host) -> Sequence[Source]:
         return ()
 
-    def find(self, root: Path) -> list[Session]:
-        root = Path(os.path.abspath(root))
-        found: list[Session] = []
-        for export in _list_exports(root):
-            for shard in sorted(export.glob("conversations-*.json")):
-                if shard.is_symlink() or not shard.is_file():
-                    continue
-                relative = shard.relative_to(root).as_posix()
-                for conversation_id, conversation in _read_conversations(shard):
-                    found.append(
-                        Session(
-                            path=shard,
-                            key=conversation_id,
-                            id=f"chatgpt:{relative}#{conversation_id}",
-                            name=conversation_id,
-                            session_id=conversation_id,
-                            title=conversation.get("title"),
-                            preview=_read_preview(conversation),
-                            started=_to_timestamp(conversation.get("create_time")),
-                            agent=self.name,
-                            machine="",
-                        )
-                    )
-        return found
+    def find_sessions(self, store_dir: Path) -> Iterator[Session]:
+        for shard in list_files(store_dir, suffixes=(".json",), recursive=False):
+            if not shard.name.startswith("conversations-"):
+                continue
+            for conversation_id, conversation in _read_conversations(shard):
+                yield Session(
+                    path=shard,
+                    key=conversation_id,
+                    name=conversation_id,
+                    session_id=conversation_id,
+                    title=conversation.get("title"),
+                    preview=_read_preview(conversation),
+                    started=_to_timestamp(conversation.get("create_time")),
+                )
 
     def parse(self, session: Session) -> Transcript:
         conversation = _load_conversation(session)
@@ -101,7 +94,7 @@ class ChatGpt(Harness):
             if not isinstance(node, dict):
                 continue
             record_id = str(node.get("id") or key)
-            parent = _follow_redirects(node.get("parent"), redirects)
+            parent = follow_redirects(node.get("parent"), redirects)
             message = node.get("message")
             if not isinstance(message, dict):
                 redirects[record_id] = parent
@@ -115,7 +108,7 @@ class ChatGpt(Harness):
                 continue
             records.append(entry)
 
-        current = _follow_redirects(conversation.get("current_node"), redirects)
+        current = follow_redirects(conversation.get("current_node"), redirects)
         return Transcript(
             agent=self.name,
             records=tuple(records),
@@ -136,28 +129,28 @@ class ChatGpt(Harness):
         name = _read_asset_names(export).get(filename, filename)
         return Asset(path, _detect_content_type(path, name), name)
 
+    # Private methods.
+
+    def _store_dirs(self, root: Path) -> Iterator[tuple[str, Path]]:
+        for export in _list_exports(root):
+            yield "", export
+
 
 def _list_exports(root: Path) -> list[Path]:
     """Return the export directories at ``root``, below it, and in ``chatGPT/``."""
     if root.is_symlink() or not root.is_dir():
         return []
-    children = sorted(
-        path for path in root.iterdir() if path.is_dir() and not path.is_symlink()
-    )
+    children = list_subdirs(root)
     candidates = [root, *children]
     account = root / "chatGPT"
     if account in children:
-        candidates += sorted(
-            path
-            for path in account.iterdir()
-            if path.is_dir() and not path.is_symlink()
-        )
+        candidates += list_subdirs(account)
     return [path for path in candidates if any(path.glob("conversations-*.json"))]
 
 
 def _read_conversations(shard: Path) -> list[tuple[str, JsonObject]]:
     """Return ``(id, conversation)`` pairs for the conversations in one file."""
-    conversations = _read_json(shard)
+    conversations = read_json_file(shard)
     if not isinstance(conversations, list):
         return []
     found: list[tuple[str, JsonObject]] = []
@@ -178,18 +171,9 @@ def _load_conversation(session: Session) -> JsonObject:
     raise OSError(f"conversation not found in {session.path}")
 
 
-def _read_json(path: Path) -> Any:
-    """Return the parsed content of a JSON file, or None when it cannot be read."""
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            return json.load(handle)
-    except OSError, json.JSONDecodeError:
-        return None
-
-
 def _read_asset_names(export: Path) -> dict[str, str]:
     """Return the original file name of each attachment file in the export."""
-    value = _read_json(export / "conversation_asset_file_names.json")
+    value = read_json_file(export / "conversation_asset_file_names.json")
     if not isinstance(value, dict):
         return {}
     return {
@@ -211,10 +195,9 @@ def _read_preview(conversation: JsonObject) -> str:
         author = message.get("author")
         if not isinstance(author, dict) or author.get("role") != "user":
             continue
-        text = " ".join(_list_texts(message.get("content")))
-        text = " ".join(text.split())
-        if text:
-            return text[:_PREVIEW_CHARS]
+        preview = format_preview(" ".join(_list_texts(message.get("content"))))
+        if preview:
+            return preview
     return ""
 
 
@@ -467,20 +450,6 @@ def _read_file_id(pointer: Any) -> str | None:
     if not isinstance(pointer, str):
         return None
     return pointer.split("://", 1)[-1]
-
-
-def _follow_redirects(record_id: Any, redirects: dict[str, str | None]) -> str | None:
-    """Return the nearest shown record that ``record_id`` leads to, or None."""
-    if record_id is None:
-        return None
-    record_id = str(record_id)
-    seen: set[str] = set()
-    while record_id in redirects and record_id not in seen:
-        seen.add(record_id)
-        record_id = redirects[record_id]
-        if record_id is None:
-            return None
-    return record_id
 
 
 def _to_timestamp(value: Any) -> str | None:

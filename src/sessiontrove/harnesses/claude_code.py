@@ -9,20 +9,21 @@ is shown.
 
 from __future__ import annotations
 
-import os
-from collections.abc import Sequence
-from dataclasses import replace
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
-from sessiontrove.harness import (
-    Harness,
-    Host,
-    JsonObject,
-    Source,
-    list_machine_dirs,
+from sessiontrove.harness import Harness, Host, JsonObject, Source
+from sessiontrove.harnesses._reading import (
+    follow_redirects,
+    format_preview,
+    iter_json_lines,
+    list_files,
+    list_subdirs,
+    parse_json_line,
+    real_dir,
+    unreadable_line_record,
 )
-from sessiontrove.harnesses._jsonl import parse_json_line
 from sessiontrove.records import (
     AssistantRecord,
     CompactionRecord,
@@ -42,7 +43,6 @@ from sessiontrove.records import (
 )
 
 _SUMMARY_LINES = 300
-_PREVIEW_CHARS = 160
 
 # Record types that hold application state and are not part of the conversation.
 _STATE_RECORD_TYPES = {
@@ -80,36 +80,17 @@ class ClaudeCode(Harness):
             Source(path=config_dir / "history.jsonl", target=Path("history.jsonl")),
         )
 
-    def find(self, root: Path) -> list[Session]:
-        root = Path(os.path.abspath(root))
-        found: list[Session] = []
-        for machine, base in list_machine_dirs(root):
-            projects = base / "claude-code" / "projects"
-            if (base / "claude-code").is_symlink() or projects.is_symlink():
-                continue
-            if not projects.is_dir():
-                continue
-            for path in _list_session_files(projects):
-                session = _summarize(path)
-                if session is None:
-                    continue
-                found.append(
-                    replace(
-                        session,
-                        agent=self.name,
-                        machine=machine,
-                        id=path.relative_to(root).as_posix(),
-                    )
-                )
-        return found
+    def find_sessions(self, store_dir: Path) -> Iterator[Session]:
+        for path in _list_session_files(store_dir):
+            session = _summarize(path)
+            if session is not None:
+                yield session
 
     def parse(self, session: Session) -> Transcript:
         transcript = _Transcript()
         with open(session.path, encoding="utf-8", errors="replace") as handle:
-            for number, line in enumerate(handle, start=1):
-                line = line.strip()
-                if line:
-                    transcript.add_line(number, line)
+            for number, line, record in iter_json_lines(handle):
+                transcript.add_line(number, line, record)
         return Transcript(
             agent=self.name,
             records=tuple(transcript.records),
@@ -121,76 +102,12 @@ class ClaudeCode(Harness):
         )
 
 
-class _Transcript:
-    """The viewer records of one transcript, built one line at a time."""
-
-    def __init__(self) -> None:
-        self.session_id: str | None = None
-        self.started: str | None = None
-        self.cwd: str | None = None
-        self.version: str | None = None
-        self.title: str | None = None
-        self.records: list[Record] = []
-        self._redirects: dict[Any, Any] = {}
-        self._tool_names: dict[Any, Any] = {}
-        self._last_id: str | None = None
-
-    # Methods.
-
-    def add_line(self, number: int, line: str) -> None:
-        """Add the record on line ``number`` of the transcript file."""
-        record = parse_json_line(line)
-        if record is None:
-            self._append(
-                UnknownRecord(
-                    id=f"line-{number}",
-                    parent_id=self._last_id,
-                    timestamp=None,
-                    raw=line,
-                )
-            )
-            return
-        self.title = _read_title(record) or self.title
-        if self.session_id is None and record.get("sessionId") and record.get("uuid"):
-            self.session_id = record.get("sessionId")
-            self.started = record.get("timestamp")
-            self.cwd = record.get("cwd")
-            self.version = record.get("version")
-        parent = record.get("parentUuid")
-        while parent in self._redirects:
-            parent = self._redirects[parent]
-        if _is_skipped(record):
-            if record.get("uuid"):
-                self._redirects[record["uuid"]] = parent
-            return
-        record_id = str(record.get("uuid") or f"line-{number}")
-        parent_id = parent if "parentUuid" in record else self._last_id
-        timestamp = record.get("timestamp")
-        entry = _convert_record(
-            record, self._tool_names, record_id, parent_id, timestamp
-        )
-        self._append(entry)
-
-    # Private methods.
-
-    def _append(self, entry: Record) -> None:
-        self.records.append(entry)
-        self._last_id = entry.id
-
-
-def _list_session_files(projects: Path) -> list[Path]:
+def _list_session_files(store_dir: Path) -> list[Path]:
     """Return the transcript files directly inside each project directory."""
+    projects = real_dir(store_dir, "projects")
     files: list[Path] = []
-    for project in sorted(projects.iterdir()):
-        if project.is_symlink() or not project.is_dir():
-            continue
-        for path in sorted(project.iterdir()):
-            if (
-                path.name.endswith(".jsonl")
-                and not path.is_symlink()
-                and path.is_file()
-            ):
-                files.append(path)
+    for project in list_subdirs(projects):
+        files.extend(list_files(project, recursive=False))
     return files
 
 
@@ -245,9 +162,9 @@ def _read_preview(record: JsonObject) -> str:
             if isinstance(part, dict) and isinstance(part.get("text"), str)
         ]
     for text in texts:
-        text = " ".join(text.split())
-        if text and not text.startswith("<") and not text.startswith("Caveat:"):
-            return text[:_PREVIEW_CHARS]
+        preview = format_preview(text)
+        if preview and not preview.startswith(("<", "Caveat:")):
+            return preview
     return ""
 
 
@@ -261,6 +178,53 @@ def _read_title(record: JsonObject) -> str | None:
     if kind == "summary":
         return record.get("summary")
     return None
+
+
+class _Transcript:
+    """The viewer records of one transcript, built one line at a time."""
+
+    def __init__(self) -> None:
+        self.session_id: str | None = None
+        self.started: str | None = None
+        self.cwd: str | None = None
+        self.version: str | None = None
+        self.title: str | None = None
+        self.records: list[Record] = []
+        self._redirects: dict[str, str | None] = {}
+        self._tool_names: dict[Any, Any] = {}
+        self._last_id: str | None = None
+
+    # Methods.
+
+    def add_line(self, number: int, line: str, record: JsonObject | None) -> None:
+        """Add the record on line ``number`` of the transcript file."""
+        if record is None:
+            self._append(unreadable_line_record(number, line, self._last_id))
+            return
+        self.title = _read_title(record) or self.title
+        if self.session_id is None and record.get("sessionId") and record.get("uuid"):
+            self.session_id = record.get("sessionId")
+            self.started = record.get("timestamp")
+            self.cwd = record.get("cwd")
+            self.version = record.get("version")
+        parent = follow_redirects(record.get("parentUuid"), self._redirects)
+        if _is_skipped(record):
+            if record.get("uuid"):
+                self._redirects[str(record["uuid"])] = parent
+            return
+        record_id = str(record.get("uuid") or f"line-{number}")
+        parent_id = parent if "parentUuid" in record else self._last_id
+        timestamp = record.get("timestamp")
+        entry = _convert_record(
+            record, self._tool_names, record_id, parent_id, timestamp
+        )
+        self._append(entry)
+
+    # Private methods.
+
+    def _append(self, entry: Record) -> None:
+        self.records.append(entry)
+        self._last_id = entry.id
 
 
 def _is_skipped(record: JsonObject) -> bool:

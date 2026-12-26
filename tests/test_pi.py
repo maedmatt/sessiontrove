@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from sessiontrove.archive import archive
-from sessiontrove.harness import Host
+from sessiontrove.harness import Host, scan_archive
 from sessiontrove.harnesses.pi import HARNESS
 from sessiontrove.records import (
     AssistantRecord,
@@ -109,8 +109,9 @@ def test_find_discovers_archived_sessions_per_machine(tmp_path: Path) -> None:
     outside = tmp_path / "outside.jsonl"
     write_session(outside, [])
     (root / "mac/pi/sessions/link.jsonl").symlink_to(outside)
+    write_session(root / "mac/pi/sessions/.previous/old.jsonl", [])
 
-    found = HARNESS.find(root)
+    found = scan_archive(root, (HARNESS,))
 
     assert [session.id for session in found] == [
         "linux/pi/sessions/b.jsonl",
@@ -129,7 +130,7 @@ def test_find_accepts_a_single_machine_directory(tmp_path: Path) -> None:
     """A machine directory given as root yields ids without a machine name."""
     write_session(tmp_path / "pi/sessions/a.jsonl", [])
 
-    found = HARNESS.find(tmp_path)
+    found = scan_archive(tmp_path, (HARNESS,))
 
     assert [(session.id, session.machine) for session in found] == [
         ("pi/sessions/a.jsonl", "")

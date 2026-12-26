@@ -97,11 +97,9 @@ class NotesHarness(Harness):
     def sources(self, host: Host) -> Sequence[Source]:
         return ()
 
-    def find(self, root: Path) -> list[Session]:
-        return [
-            Session(path=path, id=path.name, agent=self.name, machine="")
-            for path in sorted(root.glob("*.txt"))
-        ]
+    def find_sessions(self, store_dir: Path) -> Iterator[Session]:
+        for path in sorted(store_dir.glob("*.txt")):
+            yield Session(path=path, name=path.stem)
 
     def parse(self, session: Session) -> Transcript:
         text = session.path.read_text(encoding="utf-8")
@@ -164,18 +162,20 @@ def test_serves_the_sessions_of_any_loaded_harness(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A harness needs no change in the viewer to be listed and opened."""
-    (tmp_path / "idea.txt").write_text("a note", encoding="utf-8")
+    note = tmp_path / "notes/idea.txt"
+    note.parent.mkdir()
+    note.write_text("a note", encoding="utf-8")
     monkeypatch.setattr("sessiontrove.viewer.load_harnesses", lambda: (NotesHarness(),))
 
     with run_server(tmp_path) as server:
         _, _, body = get(server, "/api/sessions")
         assert [summary["agent"] for summary in json.loads(body)] == ["notes"]
 
-        status, _, body = get(server, "/api/session?id=idea.txt")
+        status, _, body = get(server, "/api/session?id=notes/idea.txt")
         assert status == 200
         assert json.loads(body)["records"][0]["parts"][0]["text"] == "a note"
 
-        assert get(server, "/api/asset?session=idea.txt&file=idea.txt")[0] == 404
+        assert get(server, "/api/asset?session=notes/idea.txt&file=idea.txt")[0] == 404
 
 
 def test_rejects_traversal_symlinks_and_unknown_paths(server: ViewerServer) -> None:

@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from sessiontrove.archive import archive
-from sessiontrove.harness import Host, JsonObject
+from sessiontrove.harness import Host, JsonObject, scan_archive
 from sessiontrove.harnesses.codex import HARNESS
 from sessiontrove.records import (
     AssistantRecord,
@@ -135,8 +135,9 @@ def test_find_discovers_rollouts_in_both_stores(tmp_path: Path) -> None:
     outside = tmp_path / "outside.jsonl"
     write_lines(outside, [META])
     (root / "mac/codex/sessions/link.jsonl").symlink_to(outside)
+    write_lines(root / "mac/codex/sessions/.previous/old.jsonl", [META])
 
-    found = HARNESS.find(root)
+    found = scan_archive(root, (HARNESS,))
 
     assert [session.id for session in found] == [
         "mac/codex/sessions/2026/08/24/rollout.jsonl",
@@ -158,7 +159,7 @@ def test_find_lists_compressed_rollouts(tmp_path: Path) -> None:
         [META, user_message("explain this repo")],
     )
 
-    found = HARNESS.find(root)
+    found = scan_archive(root, (HARNESS,))
 
     assert len(found) == 1
     session = found[0]
@@ -186,7 +187,7 @@ def test_find_lists_one_file_of_a_plain_and_compressed_pair(
     os.utime(sessions / "rollout-1.jsonl", (plain_mtime_s, plain_mtime_s))
     os.utime(sessions / "rollout-1.jsonl.zst", (compressed_mtime_s, compressed_mtime_s))
 
-    found = HARNESS.find(tmp_path / "archive")
+    found = scan_archive(tmp_path / "archive", (HARNESS,))
 
     assert [session.path.name for session in found] == [expected]
 
@@ -214,7 +215,7 @@ def test_damaged_compressed_rollout_is_skipped_and_cannot_be_parsed(
     data = path.read_bytes()
     path.write_bytes(b"not zstd data" if damage == "not zstd data" else data[:40])
 
-    assert HARNESS.find(tmp_path / "archive") == []
+    assert scan_archive(tmp_path / "archive", (HARNESS,)) == []
     with pytest.raises(OSError, match="cannot decompress"):
         HARNESS.parse(Session(path=path))
 
@@ -418,7 +419,7 @@ def test_find_and_parse_read_messages_written_as_items(tmp_path: Path) -> None:
         ],
     )
 
-    [session] = HARNESS.find(tmp_path)
+    [session] = scan_archive(tmp_path, (HARNESS,))
     records = HARNESS.parse(session).records
 
     assert session.preview == "run the tests"

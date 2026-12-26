@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from sessiontrove.archive import archive
-from sessiontrove.harness import Host, Source
+from sessiontrove.harness import Host, Source, scan_archive
 from sessiontrove.harnesses.openclaw import HARNESS
 from sessiontrove.records import Session, TextPart, UserRecord
 
@@ -139,7 +139,7 @@ def test_find_walks_personas_and_labels_sessions(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    found = HARNESS.find(root)
+    found = scan_archive(root, (HARNESS,))
 
     rows = [(session.id, session.title) for session in found]
     assert rows == [
@@ -173,7 +173,7 @@ def test_find_hides_machine_initiated_sessions(tmp_path: Path) -> None:
         session_lines("s5", "Control-plane task id: sable-supervisor-x"),
     )
 
-    found = HARNESS.find(root)
+    found = scan_archive(root, (HARNESS,))
 
     assert [session.id for session in found] == [
         "mac/openclaw/agents/main/sessions/chat.jsonl"

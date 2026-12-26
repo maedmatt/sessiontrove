@@ -4,7 +4,8 @@ Sessiontrove copies the session files of coding-agent harnesses into a private a
 
 ## Layout
 
-- `src/sessiontrove/harness.py`: the `Harness` interface and the `Host`, `Source`, `SessionRef`, and `Asset` dataclasses. `sources()` serves the `archive` command. `find()`, `parse()`, and `asset()` serve the viewer.
+- `src/sessiontrove/harness.py`: the `Harness` interface, `Host`, `Source`, `Asset`, and `scan_archive()`. `sources()` serves the `archive` command. `find_sessions()`, `parse()`, and `asset()` serve the viewer.
+- `src/sessiontrove/records.py`: the frozen dataclasses returned by readers (`Session`, `Transcript`, records, and parts) and `to_json()`.
 - `src/sessiontrove/harnesses/`: one module per harness. Each module defines `HARNESS`. Modules whose names start with an underscore hold code that several harnesses share.
 - `src/sessiontrove/registry.py`: loads every module in `harnesses/`.
 - `src/sessiontrove/archive.py`: copies the files that the harnesses name.
