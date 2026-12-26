@@ -7,8 +7,19 @@ from collections.abc import Callable
 from pathlib import Path
 
 from sessiontrove.archive import archive
-from sessiontrove.harness import Host, SessionRef
+from sessiontrove.harness import Host
 from sessiontrove.harnesses.claude_code import HARNESS
+from sessiontrove.records import (
+    AssistantRecord,
+    CompactionRecord,
+    ImagePart,
+    Session,
+    TextPart,
+    ToolCallPart,
+    ToolResultRecord,
+    UnknownRecord,
+    UserRecord,
+)
 
 
 def record(kind: str, uuid: str, parent: str | None, **extra) -> dict:
@@ -113,15 +124,15 @@ def test_find_discovers_sessions_with_titles_and_previews(tmp_path: Path) -> Non
 
     found = HARNESS.find(root)
 
-    assert [summary["id"] for summary, _ in found] == [
+    assert [session.id for session in found] == [
         "mac/claude-code/projects/proj/abc.jsonl"
     ]
-    summary = found[0][0]
-    assert summary["agent"] == "claude-code"
-    assert summary["machine"] == "mac"
-    assert summary["cwd"] == "/home/user/project"
-    assert summary["title"] == "Fix the parser"
-    assert summary["preview"] == "hello claude"
+    found_session = found[0]
+    assert found_session.agent == "claude-code"
+    assert found_session.machine == "mac"
+    assert found_session.cwd == "/home/user/project"
+    assert found_session.title == "Fix the parser"
+    assert found_session.preview == "hello claude"
 
 
 def test_parse_maps_messages_tools_and_system_records(tmp_path: Path) -> None:
@@ -197,31 +208,37 @@ def test_parse_maps_messages_tools_and_system_records(tmp_path: Path) -> None:
         ],
     )
 
-    parsed = HARNESS.parse(SessionRef(session))
+    parsed = HARNESS.parse(Session(path=session))
 
-    assert parsed["agent"] == "claude-code"
-    assert parsed["meta"]["session_id"] == "sess-1"
-    assert parsed["meta"]["cwd"] == "/home/user/project"
-    kinds = [entry["kind"] for entry in parsed["records"]]
-    assert kinds == ["user", "assistant", "tool_result", "compaction", "unknown"]
-
-    user, assistant, result, compaction, unknown = parsed["records"]
-    assert user["parts"] == [{"type": "text", "text": "run ls"}]
-    assert assistant["model"] == "claude-fable-5"
-    assert assistant["parts"][2] == {
-        "type": "tool_call",
-        "name": "Bash",
-        "arguments": {"command": "ls"},
-    }
-    assert result["toolName"] == "Bash"
-    assert result["isError"] is False
-    assert result["parts"] == [
-        {"type": "text", "text": "a.txt"},
-        {"type": "image", "mimeType": "image/png", "data": "aGk="},
+    assert parsed.agent == "claude-code"
+    assert parsed.session_id == "sess-1"
+    assert parsed.cwd == "/home/user/project"
+    assert [type(entry) for entry in parsed.records] == [
+        UserRecord,
+        AssistantRecord,
+        ToolResultRecord,
+        CompactionRecord,
+        UnknownRecord,
     ]
-    assert result["parentId"] == "b", "skipped records must not break the chain"
-    assert compaction["tokensBefore"] == 84000
-    assert unknown["raw"]["type"] == "mystery"
+
+    user, assistant, result, compaction, unknown = parsed.records
+    assert isinstance(user, UserRecord)
+    assert user.parts == (TextPart(text="run ls"),)
+    assert isinstance(assistant, AssistantRecord)
+    assert assistant.model == "claude-fable-5"
+    assert assistant.parts[2] == ToolCallPart(name="Bash", arguments={"command": "ls"})
+    assert isinstance(result, ToolResultRecord)
+    assert result.tool_name == "Bash"
+    assert result.is_error is False
+    assert result.parts == (
+        TextPart(text="a.txt"),
+        ImagePart(mime_type="image/png", data="aGk="),
+    )
+    assert result.parent_id == "b", "skipped records must not break the chain"
+    assert isinstance(compaction, CompactionRecord)
+    assert compaction.tokens_before == 84000
+    assert isinstance(unknown, UnknownRecord)
+    assert unknown.raw["type"] == "mystery"
 
 
 def test_parse_skips_sidechains_and_keeps_bad_lines(tmp_path: Path) -> None:
@@ -242,8 +259,8 @@ def test_parse_skips_sidechains_and_keeps_bad_lines(tmp_path: Path) -> None:
         ],
     )
 
-    parsed = HARNESS.parse(SessionRef(session))
+    parsed = HARNESS.parse(Session(path=session))
 
-    kinds = [entry["kind"] for entry in parsed["records"]]
-    assert kinds == ["user", "unknown"]
-    assert parsed["records"][1]["raw"] == "not json at all"
+    assert [type(entry) for entry in parsed.records] == [UserRecord, UnknownRecord]
+    assert isinstance(parsed.records[1], UnknownRecord)
+    assert parsed.records[1].raw == "not json at all"

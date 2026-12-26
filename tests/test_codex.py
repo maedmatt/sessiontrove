@@ -11,8 +11,23 @@ from pathlib import Path
 import pytest
 
 from sessiontrove.archive import archive
-from sessiontrove.harness import Host, JsonObject, SessionRef
+from sessiontrove.harness import Host, JsonObject
 from sessiontrove.harnesses.codex import HARNESS
+from sessiontrove.records import (
+    AssistantRecord,
+    CompactionRecord,
+    CustomRecord,
+    ModelChangeRecord,
+    Session,
+    TextPart,
+    ThinkingLevelRecord,
+    ThinkingPart,
+    ToolCallPart,
+    ToolResultRecord,
+    UnknownPart,
+    UnknownRecord,
+    UserRecord,
+)
 
 META: JsonObject = {
     "timestamp": "2026-08-20T10:00:00.000Z",
@@ -123,16 +138,16 @@ def test_find_discovers_rollouts_in_both_stores(tmp_path: Path) -> None:
 
     found = HARNESS.find(root)
 
-    assert [summary["id"] for summary, _ in found] == [
+    assert [session.id for session in found] == [
         "mac/codex/sessions/2026/08/24/rollout.jsonl",
         "mac/codex/archived_sessions/old.jsonl",
     ]
-    summary = found[0][0]
-    assert summary["agent"] == "codex"
-    assert summary["machine"] == "mac"
-    assert summary["cwd"] == "/home/user/project"
-    assert summary["preview"] == "explain this repo"
-    assert summary["title"] == "Explain the repo"
+    session = found[0]
+    assert session.agent == "codex"
+    assert session.machine == "mac"
+    assert session.cwd == "/home/user/project"
+    assert session.preview == "explain this repo"
+    assert session.title == "Explain the repo"
 
 
 def test_find_lists_compressed_rollouts(tmp_path: Path) -> None:
@@ -146,11 +161,11 @@ def test_find_lists_compressed_rollouts(tmp_path: Path) -> None:
     found = HARNESS.find(root)
 
     assert len(found) == 1
-    summary = found[0][0]
-    assert summary["id"] == "mac/codex/sessions/2026/06/22/rollout-1.jsonl.zst"
-    assert summary["name"] == "rollout-1"
-    assert summary["session_id"] == "sess-1"
-    assert summary["preview"] == "explain this repo"
+    session = found[0]
+    assert session.id == "mac/codex/sessions/2026/06/22/rollout-1.jsonl.zst"
+    assert session.name == "rollout-1"
+    assert session.session_id == "sess-1"
+    assert session.preview == "explain this repo"
 
 
 @pytest.mark.parametrize(
@@ -173,7 +188,7 @@ def test_find_lists_one_file_of_a_plain_and_compressed_pair(
 
     found = HARNESS.find(tmp_path / "archive")
 
-    assert [session.path.name for _, session in found] == [expected]
+    assert [session.path.name for session in found] == [expected]
 
 
 def test_parse_reads_a_compressed_rollout_like_a_plain_one(tmp_path: Path) -> None:
@@ -182,10 +197,10 @@ def test_parse_reads_a_compressed_rollout_like_a_plain_one(tmp_path: Path) -> No
     write_lines(tmp_path / "rollout.jsonl", lines)
     write_compressed_lines(tmp_path / "rollout.jsonl.zst", lines)
 
-    plain = HARNESS.parse(SessionRef(tmp_path / "rollout.jsonl"))
-    compressed = HARNESS.parse(SessionRef(tmp_path / "rollout.jsonl.zst"))
+    plain = HARNESS.parse(Session(path=tmp_path / "rollout.jsonl"))
+    compressed = HARNESS.parse(Session(path=tmp_path / "rollout.jsonl.zst"))
 
-    assert len(plain["records"]) == 3
+    assert len(plain.records) == 3
     assert compressed == plain
 
 
@@ -201,7 +216,7 @@ def test_damaged_compressed_rollout_is_skipped_and_cannot_be_parsed(
 
     assert HARNESS.find(tmp_path / "archive") == []
     with pytest.raises(OSError, match="cannot decompress"):
-        HARNESS.parse(SessionRef(path))
+        HARNESS.parse(Session(path=path))
 
 
 def test_parse_maps_and_deduplicates_the_two_streams(tmp_path: Path) -> None:
@@ -263,47 +278,57 @@ def test_parse_maps_and_deduplicates_the_two_streams(tmp_path: Path) -> None:
         ],
     )
 
-    parsed = HARNESS.parse(SessionRef(session))
+    parsed = HARNESS.parse(Session(path=session))
 
-    assert parsed["meta"] == {
-        "session_id": "sess-1",
-        "started": "2026-08-20T10:00:00.000Z",
-        "cwd": "/home/user/project",
-    }
-    kinds = [record["kind"] for record in parsed["records"]]
-    assert kinds == [
-        "model_change",
-        "thinking_level",
-        "user",
-        "assistant",
-        "assistant",
-        "tool_result",
-        "assistant",
-        "model_change",
-        "compaction",
-        "custom",
-        "unknown",
+    assert parsed.session_id == "sess-1"
+    assert parsed.started == "2026-08-20T10:00:00.000Z"
+    assert parsed.cwd == "/home/user/project"
+    assert [type(record) for record in parsed.records] == [
+        ModelChangeRecord,
+        ThinkingLevelRecord,
+        UserRecord,
+        AssistantRecord,
+        AssistantRecord,
+        ToolResultRecord,
+        AssistantRecord,
+        ModelChangeRecord,
+        CompactionRecord,
+        CustomRecord,
+        UnknownRecord,
     ]
 
-    chain = [record["parentId"] for record in parsed["records"]]
-    assert chain == [None] + [record["id"] for record in parsed["records"][:-1]]
+    chain = [record.parent_id for record in parsed.records]
+    assert chain == [None] + [record.id for record in parsed.records[:-1]]
 
-    reasoning, call = parsed["records"][3], parsed["records"][4]
-    assert reasoning["parts"] == [{"type": "thinking", "text": "planning"}]
-    assert call["model"] == "gpt-5-codex"
-    assert call["parts"][0]["name"] == "shell"
+    reasoning, call = parsed.records[3], parsed.records[4]
+    assert isinstance(reasoning, AssistantRecord)
+    assert reasoning.parts == (ThinkingPart(text="planning"),)
+    assert isinstance(call, AssistantRecord)
+    assert call.model == "gpt-5-codex"
+    assert isinstance(call.parts[0], ToolCallPart)
+    assert call.parts[0].name == "shell"
 
-    result = parsed["records"][5]
-    assert result["toolName"] == "shell"
-    assert result["isError"] is True
-    assert result["parts"] == [{"type": "text", "text": "a.txt"}]
+    result = parsed.records[5]
+    assert isinstance(result, ToolResultRecord)
+    assert result.tool_name == "shell"
+    assert result.is_error is True
+    assert result.parts == (TextPart(text="a.txt"),)
 
-    answer = parsed["records"][6]
-    assert answer["parts"] == [{"type": "text", "text": "Done."}]
-    assert parsed["records"][7]["model"] == "gpt-5.2-codex"
-    assert parsed["records"][8]["summary"] == "summary of dropped turns"
-    assert parsed["records"][9]["customType"] == "turn_aborted"
-    assert parsed["records"][10]["raw"] == "broken line"
+    answer = parsed.records[6]
+    assert isinstance(answer, AssistantRecord)
+    assert answer.parts == (TextPart(text="Done."),)
+    model_change = parsed.records[7]
+    assert isinstance(model_change, ModelChangeRecord)
+    assert model_change.model == "gpt-5.2-codex"
+    compaction = parsed.records[8]
+    assert isinstance(compaction, CompactionRecord)
+    assert compaction.summary == "summary of dropped turns"
+    custom = parsed.records[9]
+    assert isinstance(custom, CustomRecord)
+    assert custom.custom_type == "turn_aborted"
+    unknown = parsed.records[10]
+    assert isinstance(unknown, UnknownRecord)
+    assert unknown.raw == "broken line"
 
 
 def test_parse_handles_newer_multi_agent_rollouts(tmp_path: Path) -> None:
@@ -345,13 +370,21 @@ def test_parse_handles_newer_multi_agent_rollouts(tmp_path: Path) -> None:
         ],
     )
 
-    parsed = HARNESS.parse(SessionRef(session))
+    parsed = HARNESS.parse(Session(path=session))
 
-    kinds = [record["kind"] for record in parsed["records"]]
-    assert kinds == ["custom", "assistant", "tool_result"]
-    assert parsed["records"][0]["customType"] == "inter-agent message"
-    assert parsed["records"][1]["parts"][0]["name"] == "tool_search"
-    assert parsed["records"][2]["toolName"] == "tool_search"
+    assert [type(record) for record in parsed.records] == [
+        CustomRecord,
+        AssistantRecord,
+        ToolResultRecord,
+    ]
+    custom, call, result = parsed.records
+    assert isinstance(custom, CustomRecord)
+    assert custom.custom_type == "inter-agent message"
+    assert isinstance(call, AssistantRecord)
+    assert isinstance(call.parts[0], ToolCallPart)
+    assert call.parts[0].name == "tool_search"
+    assert isinstance(result, ToolResultRecord)
+    assert result.tool_name == "tool_search"
 
 
 def completed_item(item: dict) -> dict:
@@ -385,20 +418,15 @@ def test_find_and_parse_read_messages_written_as_items(tmp_path: Path) -> None:
         ],
     )
 
-    [(summary, session)] = HARNESS.find(tmp_path)
-    records = HARNESS.parse(session)["records"]
+    [session] = HARNESS.find(tmp_path)
+    records = HARNESS.parse(session).records
 
-    assert summary["preview"] == "run the tests"
-    assert [(record["kind"], record["parts"]) for record in records] == [
-        (
-            "user",
-            [
-                {"type": "text", "text": " run  the tests "},
-                {
-                    "type": "unknown",
-                    "raw": {"type": "local_image", "path": "/tmp/shot.png"},
-                },
-            ],
-        ),
-        ("assistant", [{"type": "text", "text": "All tests pass."}]),
-    ]
+    assert session.preview == "run the tests"
+    user, assistant = records
+    assert isinstance(user, UserRecord)
+    assert user.parts == (
+        TextPart(text=" run  the tests "),
+        UnknownPart(raw={"type": "local_image", "path": "/tmp/shot.png"}),
+    )
+    assert isinstance(assistant, AssistantRecord)
+    assert assistant.parts == (TextPart(text="All tests pass."),)

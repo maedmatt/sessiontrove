@@ -13,13 +13,15 @@ import os
 import shutil
 import threading
 import webbrowser
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qs, quote, urlsplit
 
-from sessiontrove.harness import Asset, Harness, JsonObject, SessionRef
+from sessiontrove.harness import Asset, Harness
+from sessiontrove.records import Session, to_json
 from sessiontrove.registry import load_harnesses
 
 _STATIC = {
@@ -49,7 +51,7 @@ class ViewerServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), _Handler)
         self.root = Path(root)
         self._harnesses = load_harnesses()
-        self._sessions: dict[str, tuple[Harness, SessionRef]] = {}
+        self._sessions: dict[str, tuple[Harness, Session]] = {}
         self._lock = threading.Lock()
 
     # Properties.
@@ -60,20 +62,20 @@ class ViewerServer(ThreadingHTTPServer):
 
     # Methods.
 
-    def sessions(self) -> list[JsonObject]:
+    def sessions(self) -> list[dict[str, Any]]:
         """Scan the archive again and return the session list, newest first."""
-        summaries: list[JsonObject] = []
-        sessions: dict[str, tuple[Harness, SessionRef]] = {}
+        found: list[Session] = []
+        sessions: dict[str, tuple[Harness, Session]] = {}
         for harness in self._harnesses:
-            for summary, session in harness.find(self.root):
-                sessions[summary["id"]] = (harness, session)
-                summaries.append(summary)
-        summaries.sort(key=lambda summary: summary.get("started") or "", reverse=True)
+            for session in harness.find(self.root):
+                sessions[session.id] = (harness, session)
+                found.append(session)
+        found.sort(key=lambda session: session.started or "", reverse=True)
         with self._lock:
             self._sessions = sessions
-        return summaries
+        return [to_json(session) for session in found]
 
-    def lookup(self, session_id: str) -> tuple[Harness, SessionRef] | None:
+    def lookup(self, session_id: str) -> tuple[Harness, Session] | None:
         """Return the harness and reference of a session id from the last scan.
 
         An unknown id triggers one new scan, because the session may have been
@@ -133,8 +135,7 @@ class _Handler(BaseHTTPRequestHandler):
         except OSError:
             self._send_not_found()
             return
-        parsed["id"] = session_id
-        self._send_json(parsed)
+        self._send_json(to_json(replace(parsed, id=session_id)))
 
     def _send_asset(self, session_id: str, filename: str) -> None:
         entry = self._viewer.lookup(session_id)
@@ -166,7 +167,7 @@ class _Handler(BaseHTTPRequestHandler):
         data = files("sessiontrove").joinpath("static", name).read_bytes()
         self._send(200, content_type, data)
 
-    def _send_json(self, payload: JsonObject | list[JsonObject]) -> None:
+    def _send_json(self, payload: dict[str, Any] | list[dict[str, Any]]) -> None:
         self._send(200, "application/json", json.dumps(payload).encode())
 
     def _send_not_found(self) -> None:

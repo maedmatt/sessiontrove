@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -18,11 +19,27 @@ from sessiontrove.harness import (
     Harness,
     Host,
     JsonObject,
-    SessionRef,
     Source,
     list_machine_dirs,
 )
 from sessiontrove.harnesses._jsonl import parse_json_line
+from sessiontrove.records import (
+    AssistantRecord,
+    CompactionRecord,
+    CustomRecord,
+    ImagePart,
+    Part,
+    Record,
+    Session,
+    TextPart,
+    ThinkingPart,
+    ToolCallPart,
+    ToolResultRecord,
+    Transcript,
+    UnknownPart,
+    UnknownRecord,
+    UserRecord,
+)
 
 _SUMMARY_LINES = 300
 _PREVIEW_CHARS = 160
@@ -63,9 +80,9 @@ class ClaudeCode(Harness):
             Source(path=config_dir / "history.jsonl", target=Path("history.jsonl")),
         )
 
-    def find(self, root: Path) -> list[tuple[JsonObject, SessionRef]]:
+    def find(self, root: Path) -> list[Session]:
         root = Path(os.path.abspath(root))
-        found: list[tuple[JsonObject, SessionRef]] = []
+        found: list[Session] = []
         for machine, base in list_machine_dirs(root):
             projects = base / "claude-code" / "projects"
             if (base / "claude-code").is_symlink() or projects.is_symlink():
@@ -73,38 +90,47 @@ class ClaudeCode(Harness):
             if not projects.is_dir():
                 continue
             for path in _list_session_files(projects):
-                summary = _summarize(path)
-                if summary is None:
+                session = _summarize(path)
+                if session is None:
                     continue
-                summary["agent"] = self.name
-                summary["machine"] = machine
-                summary["id"] = path.relative_to(root).as_posix()
-                found.append((summary, SessionRef(path)))
+                found.append(
+                    replace(
+                        session,
+                        agent=self.name,
+                        machine=machine,
+                        id=path.relative_to(root).as_posix(),
+                    )
+                )
         return found
 
-    def parse(self, session: SessionRef) -> JsonObject:
+    def parse(self, session: Session) -> Transcript:
         transcript = _Transcript()
         with open(session.path, encoding="utf-8", errors="replace") as handle:
             for number, line in enumerate(handle, start=1):
                 line = line.strip()
                 if line:
                     transcript.add_line(number, line)
-        if transcript.title:
-            transcript.meta["title"] = transcript.title
-        return {
-            "agent": self.name,
-            "meta": transcript.meta,
-            "records": transcript.records,
-        }
+        return Transcript(
+            agent=self.name,
+            records=tuple(transcript.records),
+            session_id=transcript.session_id,
+            title=transcript.title,
+            started=transcript.started,
+            cwd=transcript.cwd,
+            version=transcript.version,
+        )
 
 
 class _Transcript:
     """The viewer records of one transcript, built one line at a time."""
 
     def __init__(self) -> None:
-        self.meta: JsonObject = {}
+        self.session_id: str | None = None
+        self.started: str | None = None
+        self.cwd: str | None = None
+        self.version: str | None = None
         self.title: str | None = None
-        self.records: list[JsonObject] = []
+        self.records: list[Record] = []
         self._redirects: dict[Any, Any] = {}
         self._tool_names: dict[Any, Any] = {}
         self._last_id: str | None = None
@@ -116,23 +142,20 @@ class _Transcript:
         record = parse_json_line(line)
         if record is None:
             self._append(
-                {
-                    "id": f"line-{number}",
-                    "parentId": self._last_id,
-                    "timestamp": None,
-                    "kind": "unknown",
-                    "raw": line,
-                }
+                UnknownRecord(
+                    id=f"line-{number}",
+                    parent_id=self._last_id,
+                    timestamp=None,
+                    raw=line,
+                )
             )
             return
         self.title = _read_title(record) or self.title
-        if not self.meta and record.get("sessionId") and record.get("uuid"):
-            self.meta = {
-                "session_id": record.get("sessionId"),
-                "started": record.get("timestamp"),
-                "cwd": record.get("cwd"),
-                "version": record.get("version"),
-            }
+        if self.session_id is None and record.get("sessionId") and record.get("uuid"):
+            self.session_id = record.get("sessionId")
+            self.started = record.get("timestamp")
+            self.cwd = record.get("cwd")
+            self.version = record.get("version")
         parent = record.get("parentUuid")
         while parent in self._redirects:
             parent = self._redirects[parent]
@@ -140,17 +163,19 @@ class _Transcript:
             if record.get("uuid"):
                 self._redirects[record["uuid"]] = parent
             return
-        entry = _convert_record(record, self._tool_names)
-        entry["id"] = str(record.get("uuid") or f"line-{number}")
-        entry["parentId"] = parent if "parentUuid" in record else self._last_id
-        entry["timestamp"] = record.get("timestamp")
+        record_id = str(record.get("uuid") or f"line-{number}")
+        parent_id = parent if "parentUuid" in record else self._last_id
+        timestamp = record.get("timestamp")
+        entry = _convert_record(
+            record, self._tool_names, record_id, parent_id, timestamp
+        )
         self._append(entry)
 
     # Private methods.
 
-    def _append(self, entry: JsonObject) -> None:
+    def _append(self, entry: Record) -> None:
         self.records.append(entry)
-        self._last_id = entry["id"]
+        self._last_id = entry.id
 
 
 def _list_session_files(projects: Path) -> list[Path]:
@@ -169,8 +194,8 @@ def _list_session_files(projects: Path) -> list[Path]:
     return files
 
 
-def _summarize(path: Path) -> JsonObject | None:
-    """Return the session list row of one file, or None when it is not a transcript."""
+def _summarize(path: Path) -> Session | None:
+    """Return the session row of one file, or None when it is not a transcript."""
     cwd = started = title = None
     preview = ""
     has_transcript_record = False
@@ -195,14 +220,15 @@ def _summarize(path: Path) -> JsonObject | None:
         return None
     if not has_transcript_record:
         return None
-    return {
-        "name": path.stem,
-        "cwd": cwd,
-        "started": started,
-        "title": title,
-        "preview": preview,
-        "size": size,
-    }
+    return Session(
+        path=path,
+        name=path.stem,
+        cwd=cwd,
+        started=started,
+        title=title,
+        preview=preview,
+        size=size,
+    )
 
 
 def _read_preview(record: JsonObject) -> str:
@@ -246,8 +272,14 @@ def _is_skipped(record: JsonObject) -> bool:
     return record.get("type") == "system" and record.get("subtype") == "turn_duration"
 
 
-def _convert_record(record: JsonObject, tool_names: dict[Any, Any]) -> JsonObject:
-    """Return the kind and content of one transcript record.
+def _convert_record(
+    record: JsonObject,
+    tool_names: dict[Any, Any],
+    record_id: str,
+    parent_id: str | None,
+    timestamp: str | None,
+) -> Record:
+    """Return the typed record for one transcript line.
 
     Args:
       record: Transcript record.
@@ -256,29 +288,43 @@ def _convert_record(record: JsonObject, tool_names: dict[Any, Any]) -> JsonObjec
     """
     kind = record.get("type")
     if kind in ("user", "assistant"):
-        return _convert_message(record, tool_names)
+        return _convert_message(record, tool_names, record_id, parent_id, timestamp)
     if kind == "system":
         if record.get("subtype") == "compact_boundary":
             compact = record.get("compactMetadata")
             tokens = compact.get("preTokens") if isinstance(compact, dict) else None
-            return {
-                "kind": "compaction",
-                "summary": record.get("content"),
-                "tokensBefore": tokens,
-            }
-        return {
-            "kind": "custom",
-            "customType": record.get("subtype") or "system",
-            "raw": record.get("content"),
-        }
-    return {"kind": "unknown", "raw": record}
+            return CompactionRecord(
+                id=record_id,
+                parent_id=parent_id,
+                timestamp=timestamp,
+                summary=record.get("content"),
+                tokens_before=tokens,
+            )
+        return CustomRecord(
+            id=record_id,
+            parent_id=parent_id,
+            timestamp=timestamp,
+            custom_type=record.get("subtype") or "system",
+            raw=record.get("content"),
+        )
+    return UnknownRecord(
+        id=record_id, parent_id=parent_id, timestamp=timestamp, raw=record
+    )
 
 
-def _convert_message(record: JsonObject, tool_names: dict[Any, Any]) -> JsonObject:
+def _convert_message(
+    record: JsonObject,
+    tool_names: dict[Any, Any],
+    record_id: str,
+    parent_id: str | None,
+    timestamp: str | None,
+) -> Record:
     """Return a user, assistant, or tool result record for a message record."""
     message = record.get("message")
     if not isinstance(message, dict):
-        return {"kind": "unknown", "raw": record}
+        return UnknownRecord(
+            id=record_id, parent_id=parent_id, timestamp=timestamp, raw=record
+        )
     content = message.get("content")
     blocks = content if isinstance(content, list) else []
     if isinstance(content, str):
@@ -287,68 +333,72 @@ def _convert_message(record: JsonObject, tool_names: dict[Any, Any]) -> JsonObje
         for block in blocks:
             if isinstance(block, dict) and block.get("type") == "tool_use":
                 tool_names[block.get("id")] = block.get("name")
-        return {
-            "kind": "assistant",
-            "model": message.get("model"),
-            "stopReason": message.get("stop_reason"),
-            "usage": message.get("usage"),
-            "parts": [_convert_part(block) for block in blocks],
-        }
+        usage = message.get("usage")
+        return AssistantRecord(
+            id=record_id,
+            parent_id=parent_id,
+            timestamp=timestamp,
+            model=message.get("model"),
+            stop_reason=message.get("stop_reason"),
+            usage=usage if isinstance(usage, dict) else None,
+            parts=tuple(_convert_part(block) for block in blocks),
+        )
     results = [
         block
         for block in blocks
         if isinstance(block, dict) and block.get("type") == "tool_result"
     ]
     if not results:
-        return {"kind": "user", "parts": [_convert_part(block) for block in blocks]}
-    parts: list[JsonObject] = []
+        return UserRecord(
+            id=record_id,
+            parent_id=parent_id,
+            timestamp=timestamp,
+            parts=tuple(_convert_part(block) for block in blocks),
+        )
+    parts: list[Part] = []
     for block in blocks:
         if block in results:
             parts += _convert_result(block)
         else:
             parts.append(_convert_part(block))
-    return {
-        "kind": "tool_result",
-        "toolName": tool_names.get(results[0].get("tool_use_id")),
-        "isError": any(block.get("is_error") for block in results),
-        "parts": parts,
-    }
+    return ToolResultRecord(
+        id=record_id,
+        parent_id=parent_id,
+        timestamp=timestamp,
+        tool_name=tool_names.get(results[0].get("tool_use_id")),
+        is_error=any(block.get("is_error") for block in results),
+        parts=tuple(parts),
+    )
 
 
-def _convert_result(block: JsonObject) -> list[JsonObject]:
+def _convert_result(block: JsonObject) -> list[Part]:
     """Return the viewer parts for the content of one ``tool_result`` block."""
     content = block.get("content")
     if isinstance(content, str):
-        return [{"type": "text", "text": content}]
+        return [TextPart(text=content)]
     if isinstance(content, list):
         return [_convert_part(inner) for inner in content]
     return []
 
 
-def _convert_part(block: Any) -> JsonObject:
+def _convert_part(block: Any) -> Part:
     """Return the viewer part for one content block of a message."""
     if not isinstance(block, dict):
-        return {"type": "unknown", "raw": block}
+        return UnknownPart(raw=block)
     kind = block.get("type")
     if kind == "text":
-        return {"type": "text", "text": block.get("text")}
+        return TextPart(text=block.get("text"))
     if kind == "thinking":
-        return {"type": "thinking", "text": block.get("thinking")}
+        return ThinkingPart(text=block.get("thinking"))
     if kind == "tool_use":
-        return {
-            "type": "tool_call",
-            "name": block.get("name"),
-            "arguments": block.get("input"),
-        }
+        return ToolCallPart(name=block.get("name"), arguments=block.get("input"))
     if kind == "image":
         source = block.get("source")
         if isinstance(source, dict) and source.get("type") == "base64":
-            return {
-                "type": "image",
-                "mimeType": source.get("media_type"),
-                "data": source.get("data"),
-            }
-    return {"type": "unknown", "raw": block}
+            return ImagePart(
+                mime_type=source.get("media_type"), data=source.get("data")
+            )
+    return UnknownPart(raw=block)
 
 
 HARNESS = ClaudeCode()

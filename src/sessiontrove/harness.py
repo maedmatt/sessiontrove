@@ -25,8 +25,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from sessiontrove.records import Session, Transcript
+
 JsonObject = dict[str, Any]
-"""A JSON object: one record of a session file, or data sent to the viewer page."""
+"""A JSON object read from a harness file."""
 
 _SAFE_DIRECTORY_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
@@ -103,17 +105,6 @@ class Source:
 
 
 @dataclass(frozen=True, slots=True)
-class SessionRef:
-    """The location of one archived session, as :meth:`Harness.find` reports it."""
-
-    path: Path
-    """File that holds the session."""
-
-    key: str = ""
-    """Identifier of the session inside ``path``, for a file that holds several."""
-
-
-@dataclass(frozen=True, slots=True)
 class Asset:
     """One attachment file of a session that the viewer may serve."""
 
@@ -141,29 +132,21 @@ class Harness(ABC):
         an empty tuple.
         """
 
-    def find(self, root: Path) -> list[tuple[JsonObject, SessionRef]]:
-        """Return a summary and a reference for every session below ``root``.
+    def find(self, root: Path) -> list[Session]:
+        """Return every session below ``root``.
 
         ``root`` is the directory given to the ``view`` command: an archive, or
-        one machine directory of an archive. The summary is one row of the
-        session list. Its ``id`` must be unique in the archive, ``agent`` is
-        the harness name, and ``machine`` is the machine directory or ``""``.
-        The other keys are optional: ``name``, ``session_id``, ``title``,
-        ``preview``, ``started`` (ISO 8601), ``cwd``, and ``size`` in bytes.
+        one machine directory of an archive. Each returned :class:`Session`
+        carries a unique ``id`` in the archive, ``agent`` set to the harness
+        name, and ``machine`` set to the machine directory or ``""``.
 
         The default is for a harness that the viewer cannot read: it finds
         nothing.
         """
         return []
 
-    def parse(self, session: SessionRef) -> JsonObject:
-        """Return one session as the records that the viewer page renders.
-
-        The result has the keys ``agent`` (the harness name), ``meta``, and
-        ``records``. Each record has ``id``, ``parentId``, ``timestamp``, and a
-        ``kind`` such as ``user``, ``assistant``, or ``tool_result``. A record
-        that the harness does not recognize has the kind ``unknown`` and
-        carries the original data under ``raw``.
+    def parse(self, session: Session) -> Transcript:
+        """Return one session as a :class:`Transcript` for the viewer page.
 
         Raises:
           OSError: The session file cannot be read.
@@ -173,7 +156,7 @@ class Harness(ABC):
             "implement parse()."
         )
 
-    def asset(self, session: SessionRef, filename: str) -> Asset | None:
+    def asset(self, session: Session, filename: str) -> Asset | None:
         """Return the attachment ``filename`` of a session, or None to refuse it.
 
         ``filename`` comes from the browser. An implementation must check that

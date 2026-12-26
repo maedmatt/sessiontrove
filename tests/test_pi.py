@@ -9,8 +9,23 @@ from pathlib import Path
 import pytest
 
 from sessiontrove.archive import archive
-from sessiontrove.harness import Host, SessionRef
+from sessiontrove.harness import Host
 from sessiontrove.harnesses.pi import HARNESS
+from sessiontrove.records import (
+    AssistantRecord,
+    CompactionRecord,
+    CustomRecord,
+    ImagePart,
+    ModelChangeRecord,
+    Session,
+    TextPart,
+    ThinkingLevelRecord,
+    ThinkingPart,
+    ToolCallPart,
+    ToolResultRecord,
+    UnknownRecord,
+    UserRecord,
+)
 
 HEADER = {
     "type": "session",
@@ -97,17 +112,17 @@ def test_find_discovers_archived_sessions_per_machine(tmp_path: Path) -> None:
 
     found = HARNESS.find(root)
 
-    assert [summary["id"] for summary, _ in found] == [
+    assert [session.id for session in found] == [
         "linux/pi/sessions/b.jsonl",
         "mac/pi/sessions/project/a.jsonl",
     ]
-    summary, session = found[1]
-    assert session == SessionRef(root / "mac/pi/sessions/project/a.jsonl")
-    assert summary["agent"] == "pi"
-    assert summary["machine"] == "mac"
-    assert summary["cwd"] == "/home/user/project"
-    assert summary["started"] == "2026-08-20T10:00:00.000Z"
-    assert summary["preview"] == "hello viewer"
+    session = found[1]
+    assert session.path == root / "mac/pi/sessions/project/a.jsonl"
+    assert session.agent == "pi"
+    assert session.machine == "mac"
+    assert session.cwd == "/home/user/project"
+    assert session.started == "2026-08-20T10:00:00.000Z"
+    assert session.preview == "hello viewer"
 
 
 def test_find_accepts_a_single_machine_directory(tmp_path: Path) -> None:
@@ -116,7 +131,7 @@ def test_find_accepts_a_single_machine_directory(tmp_path: Path) -> None:
 
     found = HARNESS.find(tmp_path)
 
-    assert [(summary["id"], summary["machine"]) for summary, _ in found] == [
+    assert [(session.id, session.machine) for session in found] == [
         ("pi/sessions/a.jsonl", "")
     ]
 
@@ -192,27 +207,24 @@ def test_parse_normalizes_known_records(tmp_path: Path) -> None:
         ],
     )
 
-    parsed = HARNESS.parse(SessionRef(session))
+    parsed = HARNESS.parse(Session(path=session))
 
-    assert parsed["agent"] == "pi"
-    assert parsed["meta"] == {
-        "session_id": "sess-1",
-        "started": "2026-08-20T10:00:00.000Z",
-        "cwd": "/home/user/project",
-        "version": 3,
-    }
-    kinds = [record["kind"] for record in parsed["records"]]
-    assert kinds == [
-        "model_change",
-        "thinking_level",
-        "user",
-        "assistant",
-        "tool_result",
-        "compaction",
-        "custom",
-        "unknown",
+    assert parsed.agent == "pi"
+    assert parsed.session_id == "sess-1"
+    assert parsed.started == "2026-08-20T10:00:00.000Z"
+    assert parsed.cwd == "/home/user/project"
+    assert parsed.version == 3
+    assert [type(record) for record in parsed.records] == [
+        ModelChangeRecord,
+        ThinkingLevelRecord,
+        UserRecord,
+        AssistantRecord,
+        ToolResultRecord,
+        CompactionRecord,
+        CustomRecord,
+        UnknownRecord,
     ]
-    assert [record["parentId"] for record in parsed["records"]] == [
+    assert [record.parent_id for record in parsed.records] == [
         None,
         "a",
         "b",
@@ -223,24 +235,28 @@ def test_parse_normalizes_known_records(tmp_path: Path) -> None:
         "g",
     ]
 
-    user, assistant, result = parsed["records"][2:5]
-    assert user["parts"] == [{"type": "text", "text": "run ls"}]
-    assert assistant["model"] == "claude"
-    assert assistant["usage"] == {"cost": {"total": 0.5}}
-    assert assistant["parts"] == [
-        {"type": "thinking", "text": "planning"},
-        {"type": "text", "text": "Listing files."},
-        {"type": "tool_call", "name": "bash", "arguments": {"command": "ls"}},
-    ]
-    assert result["toolName"] == "bash"
-    assert result["isError"] is False
-    assert result["parts"] == [
-        {"type": "text", "text": "a.txt"},
-        {"type": "image", "mimeType": "image/png", "data": "aGk="},
-    ]
+    user, assistant, result = parsed.records[2:5]
+    assert isinstance(user, UserRecord)
+    assert user.parts == (TextPart(text="run ls"),)
+    assert isinstance(assistant, AssistantRecord)
+    assert assistant.model == "claude"
+    assert assistant.usage == {"cost": {"total": 0.5}}
+    assert assistant.parts == (
+        ThinkingPart(text="planning"),
+        TextPart(text="Listing files."),
+        ToolCallPart(name="bash", arguments={"command": "ls"}),
+    )
+    assert isinstance(result, ToolResultRecord)
+    assert result.tool_name == "bash"
+    assert result.is_error is False
+    assert result.parts == (
+        TextPart(text="a.txt"),
+        ImagePart(mime_type="image/png", data="aGk="),
+    )
 
-    unknown = parsed["records"][7]
-    assert unknown["raw"] == {
+    unknown = parsed.records[7]
+    assert isinstance(unknown, UnknownRecord)
+    assert unknown.raw == {
         "type": "mystery",
         "id": "h",
         "parentId": "g",
@@ -262,13 +278,13 @@ def test_parse_keeps_branches_and_falls_back_to_raw_lines(tmp_path: Path) -> Non
         ],
     )
 
-    parsed = HARNESS.parse(SessionRef(session))
-    records = parsed["records"]
+    parsed = HARNESS.parse(Session(path=session))
+    records = parsed.records
 
-    assert [record["parentId"] for record in records[:3]] == [None, "a", "a"]
+    assert [record.parent_id for record in records[:3]] == [None, "a", "a"]
     raw_line = records[3]
-    assert raw_line["kind"] == "unknown"
-    assert raw_line["raw"] == "this line is not json"
-    assert raw_line["parentId"] == "c"
-    assert records[4]["kind"] == "unknown"
-    assert records[4]["raw"]["message"]["role"] == "unknown-role"
+    assert isinstance(raw_line, UnknownRecord)
+    assert raw_line.raw == "this line is not json"
+    assert raw_line.parent_id == "c"
+    assert isinstance(records[4], UnknownRecord)
+    assert records[4].raw["message"]["role"] == "unknown-role"

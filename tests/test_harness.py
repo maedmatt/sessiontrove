@@ -10,11 +10,11 @@ import pytest
 from sessiontrove.harness import (
     Harness,
     Host,
-    SessionRef,
     Source,
     check_directory_name,
     list_machine_dirs,
 )
+from sessiontrove.records import Session
 
 
 class ArchiveOnlyHarness(Harness):
@@ -64,9 +64,9 @@ def test_archive_only_harness_has_no_sessions_to_view(tmp_path: Path) -> None:
     harness = ArchiveOnlyHarness()
 
     assert harness.find(tmp_path) == []
-    assert harness.asset(SessionRef(tmp_path / "session.jsonl"), "file.dat") is None
+    assert harness.asset(Session(path=tmp_path / "session.jsonl"), "file.dat") is None
     with pytest.raises(NotImplementedError, match="must implement parse"):
-        harness.parse(SessionRef(tmp_path / "session.jsonl"))
+        harness.parse(Session(path=tmp_path / "session.jsonl"))
 
 
 def test_list_machine_dirs_starts_with_the_root(tmp_path: Path) -> None:

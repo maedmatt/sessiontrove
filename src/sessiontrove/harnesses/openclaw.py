@@ -17,18 +17,13 @@ import json
 import os
 import stat
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
-from sessiontrove.harness import (
-    Harness,
-    Host,
-    JsonObject,
-    SessionRef,
-    Source,
-    list_machine_dirs,
-)
+from sessiontrove.harness import Harness, Host, Source, list_machine_dirs
 from sessiontrove.harnesses import _pi_format
 from sessiontrove.harnesses._jsonl import parse_json_line
+from sessiontrove.records import Record, Session, Transcript
 
 _TEMPORARY_PATTERNS = ("*.lock", "*.tmp")
 
@@ -63,52 +58,49 @@ class OpenClaw(Harness):
             if _has_sessions(agent_dir)
         )
 
-    def find(self, root: Path) -> list[tuple[JsonObject, SessionRef]]:
+    def find(self, root: Path) -> list[Session]:
         root = Path(os.path.abspath(root))
-        found: list[tuple[JsonObject, SessionRef]] = []
+        found: list[Session] = []
         for machine, base in list_machine_dirs(root):
             for sessions_dir in _list_sessions_dirs(base):
                 found += self._find_in_sessions_dir(sessions_dir, root, machine)
         return found
 
-    def parse(self, session: SessionRef) -> JsonObject:
+    def parse(self, session: Session) -> Transcript:
         parsed = _pi_format.parse_session(session.path, self.name)
         duplicate_ids = _find_duplicate_ids(session.path)
         if not duplicate_ids:
             return parsed
         # A record whose parent was dropped is attached to the nearest kept parent.
         redirects: dict[str, str | None] = {}
-        records: list[JsonObject] = []
-        for record in parsed["records"]:
-            parent = record.get("parentId")
+        records: list[Record] = []
+        for record in parsed.records:
+            parent = record.parent_id
             while parent in redirects:
                 parent = redirects[parent]
-            record["parentId"] = parent
-            if record["id"] in duplicate_ids:
-                redirects[record["id"]] = parent
+            if record.id in duplicate_ids:
+                redirects[record.id] = parent
                 continue
-            records.append(record)
-        parsed["records"] = records
-        return parsed
+            records.append(replace(record, parent_id=parent))
+        return replace(parsed, records=tuple(records))
 
     # Private methods.
 
     def _find_in_sessions_dir(
         self, sessions_dir: Path, root: Path, machine: str
-    ) -> list[tuple[JsonObject, SessionRef]]:
+    ) -> list[Session]:
         """Return the sessions of one agent that a user started, with titles."""
         labels = _read_labels(sessions_dir / "sessions.json")
         agent_name = sessions_dir.parent.name
-        found: list[tuple[JsonObject, SessionRef]] = []
-        for summary, session in _pi_format.scan_directory(
+        found: list[Session] = []
+        for session in _pi_format.scan_directory(
             sessions_dir, root, self.name, machine
         ):
-            if summary.get("preview", "").startswith(_SELF_STARTED_PREFIXES):
+            if session.preview.startswith(_SELF_STARTED_PREFIXES):
                 continue
-            summary["title"] = (
-                summary.get("title") or labels.get(summary["session_id"]) or agent_name
-            )
-            found.append((summary, session))
+            label = labels.get(session.session_id) if session.session_id else None
+            title = session.title or label or agent_name
+            found.append(replace(session, title=title))
         return found
 
 

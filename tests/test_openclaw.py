@@ -10,8 +10,9 @@ from pathlib import Path
 import pytest
 
 from sessiontrove.archive import archive
-from sessiontrove.harness import Host, SessionRef, Source
+from sessiontrove.harness import Host, Source
 from sessiontrove.harnesses.openclaw import HARNESS
+from sessiontrove.records import Session, TextPart, UserRecord
 
 
 def session_lines(session_id: str, text: str) -> list:
@@ -140,14 +141,14 @@ def test_find_walks_personas_and_labels_sessions(tmp_path: Path) -> None:
 
     found = HARNESS.find(root)
 
-    rows = [(s["id"], s["title"]) for s, _ in found]
+    rows = [(session.id, session.title) for session in found]
     assert rows == [
         ("mac/openclaw/agents/main/sessions/s1.jsonl", "Cron: umbrella"),
         ("mac/openclaw/agents/main/sessions/s2.jsonl", "main"),
         ("mac/openclaw/agents/sable/sessions/s3.jsonl", "sable"),
     ]
-    assert all(s["agent"] == "openclaw" for s, _ in found)
-    assert found[0][0]["preview"] == "check the weather"
+    assert all(session.agent == "openclaw" for session in found)
+    assert found[0].preview == "check the weather"
 
 
 def test_find_hides_machine_initiated_sessions(tmp_path: Path) -> None:
@@ -174,7 +175,7 @@ def test_find_hides_machine_initiated_sessions(tmp_path: Path) -> None:
 
     found = HARNESS.find(root)
 
-    assert [s["id"] for s, _ in found] == [
+    assert [session.id for session in found] == [
         "mac/openclaw/agents/main/sessions/chat.jsonl"
     ]
 
@@ -184,12 +185,12 @@ def test_parse_handles_string_content(tmp_path: Path) -> None:
     session = tmp_path / "session.jsonl"
     write_lines(session, session_lines("s1", "plain string content"))
 
-    parsed = HARNESS.parse(SessionRef(session))
+    parsed = HARNESS.parse(Session(path=session))
 
-    assert parsed["agent"] == "openclaw"
-    user = parsed["records"][0]
-    assert user["kind"] == "user"
-    assert user["parts"] == [{"type": "text", "text": "plain string content"}]
+    assert parsed.agent == "openclaw"
+    user = parsed.records[0]
+    assert isinstance(user, UserRecord)
+    assert user.parts == (TextPart(text="plain string content"),)
 
 
 def test_parse_collapses_delivery_retry_duplicates(tmp_path: Path) -> None:
@@ -213,10 +214,10 @@ def test_parse_collapses_delivery_retry_duplicates(tmp_path: Path) -> None:
     }
     write_lines(session, [header, message, duplicate, reply])
 
-    parsed = HARNESS.parse(SessionRef(session))
+    parsed = HARNESS.parse(Session(path=session))
 
-    assert [record["id"] for record in parsed["records"]] == ["a", "c"]
-    assert parsed["records"][1]["parentId"] == "a"
+    assert [record.id for record in parsed.records] == ["a", "c"]
+    assert parsed.records[1].parent_id == "a"
 
 
 def test_unreadable_agent_is_reported_and_the_other_agents_are_archived(

@@ -9,8 +9,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
-from sessiontrove.harness import Harness, Host, JsonObject, SessionRef, Source
+from sessiontrove.harness import Harness, Host, Source
 from sessiontrove.harnesses import _pi_format
+from sessiontrove.records import Session, Transcript
 
 _TEMPORARY_PATTERNS = ("*.lock", "*.tmp")
 
@@ -45,10 +46,10 @@ class Omp(Harness):
             ),
         )
 
-    def find(self, root: Path) -> list[tuple[JsonObject, SessionRef]]:
+    def find(self, root: Path) -> list[Session]:
         return _pi_format.scan(root, self.name, ("omp", "sessions"))
 
-    def parse(self, session: SessionRef) -> JsonObject:
+    def parse(self, session: Session) -> Transcript:
         return _pi_format.parse_session(session.path, self.name)
 
 

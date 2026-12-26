@@ -7,6 +7,15 @@ from pathlib import Path
 
 from sessiontrove.harness import Asset, Host
 from sessiontrove.harnesses.chatgpt import HARNESS
+from sessiontrove.records import (
+    AssistantRecord,
+    AttachmentPart,
+    ImagePart,
+    Session,
+    TextPart,
+    ThinkingPart,
+    UserRecord,
+)
 
 PNG = b"\x89PNG\r\n\x1a\nimage"
 
@@ -109,18 +118,19 @@ def test_finds_conversations_in_an_export_or_its_parent(tmp_path: Path) -> None:
     direct_found = HARNESS.find(export)
 
     assert len(parent_found) == len(direct_found) == 1
-    summary, session = direct_found[0]
-    assert summary == {
-        "id": "chatgpt:conversations-000.json#chat-1",
-        "name": "chat-1",
-        "session_id": "chat-1",
-        "title": "An exported chat",
-        "preview": "What is in this image?",
-        "started": "2024-07-19T12:18:45+00:00",
-        "agent": "chatgpt",
-        "machine": "",
-    }
-    assert session.path.parent == export
+    session = direct_found[0]
+    assert session == Session(
+        path=export / "conversations-000.json",
+        key="chat-1",
+        id="chatgpt:conversations-000.json#chat-1",
+        name="chat-1",
+        session_id="chat-1",
+        title="An exported chat",
+        preview="What is in this image?",
+        started="2024-07-19T12:18:45+00:00",
+        agent="chatgpt",
+        machine="",
+    )
 
     linked = tmp_path / "linked-export"
     linked.symlink_to(export, target_is_directory=True)
@@ -135,54 +145,55 @@ def test_finds_account_export_inside_a_complete_archive(tmp_path: Path) -> None:
     found = HARNESS.find(archive)
 
     assert len(found) == 1
-    summary, session = found[0]
-    assert summary["id"] == "chatgpt:chatGPT/20260825/conversations-000.json#chat-1"
-    assert summary["machine"] == ""
+    session = found[0]
+    assert session.id == "chatgpt:chatGPT/20260825/conversations-000.json#chat-1"
+    assert session.machine == ""
     assert session.path.parent == export
 
 
 def test_parses_messages_reasoning_and_attachments(tmp_path: Path) -> None:
     """Messages, thoughts, images, and attachments are converted."""
     export = make_export(tmp_path)
-    _, session = HARNESS.find(export)[0]
+    session = HARNESS.find(export)[0]
 
     parsed = HARNESS.parse(session)
 
-    assert parsed["agent"] == "chatgpt"
-    assert parsed["meta"]["current_node"] == "a2"
-    assert [record["kind"] for record in parsed["records"]] == [
-        "user",
-        "assistant",
-        "assistant",
+    assert parsed.agent == "chatgpt"
+    assert parsed.current_node == "a2"
+    assert [type(record) for record in parsed.records] == [
+        UserRecord,
+        AssistantRecord,
+        AssistantRecord,
     ]
-    user, answer, thought = parsed["records"]
-    assert user["parentId"] is None
-    assert answer["parentId"] == "u1"
-    assert answer["model"] == "gpt-test"
-    assert user["parts"] == [
-        {
-            "type": "image",
-            "file": "file-image.dat",
-            "name": "photo.png",
-            "mimeType": "image/png",
-            "size": len(PNG),
-        },
-        {"type": "text", "text": "What is in this image?"},
-        {
-            "type": "attachment",
-            "name": "notes.pdf",
-            "mimeType": "application/pdf",
-            "size": 12,
-            "file": "file-document.dat",
-        },
-    ]
-    assert thought["parts"] == [{"type": "thinking", "text": "Checking details"}]
+    user, answer, thought = parsed.records
+    assert isinstance(user, UserRecord)
+    assert isinstance(answer, AssistantRecord)
+    assert isinstance(thought, AssistantRecord)
+    assert user.parent_id is None
+    assert answer.parent_id == "u1"
+    assert answer.model == "gpt-test"
+    assert user.parts == (
+        ImagePart(
+            file="file-image.dat",
+            name="photo.png",
+            mime_type="image/png",
+            size=len(PNG),
+        ),
+        TextPart(text="What is in this image?"),
+        AttachmentPart(
+            name="notes.pdf",
+            mime_type="application/pdf",
+            size=12,
+            file="file-document.dat",
+        ),
+    )
+    assert thought.parts == (ThinkingPart(text="Checking details"),)
 
 
 def test_resolves_only_assets_inside_the_export(tmp_path: Path) -> None:
     """Only a regular ``.dat`` file inside the export is served."""
     export = make_export(tmp_path)
-    _, session = HARNESS.find(export)[0]
+    session = HARNESS.find(export)[0]
     outside = tmp_path / "outside.dat"
     outside.write_bytes(PNG)
     (export / "linked.dat").symlink_to(outside)

@@ -7,8 +7,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 from sessiontrove.archive import archive
-from sessiontrove.harness import Host, SessionRef
+from sessiontrove.harness import Host
 from sessiontrove.harnesses.omp import HARNESS
+from sessiontrove.records import Session, UserRecord
 
 LINES = [
     {
@@ -113,14 +114,12 @@ def test_find_reads_the_omp_store_with_titles(tmp_path: Path) -> None:
 
     found = HARNESS.find(root)
 
-    assert [summary["id"] for summary, _ in found] == [
-        "mac/omp/sessions/project/a.jsonl"
-    ]
-    summary = found[0][0]
-    assert summary["agent"] == "omp"
-    assert summary["machine"] == "mac"
-    assert summary["title"] == "Identify the AI model"
-    assert summary["preview"] == "which model are you?"
+    assert [session.id for session in found] == ["mac/omp/sessions/project/a.jsonl"]
+    session = found[0]
+    assert session.agent == "omp"
+    assert session.machine == "mac"
+    assert session.title == "Identify the AI model"
+    assert session.preview == "which model are you?"
 
 
 def test_find_hides_spawned_subagent_sessions(tmp_path: Path) -> None:
@@ -143,7 +142,7 @@ def test_find_hides_spawned_subagent_sessions(tmp_path: Path) -> None:
 
     found = HARNESS.find(root)
 
-    assert [summary["id"] for summary, _ in found] == ["mac/omp/sessions/chat.jsonl"]
+    assert [session.id for session in found] == ["mac/omp/sessions/chat.jsonl"]
 
 
 def test_parse_keeps_the_title_and_agent(tmp_path: Path) -> None:
@@ -151,9 +150,9 @@ def test_parse_keeps_the_title_and_agent(tmp_path: Path) -> None:
     session = tmp_path / "session.jsonl"
     write_lines(session, LINES)
 
-    parsed = HARNESS.parse(SessionRef(session))
+    parsed = HARNESS.parse(Session(path=session))
 
-    assert parsed["agent"] == "omp"
-    assert parsed["meta"]["title"] == "Identify the AI model"
-    assert parsed["meta"]["session_id"] == "sess-1"
-    assert [record["kind"] for record in parsed["records"]] == ["user"]
+    assert parsed.agent == "omp"
+    assert parsed.title == "Identify the AI model"
+    assert parsed.session_id == "sess-1"
+    assert [type(record) for record in parsed.records] == [UserRecord]

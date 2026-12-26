@@ -8,30 +8,48 @@ form a tree through ``id`` and ``parentId``.
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, TextIO
 
-from sessiontrove.harness import JsonObject, SessionRef, list_machine_dirs
+from sessiontrove.harness import JsonObject, list_machine_dirs
 from sessiontrove.harnesses._jsonl import list_jsonl_files, parse_json_line
+from sessiontrove.records import (
+    AssistantRecord,
+    CompactionRecord,
+    CustomRecord,
+    ImagePart,
+    ModelChangeRecord,
+    Part,
+    Record,
+    Session,
+    TextPart,
+    ThinkingLevelRecord,
+    ThinkingPart,
+    ToolCallPart,
+    ToolResultRecord,
+    Transcript,
+    UnknownPart,
+    UnknownRecord,
+    UserRecord,
+)
 
 _LINE_LIMIT = 65536
 _PREVIEW_RECORDS = 50
 _PREVIEW_CHARS = 160
 
 
-def scan(
-    root: Path, agent: str, parts: tuple[str, ...]
-) -> list[tuple[JsonObject, SessionRef]]:
+def scan(root: Path, agent: str, parts: tuple[str, ...]) -> list[Session]:
     """Return the sessions in the directory ``parts`` below each machine.
 
     Args:
       root: Directory given to the ``view`` command.
-      agent: Harness name written into each summary.
+      agent: Harness name written into each session.
       parts: Path components from a machine directory to the session store,
         such as ``("pi", "sessions")``.
     """
     root = Path(os.path.abspath(root))
-    found: list[tuple[JsonObject, SessionRef]] = []
+    found: list[Session] = []
     for machine, base in list_machine_dirs(root):
         directory = _descend(base, parts)
         if directory is not None:
@@ -41,28 +59,43 @@ def scan(
 
 def scan_directory(
     directory: Path, root: Path, agent: str, machine: str
-) -> list[tuple[JsonObject, SessionRef]]:
+) -> list[Session]:
     """Return the sessions in one directory tree.
 
     A file without a session header and the task session of a spawned
     subagent are left out.
     """
-    found: list[tuple[JsonObject, SessionRef]] = []
+    found: list[Session] = []
     for path in list_jsonl_files(directory):
-        summary = _summarize(path)
-        if summary is None:
+        session = _summarize(path)
+        if session is None:
             continue
-        summary["agent"] = agent
-        summary["machine"] = machine
-        summary["id"] = path.relative_to(root).as_posix()
-        found.append((summary, SessionRef(path)))
+        found.append(
+            replace(
+                session,
+                agent=agent,
+                machine=machine,
+                id=path.relative_to(root).as_posix(),
+            )
+        )
     return found
 
 
-def parse_session(path: Path, agent: str) -> JsonObject:
-    """Return one Pi-format session file as viewer records."""
-    meta: JsonObject = {}
-    records: list[JsonObject] = []
+@dataclass(slots=True)
+class _Header:
+    """Session-level metadata gathered while reading a Pi-format file."""
+
+    session_id: str | None = None
+    title: str | None = None
+    started: str | None = None
+    cwd: str | None = None
+    version: int | str | None = None
+
+
+def parse_session(path: Path, agent: str) -> Transcript:
+    """Return one Pi-format session file as a :class:`Transcript`."""
+    header = _Header()
+    records: list[Record] = []
     last_id: str | None = None
     with open(path, encoding="utf-8", errors="replace") as handle:
         for number, line in enumerate(handle, start=1):
@@ -71,23 +104,29 @@ def parse_session(path: Path, agent: str) -> JsonObject:
                 continue
             record = parse_json_line(line)
             if record is None:
-                records.append(
-                    {
-                        "id": f"line-{number}",
-                        "parentId": last_id,
-                        "timestamp": None,
-                        "kind": "unknown",
-                        "raw": line,
-                    }
+                entry: Record = UnknownRecord(
+                    id=f"line-{number}",
+                    parent_id=last_id,
+                    timestamp=None,
+                    raw=line,
                 )
-                last_id = f"line-{number}"
+                records.append(entry)
+                last_id = entry.id
                 continue
-            if _read_header_record(record, meta):
+            if _read_header_record(record, header):
                 continue
             entry = _convert_record(record, number, last_id)
             records.append(entry)
-            last_id = entry["id"]
-    return {"agent": agent, "meta": meta, "records": records}
+            last_id = entry.id
+    return Transcript(
+        agent=agent,
+        records=tuple(records),
+        session_id=header.session_id,
+        title=header.title,
+        started=header.started,
+        cwd=header.cwd,
+        version=header.version,
+    )
 
 
 def _descend(base: Path, parts: tuple[str, ...]) -> Path | None:
@@ -103,32 +142,30 @@ def _descend(base: Path, parts: tuple[str, ...]) -> Path | None:
     return directory if directory.is_dir() else None
 
 
-def _read_header_record(record: JsonObject, meta: JsonObject) -> bool:
-    """Copy title and session data into ``meta`` and return whether to skip the record.
+def _read_header_record(record: JsonObject, header: _Header) -> bool:
+    """Copy title and session data into ``header`` and return whether to skip it.
 
     A ``title_change`` record updates the title and is also kept as a record.
     """
     kind = record.get("type")
     if kind == "title":
-        meta["title"] = record.get("title") or meta.get("title")
+        header.title = record.get("title") or header.title
         return True
     if kind == "title_change" and record.get("title"):
-        meta["title"] = record["title"]
-    if kind == "session" and "session_id" not in meta:
-        meta.update(
-            session_id=record.get("id"),
-            started=record.get("timestamp"),
-            cwd=record.get("cwd"),
-            version=record.get("version"),
-        )
+        header.title = record["title"]
+    if kind == "session" and header.session_id is None:
+        header.session_id = record.get("id")
+        header.started = record.get("timestamp")
+        header.cwd = record.get("cwd")
+        header.version = record.get("version")
         if record.get("title"):
-            meta["title"] = record["title"]
+            header.title = record["title"]
         return True
     return False
 
 
-def _summarize(path: Path) -> JsonObject | None:
-    """Return the session list row of one file, or None when it is not a session."""
+def _summarize(path: Path) -> Session | None:
+    """Return the session row of one file, or None when it is not a session."""
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
             header, title = _read_header(handle)
@@ -140,15 +177,16 @@ def _summarize(path: Path) -> JsonObject | None:
         return None
     if preview is None:
         return None
-    return {
-        "name": path.stem,
-        "session_id": header.get("id"),
-        "cwd": header.get("cwd"),
-        "started": header.get("timestamp"),
-        "title": title,
-        "preview": preview,
-        "size": size,
-    }
+    return Session(
+        path=path,
+        name=path.stem,
+        session_id=header.get("id"),
+        cwd=header.get("cwd"),
+        started=header.get("timestamp"),
+        title=title,
+        preview=preview,
+        size=size,
+    )
 
 
 def _read_header(handle: TextIO) -> tuple[JsonObject | None, str | None]:
@@ -194,82 +232,115 @@ def _read_preview(handle: TextIO) -> str | None:
     return ""
 
 
-def _convert_record(record: JsonObject, number: int, last_id: str | None) -> JsonObject:
+def _convert_record(record: JsonObject, number: int, last_id: str | None) -> Record:
     """Return the viewer record for one session record on line ``number``."""
-    base = {
-        "id": str(record.get("id") or f"line-{number}"),
-        "parentId": record.get("parentId", last_id),
-        "timestamp": record.get("timestamp"),
-    }
+    record_id = str(record.get("id") or f"line-{number}")
+    parent_id = record.get("parentId", last_id)
+    timestamp = record.get("timestamp")
     kind = record.get("type")
     if kind == "message":
-        return base | _convert_message(record)
+        return _convert_message(record, record_id, parent_id, timestamp)
     if kind == "model_change":
-        return base | {
-            "kind": "model_change",
-            "provider": record.get("provider"),
-            "model": record.get("modelId") or record.get("model"),
-        }
+        return ModelChangeRecord(
+            id=record_id,
+            parent_id=parent_id,
+            timestamp=timestamp,
+            provider=record.get("provider"),
+            model=record.get("modelId") or record.get("model"),
+        )
     if kind == "thinking_level_change":
-        return base | {"kind": "thinking_level", "level": record.get("thinkingLevel")}
+        return ThinkingLevelRecord(
+            id=record_id,
+            parent_id=parent_id,
+            timestamp=timestamp,
+            level=record.get("thinkingLevel"),
+        )
     if kind == "title_change":
-        return base | {
-            "kind": "custom",
-            "customType": "title",
-            "raw": record.get("title"),
-        }
+        return CustomRecord(
+            id=record_id,
+            parent_id=parent_id,
+            timestamp=timestamp,
+            custom_type="title",
+            raw=record.get("title"),
+        )
     if kind == "custom_message":
-        return base | {
-            "kind": "custom",
-            "customType": record.get("customType") or "message",
-            "raw": record.get("content") or record.get("details"),
-        }
+        return CustomRecord(
+            id=record_id,
+            parent_id=parent_id,
+            timestamp=timestamp,
+            custom_type=record.get("customType") or "message",
+            raw=record.get("content") or record.get("details"),
+        )
     if kind == "session_init":
-        return base | {
-            "kind": "custom",
-            "customType": "session_init",
-            "raw": {"task": record.get("task"), "tools": record.get("tools")},
-        }
+        return CustomRecord(
+            id=record_id,
+            parent_id=parent_id,
+            timestamp=timestamp,
+            custom_type="session_init",
+            raw={"task": record.get("task"), "tools": record.get("tools")},
+        )
     if kind == "compaction":
-        return base | {
-            "kind": "compaction",
-            "summary": record.get("summary"),
-            "tokensBefore": record.get("tokensBefore"),
-        }
+        return CompactionRecord(
+            id=record_id,
+            parent_id=parent_id,
+            timestamp=timestamp,
+            summary=record.get("summary"),
+            tokens_before=record.get("tokensBefore"),
+        )
     if kind == "custom":
-        return base | {
-            "kind": "custom",
-            "customType": record.get("customType"),
-            "raw": record.get("data"),
-        }
-    return base | {"kind": "unknown", "raw": record}
+        return CustomRecord(
+            id=record_id,
+            parent_id=parent_id,
+            timestamp=timestamp,
+            custom_type=record.get("customType"),
+            raw=record.get("data"),
+        )
+    return UnknownRecord(
+        id=record_id, parent_id=parent_id, timestamp=timestamp, raw=record
+    )
 
 
-def _convert_message(record: JsonObject) -> JsonObject:
-    """Return the kind and parts of a ``message`` record."""
+def _convert_message(
+    record: JsonObject,
+    record_id: str,
+    parent_id: str | None,
+    timestamp: str | None,
+) -> Record:
+    """Return the record for a ``message`` entry."""
     message = record.get("message")
     if not isinstance(message, dict):
-        return {"kind": "unknown", "raw": record}
+        return UnknownRecord(
+            id=record_id, parent_id=parent_id, timestamp=timestamp, raw=record
+        )
     role = message.get("role")
-    parts = [_convert_part(part) for part in _list_parts(message.get("content"))]
+    parts = tuple(_convert_part(part) for part in _list_parts(message.get("content")))
     if role == "user":
-        return {"kind": "user", "parts": parts}
+        return UserRecord(
+            id=record_id, parent_id=parent_id, timestamp=timestamp, parts=parts
+        )
     if role == "assistant":
-        return {
-            "kind": "assistant",
-            "model": message.get("model"),
-            "stopReason": message.get("stopReason"),
-            "usage": message.get("usage"),
-            "parts": parts,
-        }
+        usage = message.get("usage")
+        return AssistantRecord(
+            id=record_id,
+            parent_id=parent_id,
+            timestamp=timestamp,
+            model=message.get("model"),
+            stop_reason=message.get("stopReason"),
+            usage=usage if isinstance(usage, dict) else None,
+            parts=parts,
+        )
     if role == "toolResult":
-        return {
-            "kind": "tool_result",
-            "toolName": message.get("toolName"),
-            "isError": bool(message.get("isError")),
-            "parts": parts,
-        }
-    return {"kind": "unknown", "raw": record}
+        return ToolResultRecord(
+            id=record_id,
+            parent_id=parent_id,
+            timestamp=timestamp,
+            tool_name=message.get("toolName"),
+            is_error=bool(message.get("isError")),
+            parts=parts,
+        )
+    return UnknownRecord(
+        id=record_id, parent_id=parent_id, timestamp=timestamp, raw=record
+    )
 
 
 def _list_parts(content: Any) -> list[Any]:
@@ -281,25 +352,17 @@ def _list_parts(content: Any) -> list[Any]:
     return []
 
 
-def _convert_part(part: Any) -> JsonObject:
+def _convert_part(part: Any) -> Part:
     """Return the viewer part for one content part of a message."""
     if not isinstance(part, dict):
-        return {"type": "unknown", "raw": part}
+        return UnknownPart(raw=part)
     kind = part.get("type")
     if kind == "text":
-        return {"type": "text", "text": part.get("text")}
+        return TextPart(text=part.get("text"))
     if kind == "thinking":
-        return {"type": "thinking", "text": part.get("thinking")}
+        return ThinkingPart(text=part.get("thinking"))
     if kind == "toolCall":
-        return {
-            "type": "tool_call",
-            "name": part.get("name"),
-            "arguments": part.get("arguments"),
-        }
+        return ToolCallPart(name=part.get("name"), arguments=part.get("arguments"))
     if kind == "image":
-        return {
-            "type": "image",
-            "mimeType": part.get("mimeType"),
-            "data": part.get("data"),
-        }
-    return {"type": "unknown", "raw": part}
+        return ImagePart(mime_type=part.get("mimeType"), data=part.get("data"))
+    return UnknownPart(raw=part)

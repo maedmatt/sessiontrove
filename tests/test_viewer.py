@@ -12,7 +12,8 @@ from urllib.parse import quote
 
 import pytest
 
-from sessiontrove.harness import Harness, Host, JsonObject, SessionRef, Source
+from sessiontrove.harness import Harness, Host, Source
+from sessiontrove.records import Session, TextPart, Transcript, UserRecord
 from sessiontrove.viewer import ViewerServer
 
 SESSION_LINES = [
@@ -96,17 +97,16 @@ class NotesHarness(Harness):
     def sources(self, host: Host) -> Sequence[Source]:
         return ()
 
-    def find(self, root: Path) -> list[tuple[JsonObject, SessionRef]]:
+    def find(self, root: Path) -> list[Session]:
         return [
-            ({"id": path.name, "agent": self.name, "machine": ""}, SessionRef(path))
+            Session(path=path, id=path.name, agent=self.name, machine="")
             for path in sorted(root.glob("*.txt"))
         ]
 
-    def parse(self, session: SessionRef) -> JsonObject:
+    def parse(self, session: Session) -> Transcript:
         text = session.path.read_text(encoding="utf-8")
-        record = {"id": "1", "parentId": None, "timestamp": None, "kind": "user"}
-        record["parts"] = [{"type": "text", "text": text}]
-        return {"agent": self.name, "meta": {}, "records": [record]}
+        record = UserRecord(id="1", parts=(TextPart(text=text),))
+        return Transcript(agent=self.name, records=(record,))
 
 
 def get(server: ViewerServer, path: str) -> tuple[int, dict[str, str], bytes]:

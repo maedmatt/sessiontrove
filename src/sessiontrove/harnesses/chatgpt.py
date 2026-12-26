@@ -21,8 +21,22 @@ from sessiontrove.harness import (
     Harness,
     Host,
     JsonObject,
-    SessionRef,
     Source,
+)
+from sessiontrove.records import (
+    AssistantRecord,
+    AttachmentPart,
+    CustomRecord,
+    ImagePart,
+    Part,
+    Record,
+    Session,
+    TextPart,
+    ThinkingPart,
+    Transcript,
+    UnknownPart,
+    UserRecord,
+    to_json,
 )
 
 _PREVIEW_CHARS = 160
@@ -46,33 +60,36 @@ class ChatGpt(Harness):
     def sources(self, host: Host) -> Sequence[Source]:
         return ()
 
-    def find(self, root: Path) -> list[tuple[JsonObject, SessionRef]]:
+    def find(self, root: Path) -> list[Session]:
         root = Path(os.path.abspath(root))
-        found: list[tuple[JsonObject, SessionRef]] = []
+        found: list[Session] = []
         for export in _list_exports(root):
             for shard in sorted(export.glob("conversations-*.json")):
                 if shard.is_symlink() or not shard.is_file():
                     continue
                 relative = shard.relative_to(root).as_posix()
                 for conversation_id, conversation in _read_conversations(shard):
-                    summary = {
-                        "id": f"chatgpt:{relative}#{conversation_id}",
-                        "name": conversation_id,
-                        "session_id": conversation_id,
-                        "title": conversation.get("title"),
-                        "preview": _read_preview(conversation),
-                        "started": _to_timestamp(conversation.get("create_time")),
-                        "agent": self.name,
-                        "machine": "",
-                    }
-                    found.append((summary, SessionRef(shard, conversation_id)))
+                    found.append(
+                        Session(
+                            path=shard,
+                            key=conversation_id,
+                            id=f"chatgpt:{relative}#{conversation_id}",
+                            name=conversation_id,
+                            session_id=conversation_id,
+                            title=conversation.get("title"),
+                            preview=_read_preview(conversation),
+                            started=_to_timestamp(conversation.get("create_time")),
+                            agent=self.name,
+                            machine="",
+                        )
+                    )
         return found
 
-    def parse(self, session: SessionRef) -> JsonObject:
+    def parse(self, session: Session) -> Transcript:
         conversation = _load_conversation(session)
         export = session.path.parent
         asset_names = _read_asset_names(export)
-        records: list[JsonObject] = []
+        records: list[Record] = []
         # A node without a shown message maps to its parent, so that the
         # children of the node attach to the nearest record that is shown.
         redirects: dict[str, str | None] = {}
@@ -89,28 +106,27 @@ class ChatGpt(Harness):
             if not isinstance(message, dict):
                 redirects[record_id] = parent
                 continue
-            entry = _convert_message(message, export, asset_names)
+            timestamp = _to_timestamp(message.get("create_time"))
+            entry = _convert_message(
+                message, export, asset_names, record_id, parent, timestamp
+            )
             if entry is None:
                 redirects[record_id] = parent
                 continue
-            entry.update(
-                id=record_id,
-                parentId=parent,
-                timestamp=_to_timestamp(message.get("create_time")),
-            )
             records.append(entry)
 
         current = _follow_redirects(conversation.get("current_node"), redirects)
-        meta = {
-            "session_id": session.key,
-            "title": conversation.get("title"),
-            "started": _to_timestamp(conversation.get("create_time")),
-            "updated": _to_timestamp(conversation.get("update_time")),
-            "current_node": current,
-        }
-        return {"agent": self.name, "meta": meta, "records": records}
+        return Transcript(
+            agent=self.name,
+            records=tuple(records),
+            session_id=session.key,
+            title=conversation.get("title"),
+            started=_to_timestamp(conversation.get("create_time")),
+            updated=_to_timestamp(conversation.get("update_time")),
+            current_node=current,
+        )
 
-    def asset(self, session: SessionRef, filename: str) -> Asset | None:
+    def asset(self, session: Session, filename: str) -> Asset | None:
         if Path(filename).name != filename or not filename.endswith(".dat"):
             return None
         export = session.path.parent
@@ -154,7 +170,7 @@ def _read_conversations(shard: Path) -> list[tuple[str, JsonObject]]:
     return found
 
 
-def _load_conversation(session: SessionRef) -> JsonObject:
+def _load_conversation(session: Session) -> JsonObject:
     """Return the conversation that ``session`` refers to."""
     for conversation_id, conversation in _read_conversations(session.path):
         if conversation_id == session.key:
@@ -222,8 +238,13 @@ def _list_texts(content: Any) -> list[str]:
 
 
 def _convert_message(
-    message: JsonObject, export: Path, asset_names: dict[str, str]
-) -> JsonObject | None:
+    message: JsonObject,
+    export: Path,
+    asset_names: dict[str, str],
+    record_id: str,
+    parent_id: str | None,
+    timestamp: str | None,
+) -> Record | None:
     """Return the viewer record for one message, or None when it has no content."""
     author = message.get("author")
     role = author.get("role") if isinstance(author, dict) else None
@@ -240,19 +261,26 @@ def _convert_message(
 
     if not parts:
         return None
+    part_tuple = tuple(parts)
     if role == "user":
-        return {"kind": "user", "parts": parts}
+        return UserRecord(
+            id=record_id, parent_id=parent_id, timestamp=timestamp, parts=part_tuple
+        )
     if role == "assistant":
-        return {
-            "kind": "assistant",
-            "model": metadata.get("model_slug"),
-            "parts": parts,
-        }
-    return {
-        "kind": "custom",
-        "customType": role or "message",
-        "raw": {"author": author, "parts": parts},
-    }
+        return AssistantRecord(
+            id=record_id,
+            parent_id=parent_id,
+            timestamp=timestamp,
+            model=metadata.get("model_slug"),
+            parts=part_tuple,
+        )
+    return CustomRecord(
+        id=record_id,
+        parent_id=parent_id,
+        timestamp=timestamp,
+        custom_type=role or "message",
+        raw={"author": author, "parts": [to_json(part) for part in parts]},
+    )
 
 
 def _list_attachments(metadata: JsonObject) -> dict[str, JsonObject]:
@@ -275,7 +303,7 @@ def _convert_content(
     export: Path,
     asset_names: dict[str, str],
     attachments: dict[str, JsonObject],
-) -> tuple[list[JsonObject], set[str]]:
+) -> tuple[list[Part], set[str]]:
     """Return the viewer parts of a message and the file ids that they show."""
     if not isinstance(content, dict):
         return [], set()
@@ -284,9 +312,9 @@ def _convert_content(
         return _convert_thoughts(content), set()
     if kind == "reasoning_recap":
         text = content.get("content")
-        return ([{"type": "thinking", "text": text}] if text else []), set()
+        return ([ThinkingPart(text=text)] if text else []), set()
 
-    parts: list[JsonObject] = []
+    parts: list[Part] = []
     referenced: set[str] = set()
     for part in content.get("parts") or []:
         converted, file_ids = _convert_part(part, export, asset_names, attachments)
@@ -298,19 +326,19 @@ def _convert_content(
         else:
             parts.append(converted)
     if not parts and isinstance(content.get("content"), str):
-        parts.append({"type": "text", "text": content["content"]})
+        parts.append(TextPart(text=content["content"]))
     return parts, referenced
 
 
-def _convert_thoughts(content: JsonObject) -> list[JsonObject]:
+def _convert_thoughts(content: JsonObject) -> list[Part]:
     """Return one thinking part for each thought that has text."""
-    parts: list[JsonObject] = []
+    parts: list[Part] = []
     for thought in content.get("thoughts") or []:
         if not isinstance(thought, dict):
             continue
         text = thought.get("content") or thought.get("summary")
         if text:
-            parts.append({"type": "thinking", "text": text})
+            parts.append(ThinkingPart(text=text))
     return parts
 
 
@@ -319,20 +347,20 @@ def _convert_part(
     export: Path,
     asset_names: dict[str, str],
     attachments: dict[str, JsonObject],
-) -> tuple[JsonObject | list[JsonObject] | None, set[str]]:
+) -> tuple[Part | list[Part] | None, set[str]]:
     """Return the viewer part for one content part and the file ids it shows.
 
     The part is None for content that the viewer does not show.
     """
     if isinstance(part, str):
-        return {"type": "text", "text": part}, set()
+        return TextPart(text=part), set()
     if not isinstance(part, dict):
-        return {"type": "unknown", "raw": part}, set()
+        return UnknownPart(raw=part), set()
 
     kind = part.get("content_type") or part.get("type")
     if kind == "audio_transcription":
         text = part.get("text")
-        return ({"type": "text", "text": text} if text else None), set()
+        return (TextPart(text=text) if text else None), set()
     if kind in ("image_asset_pointer", "audio_asset_pointer"):
         file_id = _read_file_id(part.get("asset_pointer"))
         converted = _convert_pointer(part, file_id, export, asset_names, attachments)
@@ -347,8 +375,8 @@ def _convert_part(
     if kind == "app_pairing_content":
         return None, set()
     if isinstance(part.get("text"), str):
-        return {"type": "text", "text": part["text"]}, set()
-    return {"type": "unknown", "raw": part}, set()
+        return TextPart(text=part["text"]), set()
+    return UnknownPart(raw=part), set()
 
 
 def _convert_pointer(
@@ -357,7 +385,7 @@ def _convert_pointer(
     export: Path,
     asset_names: dict[str, str],
     attachments: dict[str, JsonObject],
-) -> JsonObject | None:
+) -> Part | None:
     """Return an image or attachment part for a file that is in the export."""
     if not file_id:
         return None
@@ -370,22 +398,30 @@ def _convert_pointer(
         export / filename, name
     )
     size = pointer.get("size_bytes") or attachment.get("size")
-    result = {
-        "type": "image" if mime_type.startswith("image/") else "attachment",
-        "file": filename,
-        "name": name,
-        "mimeType": mime_type,
-        "size": size,
-    }
-    for dimension in ("width", "height"):
-        if pointer.get(dimension):
-            result[dimension] = pointer[dimension]
-    return result
+    width = pointer.get("width") or None
+    height = pointer.get("height") or None
+    if mime_type.startswith("image/"):
+        return ImagePart(
+            file=filename,
+            name=name,
+            mime_type=mime_type,
+            size=size,
+            width=width,
+            height=height,
+        )
+    return AttachmentPart(
+        file=filename,
+        name=name,
+        mime_type=mime_type,
+        size=size,
+        width=width,
+        height=height,
+    )
 
 
 def _convert_attachment(
     file_id: str, attachment: JsonObject, export: Path, asset_names: dict[str, str]
-) -> JsonObject:
+) -> Part:
     """Return a part for an attachment that no content part shows.
 
     The part is marked ``unavailable`` when the export does not hold the file.
@@ -399,19 +435,22 @@ def _convert_attachment(
         )
     else:
         mime_type = attachment.get("mime_type") or "application/octet-stream"
-    result = {
-        "type": "image"
-        if filename and mime_type.startswith("image/")
-        else "attachment",
-        "name": name or file_id,
-        "mimeType": mime_type,
-        "size": attachment.get("size"),
-    }
-    if filename:
-        result["file"] = filename
-    else:
-        result["unavailable"] = True
-    return result
+    resolved_name = name or file_id
+    size = attachment.get("size")
+    if filename and mime_type.startswith("image/"):
+        return ImagePart(
+            file=filename,
+            name=resolved_name,
+            mime_type=mime_type,
+            size=size,
+        )
+    return AttachmentPart(
+        file=filename,
+        name=resolved_name,
+        mime_type=mime_type,
+        size=size,
+        unavailable=filename is None,
+    )
 
 
 def _find_asset_file(export: Path, file_id: str) -> str | None:

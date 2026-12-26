@@ -5,8 +5,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
-from sessiontrove.harness import Harness, Host, JsonObject, SessionRef, Source
+from sessiontrove.harness import Harness, Host, Source
 from sessiontrove.harnesses import _pi_format
+from sessiontrove.records import Session, Transcript
 
 
 class Pi(Harness):
@@ -25,10 +26,10 @@ class Pi(Harness):
             Source(path=sessions_dir, target=Path("sessions"), patterns=("*.jsonl",)),
         )
 
-    def find(self, root: Path) -> list[tuple[JsonObject, SessionRef]]:
+    def find(self, root: Path) -> list[Session]:
         return _pi_format.scan(root, self.name, ("pi", "sessions"))
 
-    def parse(self, session: SessionRef) -> JsonObject:
+    def parse(self, session: Session) -> Transcript:
         return _pi_format.parse_session(session.path, self.name)
 
 
