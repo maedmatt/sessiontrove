@@ -471,3 +471,77 @@ def test_search_omitted_text_matches_every_filtered_message(
     ]
     assert "--match" not in (payload["next"] or "")
     assert "--from agents" in (payload["next"] or "")
+
+
+def test_search_prefers_whole_words_and_falls_back_to_substrings(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Whole-word hits exclude substrings; when none exist, substring fallback runs."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "hosts.jsonl",
+        session_id="sess-6666ffff",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/repo",
+        records=[
+            _msg("m1", None, "user", [{"type": "text", "text": "open localhost:3111"}]),
+            _msg("m2", "m1", "user", [{"type": "text", "text": "check remote host"}]),
+            _msg("m3", "m2", "user", [{"type": "text", "text": "[sudo] password:"}]),
+        ],
+    )
+
+    # "host" has a whole-word hit in turn 2, so turn 1 ("localhost") is skipped.
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="host",
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            include_tools=False,
+            as_json=True,
+        )
+        == 0
+    )
+    whole_payload = json.loads(capsys.readouterr().out)
+    assert whole_payload["match_mode"] == "whole_word"
+    assert [m["turn"] for m in whole_payload["matches"]] == [2]
+
+    # "word" has no whole-word hit, so search falls back to "password" and says so.
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="word",
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            include_tools=False,
+            as_json=False,
+        )
+        == 0
+    )
+    fallback_out = capsys.readouterr().out
+    assert "No whole-word matches for 'word'; showing matches inside longer words." in (
+        fallback_out
+    )
+    assert "6666ffff  t3" in fallback_out
+
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="word",
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            include_tools=False,
+            as_json=True,
+        )
+        == 0
+    )
+    fallback_payload = json.loads(capsys.readouterr().out)
+    assert fallback_payload["match_mode"] == "substring"
+    assert [m["turn"] for m in fallback_payload["matches"]] == [3]

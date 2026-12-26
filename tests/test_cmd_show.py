@@ -465,3 +465,63 @@ def test_show_match_filters_items_renders_complete_and_counts_omitted(
     empty_out = capsys.readouterr().out
     assert "No items matching --match 'apply_patch'" in empty_out
     assert "--tools" in empty_out
+
+
+def test_show_match_prefers_whole_words_and_falls_back_to_substrings(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``show --match`` matches whole words first and notes substring fallback."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "words.jsonl",
+        session_id="sess-6666ffff",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/repo",
+        records=[
+            _msg("m1", None, "user", [{"type": "text", "text": "open localhost:3000"}]),
+            _msg("m2", "m1", "assistant", [{"type": "text", "text": "remote host ok"}]),
+            _msg("m3", "m2", "user", [{"type": "text", "text": "enter password now"}]),
+        ],
+    )
+
+    # Whole-word "host" matches only assistant reply, omitting "localhost".
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="6666ffff",
+            turns_spec="1",
+            match="host",
+            include_tools=False,
+            include_reasoning=False,
+            full=False,
+            max_chars=20000,
+            as_json=False,
+        )
+        == 0
+    )
+    whole_out = capsys.readouterr().out
+    assert "remote host ok" in whole_out
+    assert "localhost:3000" not in whole_out
+    assert "inside longer words" not in whole_out
+
+    # "word" has no whole-word match, so it falls back to "password" with a notice.
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="6666ffff",
+            turns_spec=None,
+            match="word",
+            include_tools=False,
+            include_reasoning=False,
+            full=False,
+            max_chars=20000,
+            as_json=False,
+        )
+        == 0
+    )
+    sub_out = capsys.readouterr().out
+    assert "No whole-word matches for 'word'; showing matches inside longer words." in (
+        sub_out
+    )
+    assert "enter password now" in sub_out

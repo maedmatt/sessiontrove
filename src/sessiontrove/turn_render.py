@@ -22,11 +22,11 @@ from sessiontrove.records import (
     UserRecord,
 )
 from sessiontrove.search_engine import (
-    contains_all,
     join_text_parts,
     tool_call_text,
     tool_result_text,
 )
+from sessiontrove.search_query import CompiledQuery, compile_query, matches_query
 from sessiontrove.text_format import (
     format_tool_arguments,
     sanitize_line,
@@ -46,7 +46,18 @@ class RenderOptions:
     include_reasoning: bool
     full: bool
     from_filter: tuple[Author, str | None] | None = None
-    match_terms: tuple[str, ...] = ()
+    match_query: CompiledQuery = CompiledQuery((), ())
+    whole_word: bool = True
+
+    @property
+    def has_match(self) -> bool:
+        """Return whether ``--match`` filtering is active."""
+        return not self.match_query.is_empty
+
+
+def compile_match_terms(terms: Sequence[str]) -> CompiledQuery:
+    """Compile ``--match`` terms into a :class:`CompiledQuery`."""
+    return compile_query(terms)
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,7 +135,7 @@ def _render_record(
 ) -> tuple[RenderedBlock | None, int, int]:
     """Render one record, returning ``(block, omitted_tools, omitted_items)``."""
     if isinstance(record, UserRecord):
-        return _render_user(record, options.match_terms)
+        return _render_user(record, options)
     if isinstance(record, AssistantRecord):
         return _render_assistant(record, options)
     if isinstance(record, ToolResultRecord):
@@ -132,8 +143,8 @@ def _render_record(
             return None, 1, 0
         return _render_tool_result(record, options)
     if isinstance(record, CompactionRecord):
-        if options.match_terms and not contains_all(
-            "context compacted", options.match_terms
+        if options.has_match and not matches_query(
+            "context compacted", options.match_query, whole_word=options.whole_word
         ):
             return None, 0, 1
         return (
@@ -148,13 +159,17 @@ def _render_record(
 
 
 def _render_user(
-    record: UserRecord, match_terms: tuple[str, ...]
+    record: UserRecord, options: RenderOptions
 ) -> tuple[RenderedBlock | None, int, int]:
-    """Render a user-side message, filtering by ``match_terms`` when set."""
+    """Render a user-side message, filtering by ``--match`` when set."""
     lines, parts_json = _render_common_parts(record.parts)
     if not lines:
         return None, 0, 0
-    if match_terms and not contains_all(join_text_parts(record.parts), match_terms):
+    if options.has_match and not matches_query(
+        join_text_parts(record.parts),
+        options.match_query,
+        whole_word=options.whole_word,
+    ):
         return None, 0, 1
     label = sanitize_line(format_author_label(record.author, record.sender))
     data: dict[str, Any] = {
@@ -171,8 +186,7 @@ def _render_assistant(
     record: AssistantRecord, options: RenderOptions
 ) -> tuple[RenderedBlock | None, int, int]:
     """Render an assistant message, filtering items by ``--match`` when set."""
-    terms = options.match_terms
-    tool_limit = 0 if (options.full or terms) else TOOL_TEXT_LIMIT
+    tool_limit = 0 if (options.full or options.has_match) else TOOL_TEXT_LIMIT
     lines, parts_json, omitted_tools, omitted_items = _collect_assistant_items(
         record.parts, options, tool_limit=tool_limit
     )
@@ -197,7 +211,6 @@ def _collect_assistant_items(
     parts: Sequence[Part], options: RenderOptions, *, tool_limit: int
 ) -> tuple[list[str], list[dict[str, Any]], int, int]:
     """Collect matching lines/JSON parts and omitted counts for an assistant record."""
-    terms = options.match_terms
     lines: list[str] = []
     parts_json: list[dict[str, Any]] = []
     omitted_tools = 0
@@ -206,7 +219,11 @@ def _collect_assistant_items(
     common_parts = [p for p in parts if not isinstance(p, (ThinkingPart, ToolCallPart))]
     common_lines, common_json = _render_common_parts(common_parts)
     if common_lines:
-        if not terms or contains_all(join_text_parts(common_parts), terms):
+        if not options.has_match or matches_query(
+            join_text_parts(common_parts),
+            options.match_query,
+            whole_word=options.whole_word,
+        ):
             lines.extend(common_lines)
             parts_json.extend(common_json)
         else:
@@ -216,7 +233,9 @@ def _collect_assistant_items(
         if isinstance(part, ThinkingPart):
             if not (options.include_reasoning and part.text):
                 continue
-            if terms and not contains_all(part.text, terms):
+            if options.has_match and not matches_query(
+                part.text, options.match_query, whole_word=options.whole_word
+            ):
                 omitted_items += 1
                 continue
             cleaned = sanitize_multiline(part.text)
@@ -226,7 +245,11 @@ def _collect_assistant_items(
             if not options.include_tools:
                 omitted_tools += 1
                 continue
-            if terms and not contains_all(tool_call_text(part), terms):
+            if options.has_match and not matches_query(
+                tool_call_text(part),
+                options.match_query,
+                whole_word=options.whole_word,
+            ):
                 omitted_items += 1
                 continue
             call_line, call_data = _format_tool_call(part, tool_limit)
@@ -239,10 +262,13 @@ def _render_tool_result(
     record: ToolResultRecord, options: RenderOptions
 ) -> tuple[RenderedBlock | None, int, int]:
     """Render a tool result record, full when ``--full`` or ``--match`` is set."""
-    terms = options.match_terms
-    if terms and not contains_all(tool_result_text(record), terms):
+    if options.has_match and not matches_query(
+        tool_result_text(record),
+        options.match_query,
+        whole_word=options.whole_word,
+    ):
         return None, 0, 1
-    tool_limit = 0 if (options.full or terms) else TOOL_TEXT_LIMIT
+    tool_limit = 0 if (options.full or options.has_match) else TOOL_TEXT_LIMIT
     name = sanitize_line(record.tool_name or "tool")
     suffix = " (error)" if record.is_error else ""
     lines: list[str] = []

@@ -59,7 +59,7 @@ def run_search(
     except (OSError, ValueError) as error:
         return error_exit_code(error)
 
-    hits = search_sessions(
+    result = search_sessions(
         loaded.filtered,
         loaded.harnesses,
         terms=terms,
@@ -67,6 +67,7 @@ def run_search(
         include_reasoning=include_reasoning,
         from_filter=from_filter,
     )
+    hits = result.hits
     shown = hits[:limit] if limit > 0 else hits
     outside = (
         describe_outside_filters(
@@ -105,6 +106,7 @@ def run_search(
             matched_sessions=len(loaded.filtered),
             hits=hits,
             shown=shown,
+            substring_fallback=result.matched_substring_fallback,
             outside=outside,
             suggestions=suggestions,
             next_cmd=next_cmd,
@@ -118,6 +120,7 @@ def run_search(
             num_searched=len(loaded.filtered),
             hits=hits,
             shown=shown,
+            substring_fallback=result.matched_substring_fallback,
             outside=outside,
             suggestions=suggestions,
             next_cmd=next_cmd,
@@ -252,6 +255,7 @@ def _print_text(
     num_searched: int,
     hits: Sequence[SearchHit],
     shown: Sequence[SearchHit],
+    substring_fallback: bool,
     outside: OutsideHint | None,
     suggestions: Sequence[str],
     next_cmd: str | None,
@@ -275,6 +279,12 @@ def _print_text(
         if next_cmd is not None:
             print(f"Next: {next_cmd}")
         return
+
+    if substring_fallback and text is not None:
+        print(
+            f"No whole-word matches for {sanitize_line(text)!r}; "
+            "showing matches inside longer words."
+        )
 
     for hit in shown:
         session = hit.item.session
@@ -312,6 +322,7 @@ def _print_json(
     matched_sessions: int,
     hits: Sequence[SearchHit],
     shown: Sequence[SearchHit],
+    substring_fallback: bool,
     outside: OutsideHint | None,
     suggestions: Sequence[str],
     next_cmd: str | None,
@@ -346,6 +357,8 @@ def _print_json(
         ],
         "next": next_cmd,
     }
+    if text is not None and shown:
+        payload["match_mode"] = "substring" if substring_fallback else "whole_word"
     if outside is not None:
         payload["note"] = outside.message
     if not shown and suggestions:

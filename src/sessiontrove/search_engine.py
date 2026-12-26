@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
@@ -21,15 +20,34 @@ from sessiontrove.records import (
     ToolResultRecord,
     UserRecord,
 )
+from sessiontrove.search_query import (
+    CompiledQuery,
+    build_query_snippet,
+    compile_query,
+    contains_all,
+    matches_query,
+    parse_search_query,
+)
 from sessiontrove.session_index import IndexedSession
-from sessiontrove.text_format import build_snippet, format_tool_arguments
+from sessiontrove.text_format import format_tool_arguments
 from sessiontrove.turns import group_turns
 
 type HitSource = Literal["message", "tools", "reasoning"]
 
-_QUERY_TOKEN_RE = re.compile(r'"([^"]*)"|([^\s"]+)')
 _PARALLEL_THRESHOLD = 16
 _SNIPPET_CHARS = 200
+
+__all__ = [
+    "HitSource",
+    "SearchHit",
+    "SearchResult",
+    "contains_all",
+    "join_text_parts",
+    "parse_search_query",
+    "search_sessions",
+    "tool_call_text",
+    "tool_result_text",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,23 +61,15 @@ class SearchHit:
     sender: str | None
     snippet: str
     source: HitSource
+    whole_word: bool = True
 
 
-def parse_search_query(text: str) -> tuple[str, ...]:
-    """Split ``text`` into lowercased words and double-quoted phrases."""
-    terms: list[str] = []
-    seen: set[str] = set()
-    for match in _QUERY_TOKEN_RE.finditer(text):
-        raw = match.group(1) if match.group(1) is not None else match.group(2)
-        term = raw.strip().lower()
-        if term and term not in seen:
-            seen.add(term)
-            terms.append(term)
-    if not terms:
-        raise ValueError(
-            'search text must not be empty. Example: sessiontrove search "rate limit".'
-        )
-    return tuple(terms)
+@dataclass(frozen=True, slots=True)
+class SearchResult:
+    """Search hits paired with whether substring fallback was needed."""
+
+    hits: tuple[SearchHit, ...]
+    matched_substring_fallback: bool = False
 
 
 def search_sessions(
@@ -70,35 +80,45 @@ def search_sessions(
     include_tools: bool,
     include_reasoning: bool = False,
     from_filter: tuple[Author, str | None] | None = None,
-) -> list[SearchHit]:
-    """Search ``items`` in order, fanning out across processes for large lists."""
+) -> SearchResult:
+    """Search ``items`` whole-word first, falling back to substrings if empty."""
+    query = compile_query(terms)
     worker = partial(
         _search_batch,
-        terms=terms,
+        query=query,
         include_tools=include_tools,
         include_reasoning=include_reasoning,
         from_filter=from_filter,
     )
-    return map_session_batches(
+    raw_hits = map_session_batches(
         items,
         harnesses,
         worker,
         parallel_threshold=_PARALLEL_THRESHOLD,
         chunks_per_worker=4,
     )
+    if query.is_empty:
+        return SearchResult(hits=tuple(raw_hits), matched_substring_fallback=False)
+    whole_hits = tuple(hit for hit in raw_hits if hit.whole_word)
+    if whole_hits:
+        return SearchResult(hits=whole_hits, matched_substring_fallback=False)
+    if raw_hits:
+        return SearchResult(hits=tuple(raw_hits), matched_substring_fallback=True)
+    return SearchResult(hits=(), matched_substring_fallback=False)
 
 
 def _search_batch(
     items: Sequence[IndexedSession],
     harnesses: Mapping[str, Harness],
     *,
-    terms: tuple[str, ...],
+    query: CompiledQuery,
     include_tools: bool,
     include_reasoning: bool,
     from_filter: tuple[Author, str | None] | None,
 ) -> list[SearchHit]:
-    """Search a batch of sessions and return hits in session and turn order."""
+    """Search a batch, keeping substring hits only until whole-word hits appear."""
     hits: list[SearchHit] = []
+    need_fallback = not query.is_empty
     for item in items:
         harness = harnesses.get(item.session.agent or "")
         if harness is None:
@@ -107,26 +127,32 @@ def _search_batch(
             transcript = harness.parse(item.session)
         except Exception:
             continue
-        hits.extend(
-            _search_records(
-                item,
-                transcript.records,
-                terms,
-                include_tools,
-                include_reasoning,
-                from_filter,
-            )
+        session_hits = _search_records(
+            item,
+            transcript.records,
+            query,
+            include_tools,
+            include_reasoning,
+            from_filter,
+            collect_fallback=need_fallback,
         )
+        if need_fallback and any(hit.whole_word for hit in session_hits):
+            need_fallback = False
+            hits = [hit for hit in hits if hit.whole_word]
+            session_hits = [hit for hit in session_hits if hit.whole_word]
+        hits.extend(session_hits)
     return hits
 
 
 def _search_records(
     item: IndexedSession,
     records: Sequence[Record],
-    terms: tuple[str, ...],
+    query: CompiledQuery,
     include_tools: bool,
     include_reasoning: bool,
     from_filter: tuple[Author, str | None] | None,
+    *,
+    collect_fallback: bool,
 ) -> list[SearchHit]:
     """Return at most one :class:`SearchHit` per matching turn of one transcript."""
     hits: list[SearchHit] = []
@@ -135,10 +161,11 @@ def _search_records(
             item,
             turn.number,
             turn.records,
-            terms,
+            query,
             include_tools,
             include_reasoning,
             from_filter,
+            collect_fallback=collect_fallback,
         )
         if hit is not None:
             hits.append(hit)
@@ -149,49 +176,89 @@ def _match_turn(
     item: IndexedSession,
     turn_number: int,
     records: Sequence[Record],
-    terms: tuple[str, ...],
+    query: CompiledQuery,
     include_tools: bool,
     include_reasoning: bool,
     from_filter: tuple[Author, str | None] | None,
+    *,
+    collect_fallback: bool,
 ) -> SearchHit | None:
-    """Return the first matching message in a turn, or None."""
+    """Return the first whole-word hit in a turn, else the first substring hit."""
+    fallback_hit: SearchHit | None = None
     for record in records:
         matched = _match_record(
-            record, terms, include_tools, include_reasoning, from_filter
+            record,
+            query,
+            include_tools,
+            include_reasoning,
+            from_filter,
+            whole_word=True,
         )
         if matched is not None:
-            role, author, sender, text, source = matched
-            return SearchHit(
-                item=item,
-                turn=turn_number,
-                role=role,
-                author=author,
-                sender=sender,
-                snippet=build_snippet(text, terms, max_chars=_SNIPPET_CHARS),
-                source=source,
+            return _build_hit(item, turn_number, matched, query, whole_word=True)
+        if collect_fallback and fallback_hit is None:
+            sub = _match_record(
+                record,
+                query,
+                include_tools,
+                include_reasoning,
+                from_filter,
+                whole_word=False,
             )
-    return None
+            if sub is not None:
+                fallback_hit = _build_hit(
+                    item, turn_number, sub, query, whole_word=False
+                )
+    return fallback_hit
+
+
+def _build_hit(
+    item: IndexedSession,
+    turn_number: int,
+    matched: tuple[str, str, str | None, str, HitSource],
+    query: CompiledQuery,
+    *,
+    whole_word: bool,
+) -> SearchHit:
+    """Construct a :class:`SearchHit` with a match-centered snippet."""
+    role, author, sender, text, source = matched
+    return SearchHit(
+        item=item,
+        turn=turn_number,
+        role=role,
+        author=author,
+        sender=sender,
+        snippet=build_query_snippet(
+            text, query, whole_word=whole_word, max_chars=_SNIPPET_CHARS
+        ),
+        source=source,
+        whole_word=whole_word,
+    )
 
 
 def _match_record(
     record: Record,
-    terms: tuple[str, ...],
+    query: CompiledQuery,
     include_tools: bool,
     include_reasoning: bool,
     from_filter: tuple[Author, str | None] | None,
+    *,
+    whole_word: bool,
 ) -> tuple[str, str, str | None, str, HitSource] | None:
     """Return ``(role, author, sender, text, source)`` on match, else None."""
     if isinstance(record, UserRecord):
-        return _match_user_record(record, terms, from_filter)
+        return _match_user_record(record, query, from_filter, whole_word=whole_word)
     if from_filter is not None:
         return None
     if isinstance(record, AssistantRecord):
-        return _match_assistant_record(record, terms, include_tools, include_reasoning)
+        return _match_assistant_record(
+            record, query, include_tools, include_reasoning, whole_word=whole_word
+        )
     if include_tools and isinstance(record, ToolResultRecord):
         text = tool_result_text(record)
         return (
             ("tool_result", "tool_result", None, text, "tools")
-            if contains_all(text, terms)
+            if matches_query(text, query, whole_word=whole_word)
             else None
         )
     return None
@@ -199,56 +266,50 @@ def _match_record(
 
 def _match_user_record(
     record: UserRecord,
-    terms: tuple[str, ...],
+    query: CompiledQuery,
     from_filter: tuple[Author, str | None] | None,
+    *,
+    whole_word: bool,
 ) -> tuple[str, str, str | None, str, HitSource] | None:
-    """Match a :class:`UserRecord` against ``terms`` and optional ``from_filter``."""
+    """Match a :class:`UserRecord` against ``query`` and optional ``from_filter``."""
     if from_filter is not None and not matches_author_filter(
         record.author, record.sender, from_filter[0], from_filter[1]
     ):
         return None
     text = join_text_parts(record.parts)
-    if not terms and not text and record.parts:
+    if query.is_empty and not text and record.parts:
         text = "(attachment)"
     return (
         ("user", record.author, record.sender, text, "message")
-        if contains_all(text, terms)
+        if matches_query(text, query, whole_word=whole_word)
         else None
     )
 
 
 def _match_assistant_record(
     record: AssistantRecord,
-    terms: tuple[str, ...],
+    query: CompiledQuery,
     include_tools: bool,
     include_reasoning: bool,
+    *,
+    whole_word: bool,
 ) -> tuple[str, str, str | None, str, HitSource] | None:
     """Match an :class:`AssistantRecord` across text, reasoning, and tool calls."""
     plain = join_text_parts(record.parts)
-    if contains_all(plain, terms):
+    if matches_query(plain, query, whole_word=whole_word):
         return ("assistant", "assistant", None, plain, "message")
     if include_reasoning:
         for part in record.parts:
             if isinstance(part, ThinkingPart) and part.text:
-                if contains_all(part.text, terms):
+                if matches_query(part.text, query, whole_word=whole_word):
                     return ("assistant", "assistant", None, part.text, "reasoning")
     if include_tools:
         for part in record.parts:
             if isinstance(part, ToolCallPart):
                 call_text = tool_call_text(part)
-                if contains_all(call_text, terms):
+                if matches_query(call_text, query, whole_word=whole_word):
                     return ("assistant", "assistant", None, call_text, "tools")
     return None
-
-
-def contains_all(text: str, terms: tuple[str, ...]) -> bool:
-    """Return whether ``text`` contains every lowercased term in ``terms``."""
-    if not text:
-        return False
-    if not terms:
-        return True
-    lowered = text.lower()
-    return all(term in lowered for term in terms)
 
 
 def join_text_parts(parts: Sequence[Any]) -> str:

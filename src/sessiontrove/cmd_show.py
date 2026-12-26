@@ -33,6 +33,7 @@ from sessiontrove.text_format import (
 )
 from sessiontrove.turn_render import (
     RenderOptions,
+    compile_match_terms,
     format_turn_text,
     render_turn,
 )
@@ -90,13 +91,39 @@ def run_show(
     all_turns = group_turns(transcript.records)
     selected = select_turns(all_turns, turn_range)
     total_turns = count_turns(transcript.records)
+    match_query = compile_match_terms(match_terms)
     render_options = RenderOptions(
         include_tools=include_tools,
         include_reasoning=include_reasoning,
         full=full,
         from_filter=from_filter,
-        match_terms=match_terms,
+        match_query=match_query,
+        whole_word=True,
     )
+    rendered_all = [
+        item
+        for turn in selected
+        if (item := render_turn(turn, render_options)) is not None
+    ]
+    substring_fallback = False
+    if match_terms and not any(item.blocks for item in rendered_all):
+        fallback_options = RenderOptions(
+            include_tools=include_tools,
+            include_reasoning=include_reasoning,
+            full=full,
+            from_filter=from_filter,
+            match_query=match_query,
+            whole_word=False,
+        )
+        fallback_rendered = [
+            item
+            for turn in selected
+            if (item := render_turn(turn, fallback_options)) is not None
+        ]
+        if any(item.blocks for item in fallback_rendered):
+            render_options = fallback_options
+            rendered_all = fallback_rendered
+            substring_fallback = True
     config = ShowConfig(
         explicit_archive=explicit_archive,
         turn_range=turn_range,
@@ -106,11 +133,6 @@ def run_show(
         as_json=as_json,
         match_text=match,
     )
-    rendered_all = [
-        item
-        for turn in selected
-        if (item := render_turn(turn, render_options)) is not None
-    ]
     omitted_items = sum(item.omitted_items for item in rendered_all)
     omitted_tools = sum(item.omitted_tools for item in rendered_all)
     rendered = (
@@ -129,6 +151,7 @@ def run_show(
                     total_turns,
                     candidate,
                     match_text=match,
+                    substring_fallback=substring_fallback,
                     omitted_items=omitted_items,
                 )
             )
@@ -137,6 +160,7 @@ def run_show(
             candidate,
             total_turns=total_turns,
             config=config,
+            substring_fallback=substring_fallback,
             omitted_items=omitted_items,
             omitted_tools=omitted_tools,
         )
@@ -224,6 +248,7 @@ def _render_full_text(
     *,
     total_turns: int,
     config: ShowConfig,
+    substring_fallback: bool,
     omitted_items: int,
     omitted_tools: int,
 ) -> str:
@@ -239,6 +264,11 @@ def _render_full_text(
             )
         )
         return "\n\n".join(parts)
+    if substring_fallback and config.match_text is not None:
+        query = sanitize_line(config.match_text)
+        parts.append(
+            f"No whole-word matches for {query!r}; showing matches inside longer words."
+        )
     parts.extend(format_turn_text(turn) for turn in bounded.turns)
     if config.match_text is not None:
         noun = "other item" if omitted_items == 1 else "other items"
@@ -290,6 +320,7 @@ def _build_json_payload(
     bounded: BoundedOutput,
     *,
     match_text: str | None,
+    substring_fallback: bool,
     omitted_items: int,
 ) -> dict[str, Any]:
     """Build the JSON payload for ``show --json``."""
@@ -309,5 +340,7 @@ def _build_json_payload(
     }
     if match_text is not None:
         payload["match"] = match_text
+        if bounded.turns:
+            payload["match_mode"] = "substring" if substring_fallback else "whole_word"
         payload["omitted_items"] = omitted_items
     return payload
