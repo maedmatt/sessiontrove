@@ -33,6 +33,7 @@ _ENOBUFS_MAX_RETRIES = 20
 
 _STATIC = {
     "index.html": "text/html; charset=utf-8",
+    "favicon.svg": "image/svg+xml",
     "viewer.css": "text/css; charset=utf-8",
     "viewer.js": "text/javascript; charset=utf-8",
     "fonts/FiraCode-Regular.woff2": "font/woff2",
