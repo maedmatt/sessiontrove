@@ -28,7 +28,7 @@ from sessiontrove.search_query import (
     matches_query,
     parse_search_query,
 )
-from sessiontrove.session_index import IndexedSession
+from sessiontrove.session_index import IndexedSession, parse_session_records
 from sessiontrove.text_format import format_tool_arguments
 from sessiontrove.turns import group_turns
 
@@ -234,14 +234,10 @@ def _search_batch(
     )
     tools_whole = tools_sub = reasoning_whole = reasoning_sub = 0
     for item in items:
-        harness = harnesses.get(item.session.agent or "")
-        if harness is None:
+        records = parse_session_records(item, harnesses)
+        if records is None:
             continue
-        try:
-            transcript = harness.parse(item.session)
-        except Exception:
-            continue
-        turns = group_turns(transcript.records)
+        turns = group_turns(records)
         session_hits = _search_turns(
             item,
             turns,

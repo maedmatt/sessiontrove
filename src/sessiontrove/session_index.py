@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -11,7 +11,7 @@ from typing import Any
 
 from sessiontrove.archive_query import UsageError
 from sessiontrove.harness import Harness
-from sessiontrove.records import Session
+from sessiontrove.records import Record, Session
 from sessiontrove.registry import load_harnesses
 from sessiontrove.scan import scan_archive
 from sessiontrove.text_format import parse_timestamp as parse_timestamp
@@ -153,6 +153,19 @@ def resolve_session_id(query: str, indexed: Sequence[IndexedSession]) -> Indexed
         f"no session matching {cleaned!r}. "
         "Run 'sessiontrove list' or 'sessiontrove search' to find session ids."
     )
+
+
+def parse_session_records(
+    item: IndexedSession, harnesses: Mapping[str, Harness]
+) -> tuple[Record, ...] | None:
+    """Parse ``item`` records, returning None when unreadable or unsupported."""
+    harness = harnesses.get(item.session.agent or "")
+    if harness is None:
+        return None
+    try:
+        return harness.parse(item.session).records
+    except Exception:
+        return None
 
 
 def session_json_fields(

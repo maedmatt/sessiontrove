@@ -833,3 +833,66 @@ def test_search_no_match_in_messages_reports_tool_and_reasoning_counts(
     )
     payload = json.loads(capsys.readouterr().out)
     assert payload["other_scopes"] == {"tools": 1, "reasoning": 0}
+
+
+def test_search_next_preserves_filters_and_prefers_whole_word_hit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No-match Next keeps filters; match Next targets the first whole-word hit."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "s1.jsonl",
+        session_id="sess-1111aaaa",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/portfolio",
+        records=[
+            _msg("m1", None, "user", [{"type": "text", "text": "open localhost:3000"}]),
+            _msg("m2", "m1", "user", [{"type": "text", "text": "remote host ready"}]),
+            _msg(
+                "m3",
+                "m2",
+                "toolResult",
+                [{"type": "text", "text": "Netlify headers"}],
+                toolName="bash",
+            ),
+        ],
+    )
+
+    # Zero-match in messages with 1 in tool output preserves --agent and --project.
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="Netlify",
+            agents=("pi",),
+            project="portfolio",
+            since=None,
+            limit=20,
+            include_tools=False,
+            as_json=True,
+        )
+        == 0
+    )
+    miss_payload = json.loads(capsys.readouterr().out)
+    assert (
+        miss_payload["next"]
+        == f"sessiontrove search Netlify --agent pi --project portfolio "
+        f"--tools --archive {archive}"
+    )
+
+    # Search for "host" skips turn 1 ("localhost") and points Next to turn 2 ("host").
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="host",
+            agents=("pi",),
+            project="portfolio",
+            since=None,
+            limit=20,
+            include_tools=False,
+            as_json=True,
+        )
+        == 0
+    )
+    hit_payload = json.loads(capsys.readouterr().out)
+    assert "--turns 2" in (hit_payload["next"] or "")

@@ -277,8 +277,8 @@ def test_list_from_text_announces_starter_and_points_to_stats(
     assert (
         run_list(
             explicit_archive=archive,
-            agents=(),
-            project=None,
+            agents=("pi",),
+            project="proj",
             since=None,
             from_author="agents",
             limit=20,
@@ -288,7 +288,7 @@ def test_list_from_text_announces_starter_and_points_to_stats(
     )
     lines = capsys.readouterr().out.splitlines()
     assert lines[0].startswith("Sessions started by agents")
-    assert "stats --by sender" in lines[0]
+    assert "stats --by sender --agent pi --project proj --from agents" in lines[0]
 
 
 def test_list_zero_matches_reports_sessions_outside_since(

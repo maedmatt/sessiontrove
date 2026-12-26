@@ -105,9 +105,6 @@ class FilterOptions(ArchiveOptions):
     ] = None
     """Filter by message author: user, agents, system, or an agent name."""
 
-    match: Annotated[str | None, arg(metavar="TEXT", help_behavior_hint="")] = None
-    """Show only messages and tool items matching all words in TEXT, each complete."""
-
     limit: Annotated[int, arg(metavar="N")] = 20
     """Maximum results to show (0 for no limit)."""
 

@@ -214,3 +214,55 @@ def test_stats_respects_limit_and_reports_outside_filters(
     assert f"Next: sessiontrove stats --by agent --agent pi --archive {archive}" in (
         zero_out
     )
+
+
+def test_stats_next_command_preserves_active_filters(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``stats`` keeps active filters in the suggested Next command."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "s1.jsonl",
+        session_id="sess-11111111",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/alpha",
+        messages=[("user", "[from paper] check"), ("assistant", "ok")],
+    )
+
+    assert (
+        run_stats(
+            explicit_archive=archive,
+            by="project",
+            agents=("pi",),
+            project=None,
+            since="2026-01-01",
+            limit=20,
+            as_json=True,
+        )
+        == 0
+    )
+    proj_payload = json.loads(capsys.readouterr().out)
+    assert (
+        proj_payload["next"] == f"sessiontrove list --agent pi --project /work/alpha "
+        f"--since 2026-01-01 --archive {archive}"
+    )
+
+    assert (
+        run_stats(
+            explicit_archive=archive,
+            by="sender",
+            agents=("pi",),
+            project="alpha",
+            since="2026-01-01",
+            from_author="agents",
+            limit=20,
+            as_json=True,
+        )
+        == 0
+    )
+    sender_payload = json.loads(capsys.readouterr().out)
+    assert (
+        sender_payload["next"] == f"sessiontrove search --agent pi --project alpha "
+        f"--since 2026-01-01 --from paper --archive {archive}"
+    )

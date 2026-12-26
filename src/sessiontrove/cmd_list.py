@@ -20,7 +20,11 @@ from sessiontrove.session_filters import (
     SessionFilter,
     load_filtered_archive,
 )
-from sessiontrove.session_index import IndexedSession, session_json_fields
+from sessiontrove.session_index import (
+    IndexedSession,
+    parse_session_records,
+    session_json_fields,
+)
 from sessiontrove.text_format import (
     encode_json,
     format_cli_command,
@@ -131,14 +135,8 @@ def _count_turns_batch(
 
 def _count_one(item: IndexedSession, harnesses: Mapping[str, Harness]) -> int | None:
     """Return turn count for one session, or None when it cannot be parsed."""
-    harness = harnesses.get(item.session.agent or "")
-    if harness is None:
-        return None
-    try:
-        transcript = harness.parse(item.session)
-    except Exception:
-        return None
-    return count_turns(transcript.records)
+    records = parse_session_records(item, harnesses)
+    return count_turns(records) if records is not None else None
 
 
 def _next_command(
@@ -178,7 +176,8 @@ def _print_text(
     """Print compact plain-text session lines and the next-step command."""
     if sess_filter.from_author is not None:
         stats_cmd = format_cli_command(
-            ["stats", "--by", "sender"], explicit_archive=explicit_archive
+            ["stats", "--by", "sender", *sess_filter.to_cli_args()],
+            explicit_archive=explicit_archive,
         )
         who = sanitize_line(sess_filter.from_author)
         print(f"Sessions started by {who} (use '{stats_cmd}' for all messages):")

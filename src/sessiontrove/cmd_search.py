@@ -204,8 +204,9 @@ def _next_command(
 ) -> str | None:
     """Return the exact next command to suggest after ``search``."""
     if shown:
+        target_hit = next((hit for hit in shown if hit.whole_word), shown[0])
         return _next_hit_command(
-            shown[0],
+            target_hit,
             text=text,
             from_author=full_filter.from_author,
             explicit_archive=explicit_archive,
