@@ -28,6 +28,7 @@ from sessiontrove.harness import (
     Source,
 )
 from sessiontrove.harnesses._common import (
+    READER_ERRORS,
     follow_redirects,
     format_preview,
     iter_sessions,
@@ -80,7 +81,7 @@ class _CachedShard:
     """Decoded conversations of one shard file, in file order and by id."""
 
     items: tuple[tuple[str, JsonObject], ...]
-    by_id: dict[str, JsonObject]
+    by_id: dict[str, list[JsonObject]]
 
 
 _CACHE_LOCK = threading.Lock()
@@ -235,7 +236,7 @@ def _read_shard(shard: Path) -> _CachedShard:
         warnings.warn(message, UserWarning, stacklevel=2)
         return _CachedShard((), {})
     items: list[tuple[str, JsonObject]] = []
-    by_id: dict[str, JsonObject] = {}
+    by_id: dict[str, list[JsonObject]] = {}
     for conversation in conversations:
         if not isinstance(conversation, dict):
             continue
@@ -243,7 +244,7 @@ def _read_shard(shard: Path) -> _CachedShard:
         if conversation_id:
             cid = replace_surrogates(str(conversation_id))
             items.append((cid, conversation))
-            by_id.setdefault(cid, conversation)
+            by_id.setdefault(cid, []).append(conversation)
     result = _CachedShard(tuple(items), by_id)
     with _CACHE_LOCK:
         _SHARD_CACHE[stamp] = result
@@ -254,9 +255,16 @@ def _read_shard(shard: Path) -> _CachedShard:
 
 
 def _load_conversation(session: Session) -> JsonObject:
-    """Return the conversation that ``session`` refers to."""
-    conversation = _read_shard(session.path).by_id.get(session.key)
-    if conversation is not None:
+    """Return the conversation that ``session`` refers to.
+
+    Of several with the same id, the first that can be summarized is listed, so
+    the same one is returned here.
+    """
+    for conversation in _read_shard(session.path).by_id.get(session.key, ()):
+        try:
+            _summarize(session.path, session.key, conversation)
+        except READER_ERRORS:
+            continue
         return conversation
     raise OSError(f"conversation not found in {session.path}")
 

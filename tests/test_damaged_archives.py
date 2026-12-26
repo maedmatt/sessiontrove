@@ -294,3 +294,69 @@ def test_first_of_two_chatgpt_ids_that_clean_to_the_same_id_is_shown(
     with pytest.warns(UserWarning, match="skipped a second session"):
         found = _run_json(capsys, "search", "first", "--archive", str(tmp_path))
     assert found["total"] == 1
+
+
+def test_skipped_chatgpt_entry_does_not_lend_its_messages(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The conversation that is listed is also the one that is shown."""
+
+    def node(content: dict[str, Any]) -> dict[str, Any]:
+        message = {"author": {"role": "user"}, "content": content}
+        return {"parent": None, "message": message}
+
+    def text(word: str) -> dict[str, Any]:
+        return node({"content_type": "text", "parts": [word]})
+
+    broken = {"a": node({"content_type": "thoughts", "thoughts": 1}), "b": text("no")}
+    twins = [
+        {"id": "twin", "title": "broken", "mapping": broken},
+        {"id": "twin", "title": "fine", "mapping": {"a": text("yes")}},
+    ]
+    export = tmp_path / "export"
+    export.mkdir()
+    (export / "conversations-000.json").write_text(json.dumps(twins))
+    [listed] = _run_json(capsys, "list", "--archive", str(tmp_path))["sessions"]
+    shown = _run_json(capsys, "show", listed["id"], "--archive", str(tmp_path))
+    [message] = shown["turns"][0]["messages"]
+    assert (listed["title"], message["parts"][0]["text"]) == ("fine", "yes")
+
+
+def test_search_finds_a_fork_that_changed_a_number_to_true(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Tool arguments that Python calls equal are still different texts."""
+
+    def call(force: object) -> dict[str, Any]:
+        record = _message("a1", "u1", "assistant", "")
+        part = {"type": "toolCall", "id": "c", "name": "push"}
+        record["message"]["content"] = [part | {"arguments": {"force": force}}]
+        return record
+
+    _write_pi(tmp_path, "original-1", _user("go"), call(1))
+    _write_pi(
+        tmp_path, "forked-22", _user("go"), call(True), parentSession="original-1"
+    )
+    found = _run_json(capsys, "search", "true", "--tools", "--archive", str(tmp_path))
+    assert found["total"] == 1
+
+
+def test_search_looks_past_an_empty_fork_for_the_original(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A truncated session between two forks does not repeat the old prompt."""
+    _write_pi(tmp_path, "original-1", _user("policy"))
+    _write_pi(tmp_path, "middle-22", parentSession="original-1")
+    _write_pi(tmp_path, "newest-33", _user("policy"), parentSession="middle-22")
+    found = _run_json(capsys, "search", "policy", "--archive", str(tmp_path))
+    assert found["total"] == 1
+
+
+def test_impossible_directory_does_not_decide_how_a_project_is_matched(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A folder name that only an impossible path has is no exact match."""
+    _write_pi(tmp_path, "bad-folder", _user("hi"), cwd="/work/repo/x\0bad")
+    _write_pi(tmp_path, "good-folder", _user("hi"), cwd="/work/repo-sibling")
+    listed = _run_json(capsys, "list", "--project", "repo", "--archive", str(tmp_path))
+    assert [item["cwd"] for item in listed["sessions"]] == ["/work/repo-sibling"]
