@@ -125,6 +125,12 @@ class ChatGpt(Harness):
     def asset(self, session: Session, filename: str) -> Asset | None:
         if Path(filename).name != filename or not filename.endswith(".dat"):
             return None
+        try:
+            conversation = _load_conversation(session)
+        except OSError:
+            return None
+        if filename not in _conversation_asset_filenames(conversation):
+            return None
         export = session.path.parent
         path = export / filename
         if path.is_symlink() or not path.is_file():
@@ -415,10 +421,63 @@ def _convert_attachment(
     )
 
 
+def _part_file_id(part: Any) -> str | None:
+    """Return the file id referenced by a media asset pointer part, or None."""
+    if not isinstance(part, dict):
+        return None
+    kind = part.get("content_type") or part.get("type")
+    if kind in ("image_asset_pointer", "audio_asset_pointer"):
+        return _read_file_id(part.get("asset_pointer"))
+    if kind == "real_time_user_audio_video_asset_pointer":
+        audio = part.get("audio_asset_pointer")
+        return (
+            _read_file_id(audio.get("asset_pointer"))
+            if isinstance(audio, dict)
+            else None
+        )
+    return None
+
+
+def _message_file_ids(message: JsonObject) -> Iterator[str]:
+    """Yield every attachment or media pointer file id referenced by ``message``."""
+    metadata = message.get("metadata")
+    if isinstance(metadata, dict):
+        yield from _list_attachments(metadata)
+    content = message.get("content")
+    if isinstance(content, dict):
+        for part in content.get("parts") or []:
+            file_id = _part_file_id(part)
+            if file_id:
+                yield file_id
+
+
+def _conversation_asset_filenames(conversation: JsonObject) -> set[str]:
+    """Return the ``.dat`` filenames referenced by ``conversation``."""
+    mapping = conversation.get("mapping")
+    if not isinstance(mapping, dict):
+        return set()
+    filenames: set[str] = set()
+    for node in mapping.values():
+        message = node.get("message") if isinstance(node, dict) else None
+        if not isinstance(message, dict):
+            continue
+        for file_id in _message_file_ids(message):
+            name = _asset_filename(file_id)
+            if name is not None:
+                filenames.add(name)
+    return filenames
+
+
+def _asset_filename(file_id: str) -> str | None:
+    """Return the safe ``.dat`` filename for ``file_id``, or None if unsafe."""
+    filename = file_id if file_id.endswith(".dat") else f"{file_id}.dat"
+    return filename if Path(filename).name == filename else None
+
+
 def _find_asset_file(export: Path, file_id: str) -> str | None:
     """Return the name of the ``.dat`` file for ``file_id`` when the export has it."""
-    filename = file_id if file_id.endswith(".dat") else f"{file_id}.dat"
-    if Path(filename).name != filename:
+    filename = _asset_filename(file_id)
+    if filename is None:
         return None
     path = export / filename
     if path.is_file() and not path.is_symlink():

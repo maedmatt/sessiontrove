@@ -191,17 +191,24 @@ def test_parses_messages_reasoning_and_attachments(tmp_path: Path) -> None:
     assert thought.parts == (ThinkingPart(text="Checking details"),)
 
 
-def test_resolves_only_assets_inside_the_export(tmp_path: Path) -> None:
-    """Only a regular ``.dat`` file inside the export is served."""
+def test_resolves_only_assets_referenced_by_the_conversation(tmp_path: Path) -> None:
+    """Only a regular ``.dat`` file referenced by the conversation is served."""
     export = make_export(tmp_path)
     session = scan_archive(export, (HARNESS,))[0]
     outside = tmp_path / "outside.dat"
     outside.write_bytes(PNG)
     (export / "linked.dat").symlink_to(outside)
+    (export / "unrelated.dat").write_bytes(b"belongs to no conversation")
 
     assert HARNESS.asset(session, "file-image.dat") == Asset(
         path=export / "file-image.dat", content_type="image/png", name="photo.png"
     )
+    assert HARNESS.asset(session, "file-document.dat") == Asset(
+        path=export / "file-document.dat",
+        content_type="application/pdf",
+        name="notes.pdf",
+    )
+    assert HARNESS.asset(session, "unrelated.dat") is None
     assert HARNESS.asset(session, "../outside.dat") is None
     assert HARNESS.asset(session, "linked.dat") is None
     assert HARNESS.asset(session, "user.json") is None

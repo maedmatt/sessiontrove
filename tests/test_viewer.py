@@ -550,6 +550,7 @@ def test_svg_attachment_is_served_as_download(tmp_path: Path) -> None:
     export = tmp_path / "export"
     export.mkdir()
     (export / "file-svg.dat").write_bytes(b'<svg xmlns="http://www.w3.org/2000/svg"/>')
+    (export / "unrelated.dat").write_bytes(b"unrelated secret")
     (export / "conversations-000.json").write_text(
         json.dumps(
             [
@@ -561,6 +562,11 @@ def test_svg_attachment_is_served_as_download(tmp_path: Path) -> None:
                             "message": {
                                 "author": {"role": "user"},
                                 "content": {"parts": ["icon"]},
+                                "metadata": {
+                                    "attachments": [
+                                        {"id": "file-svg", "name": "icon.svg"}
+                                    ]
+                                },
                             },
                         }
                     },
@@ -584,6 +590,13 @@ def test_svg_attachment_is_served_as_download(tmp_path: Path) -> None:
         assert asset_status == 200
         assert headers["Content-Type"] == "image/svg+xml"
         assert headers["Content-Disposition"].startswith("attachment;")
+
+        unreferenced_status, _, unreferenced_body = get(
+            server,
+            f"/api/asset?session={quote(session_id, safe='')}&file=unrelated.dat",
+        )
+        assert unreferenced_status == 404
+        assert b"unrelated secret" not in unreferenced_body
     finally:
         server.shutdown()
         server.server_close()
