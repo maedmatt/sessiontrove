@@ -10,6 +10,7 @@ from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeGuard
 
 from sessiontrove.archive_query import UsageError
 from sessiontrove.session_index import IndexedSession
@@ -32,6 +33,22 @@ def resolve_project_matcher(
     project: str, indexed: Sequence[IndexedSession]
 ) -> tuple[Callable[[str | None], bool], str | None]:
     """Return ``(matcher, exact_folder_name)`` for ``--project``."""
+    folders = [item.session.cwd for item in indexed]
+    matcher, exact_name = _choose_matcher(
+        project, [cwd for cwd in folders if _is_possible(cwd)]
+    )
+    return (lambda cwd: _is_possible(cwd) and matcher(cwd)), exact_name
+
+
+def _is_possible(cwd: str | None) -> TypeGuard[str]:
+    """Return whether ``cwd`` can exist: no real path contains a null character."""
+    return bool(cwd) and "\0" not in cwd
+
+
+def _choose_matcher(
+    project: str, folders: Sequence[str]
+) -> tuple[Callable[[str | None], bool], str | None]:
+    """Choose how ``project`` is matched, given the archived ``folders``."""
     cleaned = project.strip()
     if not cleaned:
         raise UsageError("--project must not be empty.")
@@ -54,7 +71,7 @@ def resolve_project_matcher(
         return (lambda cwd: _matches_wildcard(cwd, pattern)), None
 
     exact_matcher = _build_exact_folder_matcher(cleaned)
-    if any(exact_matcher(item.session.cwd) for item in indexed):
+    if any(exact_matcher(cwd) for cwd in folders):
         return exact_matcher, cleaned
     needle = cleaned.lower()
     return (lambda cwd: cwd is not None and needle in cwd.lower()), None
@@ -70,7 +87,7 @@ def build_other_folders_note(
     counts: Counter[str] = Counter()
     for item in candidates:
         cwd = item.session.cwd
-        if not cwd or exact_matcher(cwd) or needle not in cwd.lower():
+        if not _is_possible(cwd) or exact_matcher(cwd) or needle not in cwd.lower():
             continue
         counts[_matching_folder_label(cwd, needle)] += 1
     if not counts:
@@ -170,8 +187,7 @@ def _matches_path_prefix(cwd: str | None, targets: frozenset[str]) -> bool:
     if not cwd:
         return False
     candidates = [_normalize_dir(cwd)]
-    # An archived directory can hold characters that no real path has.
-    with contextlib.suppress(OSError, ValueError):
+    with contextlib.suppress(OSError):
         candidates.append(_normalize_dir(os.path.realpath(cwd)))
     for candidate in candidates:
         for target in targets:

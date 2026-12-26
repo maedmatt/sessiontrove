@@ -17,7 +17,7 @@ from sessiontrove.record_match import (
     tool_call_text,
     tool_result_text,
 )
-from sessiontrove.records import Author, Record
+from sessiontrove.records import Author, Record, UnknownRecord
 from sessiontrove.search_query import (
     CompiledQuery,
     build_query_snippet,
@@ -27,6 +27,7 @@ from sessiontrove.search_query import (
 from sessiontrove.session_index import IndexedSession, parse_session_records
 from sessiontrove.turns import group_turns
 
+_MAX_ORIGINALS = 3
 _PARALLEL_THRESHOLD = 16
 _SNIPPET_CHARS = 200
 MAX_HITS_PER_SESSION = 3
@@ -168,7 +169,7 @@ def search_sessions(
     worker = partial(
         _search_batch,
         query=query,
-        ancestors=_find_ancestors(items, items if all_items is None else all_items),
+        originals=_find_originals(items, items if all_items is None else all_items),
         include_tools=include_tools,
         include_reasoning=include_reasoning,
         from_filter=from_filter,
@@ -215,46 +216,62 @@ def search_sessions(
     )
 
 
-def _find_ancestors(
+def _find_originals(
     items: Sequence[IndexedSession], all_items: Sequence[IndexedSession]
 ) -> dict[str, tuple[IndexedSession, ...]]:
-    """Map each forked session to those of its ancestors that are searched too.
+    """Map each forked session to its nearest ancestors that are searched too.
 
-    Sessions that name each other as parent have no original, so they are left out.
+    A fork copies the records of its parent, so one readable ancestor is enough.
+    Sessions that name each other as parent have no original.
     """
     by_key = {_session_key(item): item for item in all_items}
     searched = {_session_key(item) for item in items}
-    ancestors: dict[str, tuple[IndexedSession, ...]] = {}
+    originals: dict[str, tuple[IndexedSession, ...]] = {}
     for item in items:
-        chain: list[str] = []
+        seen: set[str] = set()
+        nearest: list[IndexedSession] = []
         current = item.parent_id
-        while current in by_key and current not in chain:
-            chain.append(current)
+        while current in by_key and current not in seen:
+            seen.add(current)
+            if current in searched and len(nearest) < _MAX_ORIGINALS:
+                nearest.append(by_key[current])
             current = by_key[current].parent_id
-        key = _session_key(item)
-        if chain and key not in chain:
-            ancestors[key] = tuple(by_key[name] for name in chain if name in searched)
-    return ancestors
+        if nearest and _session_key(item) not in seen:
+            originals[_session_key(item)] = tuple(nearest)
+    return originals
+
+
+def _read_original(
+    originals: Sequence[IndexedSession], harnesses: Mapping[str, Harness]
+) -> Sequence[Record]:
+    """Return the records of the first of ``originals`` with a readable one."""
+    for original in originals:
+        records = parse_session_records(original, harnesses) or ()
+        if not all(isinstance(record, UnknownRecord) for record in records):
+            return records
+    return ()
 
 
 def _find_shared_ids(
-    records: Sequence[Record],
-    ancestors: Sequence[IndexedSession],
-    harnesses: Mapping[str, Harness],
+    records: Sequence[Record], originals: Sequence[Record]
 ) -> frozenset[str]:
-    """Return ids of ``records`` that an ancestor holds with the same content."""
-    shared: set[str] = set()
-    for ancestor in ancestors:
-        originals = {
-            record.header.id: record
-            for record in parse_session_records(ancestor, harnesses) or ()
-        }
-        shared.update(
-            record.header.id
-            for record in records
-            if originals.get(record.header.id) == record
-        )
-    return frozenset(shared)
+    """Return the ids under which both sessions hold exactly the same records."""
+    own = _group_by_id(records)
+    other = _group_by_id(originals)
+    # repr() also tells 1 from True, which are equal in Python but not in the text.
+    return frozenset(
+        key
+        for key, group in own.items()
+        if other.get(key) == group and repr(other[key]) == repr(group)
+    )
+
+
+def _group_by_id(records: Sequence[Record]) -> dict[str, list[Record]]:
+    """Group ``records`` by record id, which a damaged file can repeat."""
+    groups: dict[str, list[Record]] = {}
+    for record in records:
+        groups.setdefault(record.header.id, []).append(record)
+    return groups
 
 
 def _merge_other_scopes(
@@ -285,7 +302,7 @@ def _search_batch(
     harnesses: Mapping[str, Harness],
     *,
     query: CompiledQuery,
-    ancestors: Mapping[str, tuple[IndexedSession, ...]],
+    originals: Mapping[str, tuple[IndexedSession, ...]],
     include_tools: bool,
     include_reasoning: bool,
     from_filter: tuple[Author, str | None] | None,
@@ -303,7 +320,7 @@ def _search_batch(
             item,
             harnesses,
             query=query,
-            ancestors=ancestors.get(_session_key(item), ()),
+            originals=originals.get(_session_key(item), ()),
             include_tools=include_tools,
             include_reasoning=include_reasoning,
             from_filter=from_filter,
@@ -345,7 +362,7 @@ def _search_one_session(
     harnesses: Mapping[str, Harness],
     *,
     query: CompiledQuery,
-    ancestors: Sequence[IndexedSession],
+    originals: Sequence[IndexedSession],
     include_tools: bool,
     include_reasoning: bool,
     from_filter: tuple[Author, str | None] | None,
@@ -358,7 +375,7 @@ def _search_one_session(
         records = parse_session_records(item, harnesses)
         if records is None:
             return None
-        shared = _find_shared_ids(records, ancestors, harnesses)
+        shared = _find_shared_ids(records, _read_original(originals, harnesses))
         turns = group_turns(records)
         session_hits = _search_turns(
             item,
