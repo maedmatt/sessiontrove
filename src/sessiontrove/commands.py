@@ -95,7 +95,7 @@ class FilterOptions(ArchiveOptions):
     """Filter by agent name. Repeat for several."""
 
     project: Annotated[str | None, arg(metavar="TEXT", help_behavior_hint="")] = None
-    """Filter by working directory (substring, '.', or resolved path)."""
+    """Exact folder name when present, else path substring (use '*NAME*' for all)."""
 
     since: Annotated[str | None, arg(metavar="WHEN", help_behavior_hint="")] = None
     """Only sessions active since a duration or date (e.g. 7d, 24h, 2026-12-01)."""
@@ -147,7 +147,7 @@ class SearchCommand(FilterOptions):
     """Search archived sessions by words or quoted phrases."""
 
     text: Annotated[Positional[str | None], arg(help_behavior_hint="")] = None
-    """Words to match in any order (quotes for a phrase); optional with filters."""
+    """Whole words to match in any order (quotes for a phrase); optional if filtered."""
 
     tools: Annotated[bool, arg(help_behavior_hint="")] = False
     """Also search tool calls and tool output."""
@@ -169,10 +169,10 @@ class ShowCommand(ArchiveOptions):
     from_author: Annotated[
         str | None, arg(name="from", metavar="WHO", help_behavior_hint="")
     ] = None
-    """Filter by message author: user, agents, system, or an agent name."""
+    """Show only messages from WHO (user, agents, system, or agent name); no replies."""
 
     match: Annotated[str | None, arg(metavar="TEXT", help_behavior_hint="")] = None
-    """Show only messages and tool items matching all words in TEXT, each complete."""
+    """Show only matching items, windowed around matches (~600 chars) unless --full."""
 
     tools: Annotated[bool, arg(help_behavior_hint="")] = False
     """Include tool calls and tool output."""
@@ -181,7 +181,7 @@ class ShowCommand(ArchiveOptions):
     """Include model reasoning blocks."""
 
     full: Annotated[bool, arg(help_behavior_hint="")] = False
-    """Do not truncate tool inputs and outputs to 1000 characters."""
+    """Print complete items and tool text without windowing or truncation."""
 
     max_chars: Annotated[int, arg(metavar="N")] = DEFAULT_MAX_CHARS
     """Stop after about N characters at a turn boundary (0 for all)."""

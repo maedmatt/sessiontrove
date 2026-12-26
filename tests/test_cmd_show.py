@@ -330,10 +330,27 @@ def test_show_labels_authors_and_filters_with_from(
     )
     user_payload = json.loads(capsys.readouterr().out)
     assert [t["turn"] for t in user_payload["turns"]] == [1]
-    assert [m["author"] for m in user_payload["turns"][0]["messages"]] == [
-        "user",
-        "assistant",
-    ]
+    assert [m["author"] for m in user_payload["turns"][0]["messages"]] == ["user"]
+
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="4444dddd",
+            turns_spec=None,
+            from_author="claude",
+            include_tools=False,
+            include_reasoning=False,
+            full=False,
+            max_chars=20000,
+            as_json=True,
+        )
+        == 0
+    )
+    claude_payload = json.loads(capsys.readouterr().out)
+    assert [t["turn"] for t in claude_payload["turns"]] == [2]
+    assert [
+        (m["author"], m["sender"]) for m in claude_payload["turns"][0]["messages"]
+    ] == [("agent", "claude")]
 
     assert (
         run_show(

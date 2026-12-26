@@ -87,12 +87,6 @@ class RenderedTurn:
 def render_turn(turn: Turn, options: RenderOptions) -> RenderedTurn | None:
     """Convert one :class:`Turn` into formatted blocks, or None if filtered out."""
     from_filter = options.from_filter
-    if from_filter is not None and from_filter[0] != "system":
-        starter = turn.records[0] if turn.records else None
-        if not isinstance(starter, UserRecord) or not matches_author_filter(
-            starter.author, starter.sender, from_filter[0], from_filter[1]
-        ):
-            return None
     blocks: list[RenderedBlock] = []
     omitted_tools = 0
     omitted_items = 0
@@ -115,15 +109,10 @@ def render_turn(turn: Turn, options: RenderOptions) -> RenderedTurn | None:
 
 
 def _record_passes_from(record: Record, from_filter: tuple[Author, str | None]) -> bool:
-    """Return whether ``record`` should appear under ``--from``."""
-    filter_author, filter_sender = from_filter
-    if filter_author == "system":
-        return isinstance(record, UserRecord) and record.author == "system"
-    if isinstance(record, UserRecord):
-        return matches_author_filter(
-            record.author, record.sender, filter_author, filter_sender
-        )
-    return True
+    """Return whether ``record`` is a message authored by ``from_filter``."""
+    return isinstance(record, UserRecord) and matches_author_filter(
+        record.author, record.sender, from_filter[0], from_filter[1]
+    )
 
 
 def format_turn_text(turn: RenderedTurn) -> str:
