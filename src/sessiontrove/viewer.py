@@ -113,6 +113,9 @@ class _Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         query = parse_qs(url.query)
         try:
+            if not self._is_allowed_request():
+                self._send(403, "text/plain; charset=utf-8", b"forbidden")
+                return
             if url.path == "/":
                 self._send_static("index.html")
             elif url.path.startswith("/static/"):
@@ -137,6 +140,23 @@ class _Handler(BaseHTTPRequestHandler):
         return cast(ViewerServer, self.server)
 
     # Private methods.
+
+    def _is_allowed_request(self) -> bool:
+        """Return whether the request carries an allowed Host and Origin."""
+        port = self._viewer.server_address[1]
+        allowed_hosts = (f"127.0.0.1:{port}", f"localhost:{port}")
+        hosts = self.headers.get_all("Host")
+        if hosts is None or len(hosts) != 1:
+            return False
+        if hosts[0].strip().lower() not in allowed_hosts:
+            return False
+        origins = self.headers.get_all("Origin")
+        if origins is None:
+            return True
+        if len(origins) != 1:
+            return False
+        allowed_origins = (f"http://127.0.0.1:{port}", f"http://localhost:{port}")
+        return origins[0].strip().lower() in allowed_origins
 
     def _send_session(self, session_id: str) -> None:
         entry = self._viewer.lookup(session_id)

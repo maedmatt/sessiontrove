@@ -115,15 +115,40 @@ class NotesHarness(Harness):
         return Transcript(agent=self.name, records=(record,))
 
 
-def get(server: ViewerServer, path: str) -> tuple[int, dict[str, str], bytes]:
+def get(
+    server: ViewerServer,
+    path: str,
+    *,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, dict[str, str], bytes]:
     """Return the status, headers, and body of one GET request."""
     connection = HTTPConnection("127.0.0.1", server.server_address[1])
     try:
-        connection.request("GET", path)
+        connection.request("GET", path, headers=headers or {})
         response = connection.getresponse()
         return response.status, dict(response.getheaders()), response.read()
     finally:
         connection.close()
+
+
+def raw_get(
+    server: ViewerServer, path: str, header_lines: Sequence[str]
+) -> tuple[int, bytes]:
+    """Send a raw HTTP/1.1 GET request with exact header lines."""
+    port = server.server_address[1]
+    request = (
+        f"GET {path} HTTP/1.1\r\n"
+        + "".join(f"{line}\r\n" for line in header_lines)
+        + "Connection: close\r\n\r\n"
+    )
+    with socket.create_connection(("127.0.0.1", port)) as sock:
+        sock.sendall(request.encode("ascii"))
+        chunks: list[bytes] = []
+        while chunk := sock.recv(4096):
+            chunks.append(chunk)
+    head, _, body = b"".join(chunks).partition(b"\r\n\r\n")
+    status = int(head.split(b"\r\n", 1)[0].split(b" ")[1])
+    return status, body
 
 
 def test_binds_to_localhost_and_serves_locked_down_pages(server: ViewerServer) -> None:
@@ -609,3 +634,84 @@ def test_viewer_refuses_session_swapped_for_symlink_after_scan(tmp_path: Path) -
 
         status2, _, _ = get(server, "/api/session?id=mac/pi/sessions/a.jsonl")
         assert status2 == 404
+
+
+def test_viewer_rejects_foreign_host_and_origin_on_every_route(tmp_path: Path) -> None:
+    """Every route requires one loopback Host and rejects any foreign Origin."""
+    export = tmp_path / "export"
+    export.mkdir()
+    image = b"\x89PNG\r\n\x1a\nimage"
+    (export / "file-image.dat").write_bytes(image)
+    (export / "conversations-000.json").write_text(
+        json.dumps(
+            [
+                {
+                    "id": "chat-1",
+                    "title": "Private Title",
+                    "mapping": {
+                        "u1": {
+                            "id": "u1",
+                            "message": {
+                                "author": {"role": "user"},
+                                "content": {
+                                    "parts": [
+                                        {
+                                            "content_type": "image_asset_pointer",
+                                            "asset_pointer": "file-service://file-image",
+                                        },
+                                        "secret prompt",
+                                    ]
+                                },
+                            },
+                        }
+                    },
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    with run_server(export) as server:
+        port = server.server_address[1]
+        _, _, list_body = get(server, "/api/sessions")
+        session_id = json.loads(list_body)[0]["id"]
+        routes = (
+            "/",
+            "/static/viewer.js",
+            "/api/sessions",
+            f"/api/session?id={quote(session_id, safe='')}",
+            f"/api/asset?session={quote(session_id, safe='')}&file=file-image.dat",
+        )
+
+        # Valid loopback Hosts and matching Origins succeed.
+        for host in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            status, body = raw_get(server, "/api/sessions", [f"Host: {host}"])
+            assert status == 200
+            assert b"Private Title" in body
+            status, body = raw_get(
+                server, "/api/sessions", [f"Host: {host}", f"Origin: http://{host}"]
+            )
+            assert status == 200
+
+        # Foreign Host, missing Host, duplicate Host, and foreign Origin are refused.
+        bad_header_sets = (
+            [],
+            [f"Host: unrecognized.invalid:{port}"],
+            [f"Host: 127.0.0.1:{port + 1}"],
+            [f"Host: 127.0.0.1:{port}", f"Host: localhost:{port}"],
+            [f"Host: 127.0.0.1:{port}", "Origin: http://evil.example"],
+            [f"Host: 127.0.0.1:{port}", "Origin: null"],
+            [f"Host: 127.0.0.1:{port}", f"Origin: https://127.0.0.1:{port}"],
+            [
+                f"Host: 127.0.0.1:{port}",
+                f"Origin: http://127.0.0.1:{port}",
+                "Origin: http://evil.example",
+            ],
+        )
+        for route in routes:
+            for header_lines in bad_header_sets:
+                status, body = raw_get(server, route, header_lines)
+                assert status == 403, (route, header_lines)
+                assert b"Private Title" not in body
+                assert b"secret prompt" not in body
+                assert image not in body
