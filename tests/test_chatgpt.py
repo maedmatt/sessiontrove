@@ -331,3 +331,15 @@ def test_parses_code_execution_output_and_unknown_content(tmp_path: Path) -> Non
     assert output.raw["parts"] == [{"type": "text", "text": "2\n"}]
     assert isinstance(unknown, AssistantRecord)
     assert unknown.parts == (UnknownPart(raw=unknown_content),)
+
+
+def test_malformed_parts_do_not_hide_a_conversation(tmp_path: Path) -> None:
+    """A user message whose parts are not a list leaves the session listed."""
+    message = {"author": {"role": "user"}, "content": {"parts": 7}}
+    conversation = {"id": "c1", "mapping": {"n1": {"id": "n1", "message": message}}}
+    export = tmp_path / "export"
+    export.mkdir()
+    shard = export / "conversations-000.json"
+    shard.write_text(json.dumps([conversation]), encoding="utf-8")
+
+    assert len(scan_archive(export, (HARNESS,))) == 1

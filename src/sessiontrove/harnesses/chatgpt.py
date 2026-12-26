@@ -230,9 +230,10 @@ def _list_texts(content: Any) -> list[str]:
     """Return the texts in the content of one message, including transcriptions."""
     if not isinstance(content, dict):
         return []
+    parts = content.get("parts")
     texts = [
         text
-        for part in content.get("parts") or ()
+        for part in (parts if isinstance(parts, list) else ())
         if (text := _part_preview_text(part)) is not None
     ]
     if texts:
