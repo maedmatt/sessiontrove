@@ -369,7 +369,7 @@ def test_sqlite_comparison_uses_temporary_copy_never_source(
         seen_candidates.append(candidate)
         return original(archived, candidate)
 
-    monkeypatch.setattr("sessiontrove.file_copy.has_sqlite_data_loss", spy)
+    monkeypatch.setattr("sessiontrove.previous_versions.has_sqlite_data_loss", spy)
     with closing(sqlite3.connect(database)) as writer:
         writer.execute("insert into steps values ('second')")
         writer.commit()

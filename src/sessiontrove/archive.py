@@ -81,7 +81,7 @@ def archive(
     present = _select_present(sources, report)
     if not present:
         return report
-    writer = ArchiveWriter.create(
+    writer = ArchiveWriter(
         report.machine_dir, dry_run=dry_run, warnings=report.warnings
     )
 
