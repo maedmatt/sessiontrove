@@ -2,19 +2,27 @@
 
 from __future__ import annotations
 
+import errno
 import json
+import socket
 import threading
 from collections.abc import Generator, Iterator, Sequence
 from contextlib import contextmanager
 from http.client import HTTPConnection
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
 import pytest
 
 from sessiontrove.harness import Harness, Host, Source
 from sessiontrove.records import Session, TextPart, Transcript, UserRecord
-from sessiontrove.viewer import ViewerServer
+from sessiontrove.viewer import (
+    _ENOBUFS_MAX_RETRIES,
+    _WRITE_CHUNK_BYTES,
+    ViewerServer,
+    _send_bytes,
+)
 
 SESSION_LINES = [
     {
@@ -284,3 +292,151 @@ def test_viewing_never_modifies_the_archive(
         if path.is_file()
     }
     assert after == before
+
+
+class _FlakySender:
+    """Stub socket sender that caps chunk size and injects ``ENOBUFS`` errors."""
+
+    def __init__(self, *, fail_on: set[int], max_accept: int) -> None:
+        self.fail_on = fail_on
+        self.max_accept = max_accept
+        self.calls = 0
+        self.seen_sizes: list[int] = []
+        self.received = bytearray()
+
+    def send(self, data: memoryview, /) -> int:
+        self.calls += 1
+        self.seen_sizes.append(len(data))
+        if self.calls in self.fail_on:
+            raise OSError(errno.ENOBUFS, "No buffer space available")
+        accepted = min(len(data), self.max_accept)
+        self.received.extend(data[:accepted])
+        return accepted
+
+
+def test_send_bytes_chunks_and_retries_enobufs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Transient ``ENOBUFS`` and partial writes deliver every byte once."""
+    sleeps: list[float] = []
+    monkeypatch.setattr("sessiontrove.viewer.time.sleep", sleeps.append)
+    payload = bytes(index % 251 for index in range(_WRITE_CHUNK_BYTES * 3 + 12345))
+    sender = _FlakySender(fail_on={1, 4, 5, 8}, max_accept=20000)
+
+    _send_bytes(sender, payload)
+
+    assert bytes(sender.received) == payload
+    assert max(sender.seen_sizes) == _WRITE_CHUNK_BYTES
+    assert len(sleeps) == 4
+
+
+def test_send_bytes_stops_after_max_enobufs_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Persistent ``ENOBUFS`` stops retrying and re-raises."""
+    monkeypatch.setattr("sessiontrove.viewer.time.sleep", lambda _: None)
+    sender = _FlakySender(
+        fail_on=set(range(1, _ENOBUFS_MAX_RETRIES + 5)), max_accept=1024
+    )
+
+    with pytest.raises(OSError) as exc_info:
+        _send_bytes(sender, b"hello")
+
+    assert exc_info.value.errno == errno.ENOBUFS
+    assert sender.calls == _ENOBUFS_MAX_RETRIES + 1
+
+
+def test_send_bytes_does_not_retry_other_errors_or_closed_sockets() -> None:
+    """Non-ENOBUFS errors raise immediately, and 0 bytes sent raises BrokenPipeError."""
+
+    class _ResetSender:
+        def send(self, data: memoryview, /) -> int:
+            raise OSError(errno.ECONNRESET, "Connection reset by peer")
+
+    class _ClosedSender:
+        def send(self, data: memoryview, /) -> int:
+            return 0
+
+    with pytest.raises(OSError) as exc_info:
+        _send_bytes(_ResetSender(), b"hello")
+    assert exc_info.value.errno == errno.ECONNRESET
+
+    with pytest.raises(BrokenPipeError):
+        _send_bytes(_ClosedSender(), b"hello")
+
+
+class _EnobufsSocketProxy:
+    """Socket wrapper that raises ``ENOBUFS`` periodically during ``send``."""
+
+    def __init__(self, wrapped: socket.socket) -> None:
+        self._wrapped = wrapped
+        self._send_calls = 0
+        self.enobufs_raised = 0
+
+    def send(self, data: Any, flags: int = 0) -> int:
+        self._send_calls += 1
+        if self._send_calls % 3 == 0:
+            self.enobufs_raised += 1
+            raise OSError(errno.ENOBUFS, "No buffer space available")
+        return self._wrapped.send(data, flags)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._wrapped, name)
+
+
+def test_serves_large_session_across_enobufs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A large session arrives complete even when ``send`` raises ``ENOBUFS``."""
+    monkeypatch.setattr("sessiontrove.viewer.time.sleep", lambda _: None)
+    root = tmp_path / "archive"
+    session_path = root / "mac/pi/sessions/large.jsonl"
+    session_path.parent.mkdir(parents=True)
+    header = SESSION_LINES[0]
+    chunk_text = "x" * 100_000
+    lines = [json.dumps(header)]
+    for index in range(10):
+        lines.append(
+            json.dumps(
+                {
+                    "type": "message",
+                    "id": f"m{index}",
+                    "parentId": None if index == 0 else f"m{index - 1}",
+                    "timestamp": "2026-08-20T10:01:00.000Z",
+                    "message": {
+                        "role": "user",
+                        "content": [{"type": "text", "text": chunk_text}],
+                    },
+                }
+            )
+        )
+    session_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    server = ViewerServer(root)
+    real_get_request = server.get_request
+    proxies: list[_EnobufsSocketProxy] = []
+
+    def flaky_get_request() -> tuple[Any, Any]:
+        conn, address = real_get_request()
+        proxy = _EnobufsSocketProxy(conn)
+        proxies.append(proxy)
+        return proxy, address
+
+    monkeypatch.setattr(server, "get_request", flaky_get_request)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        status, headers, body = get(
+            server, "/api/session?id=mac/pi/sessions/large.jsonl"
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+    assert status == 200
+    assert len(body) == int(headers["Content-Length"])
+    assert sum(proxy.enobufs_raised for proxy in proxies) >= 5
+    parsed = json.loads(body)
+    assert len(parsed["records"]) == 10
+    assert parsed["records"][-1]["parts"][0]["text"] == chunk_text

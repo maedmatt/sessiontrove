@@ -8,21 +8,27 @@ before the server sends the file.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
-import shutil
 import threading
+import time
 import webbrowser
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Protocol, cast
 from urllib.parse import parse_qs, quote, urlsplit
 
 from sessiontrove.harness import Asset, Harness, scan_archive
 from sessiontrove.records import Session, to_json
 from sessiontrove.registry import load_harnesses
+
+_WRITE_CHUNK_BYTES = 65536
+_ENOBUFS_BACKOFF_S = 0.01
+_ENOBUFS_MAX_BACKOFF_S = 0.25
+_ENOBUFS_MAX_RETRIES = 20
 
 _STATIC = {
     "index.html": "text/html; charset=utf-8",
@@ -147,16 +153,23 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_not_found()
             return
         try:
-            with open(asset.path, "rb") as handle:
-                size = os.fstat(handle.fileno()).st_size
-                self.send_response(200)
-                self.send_header("Content-Type", asset.content_type)
-                self.send_header("Content-Length", str(size))
-                self.send_header("Content-Disposition", _content_disposition(asset))
-                self._end_headers()
-                shutil.copyfileobj(handle, self.wfile)
+            handle = open(asset.path, "rb")
         except OSError:
             self._send_not_found()
+            return
+        with handle:
+            try:
+                size = os.fstat(handle.fileno()).st_size
+            except OSError:
+                self._send_not_found()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", asset.content_type)
+            self.send_header("Content-Length", str(size))
+            self.send_header("Content-Disposition", _content_disposition(asset))
+            self._end_headers()
+            while chunk := handle.read(_WRITE_CHUNK_BYTES):
+                _send_bytes(self.connection, chunk)
 
     def _send_static(self, name: str) -> None:
         content_type = _STATIC.get(name)
@@ -177,12 +190,42 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self._end_headers()
-        self.wfile.write(body)
+        _send_bytes(self.connection, body)
 
     def _end_headers(self) -> None:
         for name, value in _SECURITY_HEADERS.items():
             self.send_header(name, value)
         self.end_headers()
+
+
+class _ByteSender(Protocol):
+    """Minimal socket send interface used by :func:`_send_bytes`."""
+
+    def send(self, data: memoryview, /) -> int: ...
+
+
+def _send_bytes(sender: _ByteSender, data: bytes | memoryview) -> None:
+    """Send all of ``data`` in bounded blocks, retrying transient ``ENOBUFS``."""
+    view = memoryview(data)
+    offset = 0
+    retries = 0
+    backoff_s = _ENOBUFS_BACKOFF_S
+    while offset < len(view):
+        chunk = view[offset : offset + _WRITE_CHUNK_BYTES]
+        try:
+            sent = sender.send(chunk)
+        except OSError as error:
+            if error.errno != errno.ENOBUFS or retries >= _ENOBUFS_MAX_RETRIES:
+                raise
+            retries += 1
+            time.sleep(backoff_s)
+            backoff_s = min(backoff_s * 2, _ENOBUFS_MAX_BACKOFF_S)
+            continue
+        if sent == 0:
+            raise BrokenPipeError("socket connection closed while writing response")
+        offset += sent
+        retries = 0
+        backoff_s = _ENOBUFS_BACKOFF_S
 
 
 def _content_disposition(asset: Asset) -> str:
