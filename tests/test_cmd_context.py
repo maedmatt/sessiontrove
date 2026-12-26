@@ -12,6 +12,8 @@ from typing import Any
 import pytest
 
 from sessiontrove.cli import main
+from sessiontrove.harnesses.codex import HARNESS
+from sessiontrove.scan import scan_archive
 
 STAMP = "2026-12-18T10:00:00Z"
 TOOLS = [{"name": "bash", "description": "run a command"}]
@@ -541,3 +543,66 @@ def test_deep_tools_next_to_a_long_text_do_not_stop_the_reader(
     _write_pi_lines(tmp_path, _pi_system(content="be kind", toolsAdded=tools))
     entries = _context(capsys, tmp_path, "33333333")["entries"]
     assert _names(entries) == ["system prompt", "tool definitions"]
+
+
+def _write_codex_copies(archive: Path, newer_id: str, bad_value: str) -> None:
+    """Write an intact older rollout and a newer copy with ``bad_value`` in it."""
+    event = _codex_line("event_msg", type="user_message", message="the prompt")
+    _write_codex_lines(archive, event)
+    plain = archive / "laptop/codex/sessions/rollout-codex-22222222.jsonl"
+    os.utime(plain, (1_000, 1_000))
+    header, line = plain.read_text().splitlines()
+    header = header.replace("codex-22222222", newer_id)
+    bad = f'{{"type": "event_msg", "payload": {bad_value}}}'
+    text = f"{header}\n{bad}\n{line}\n"
+    plain.with_name(plain.name + ".zst").write_bytes(zstd.compress(text.encode()))
+
+
+def _listed_codex_ids(archive: Path) -> set[str | None]:
+    return {session.session_id for session in scan_archive(archive, [HARNESS])}
+
+
+def test_deeply_nested_record_does_not_hide_other_codex_sessions(
+    tmp_path: Path,
+) -> None:
+    """One damaged rollout affects neither the others nor its own older copy."""
+    _write_codex_copies(tmp_path, "codex-22222222", "[" * 100_000 + "]" * 100_000)
+    for name in ("codex-11111111", "codex-33333333"):
+        meta = _codex_line("session_meta", id=name, cwd="/w")
+        event = _codex_line("event_msg", type="user_message", message="hello")
+        _write(tmp_path, f"codex/sessions/rollout-{name}.jsonl", meta, event)
+    assert _listed_codex_ids(tmp_path) == {
+        "codex-11111111",
+        "codex-22222222",
+        "codex-33333333",
+    }
+
+
+def test_single_codex_file_with_a_deep_record_is_still_listed(
+    tmp_path: Path,
+) -> None:
+    """Without another copy, only the damaged line is skipped."""
+    _write_codex_copies(tmp_path, "codex-22222222", "[" * 100_000 + "]" * 100_000)
+    (tmp_path / "laptop/codex/sessions/rollout-codex-22222222.jsonl").unlink()
+    assert _listed_codex_ids(tmp_path) == {"codex-22222222"}
+
+
+def test_older_copy_of_another_session_does_not_replace_the_newer_one(
+    tmp_path: Path,
+) -> None:
+    """Files that share a name but not a session id are not copies."""
+    _write_codex_copies(tmp_path, "codex-99999999", "9" * 5_000)
+    assert _listed_codex_ids(tmp_path) == {"codex-99999999"}
+
+
+def test_opposite_codex_instructions_are_both_shown(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Tags with a meaning of their own count in the comparison."""
+    _write_codex_lines(
+        tmp_path,
+        _codex_message("developer", "<deny>write</deny>"),
+        _codex_line("turn_context", developer_instructions="<allow>write</allow>"),
+    )
+    entries = _context(capsys, tmp_path, "22222222")["entries"]
+    assert _names(entries) == ["developer: deny", "developer_instructions"]

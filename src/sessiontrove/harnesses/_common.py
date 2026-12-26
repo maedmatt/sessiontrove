@@ -118,16 +118,16 @@ def parse_json_line(line: str, *, strict: bool = False) -> JsonObject | None:
     """Return the JSON object on ``line``, or None when the line holds none.
 
     Raises:
-      ValueError: ``strict`` is set and a number is too long to convert.
-      RecursionError: ``strict`` is set and the data is nested too deeply.
+      ValueError: ``strict`` is set, and a number is too long to convert or the
+        data is nested too deeply.
     """
     try:
         record = json.loads(line)
     except json.JSONDecodeError:
         return None
-    except ValueError, RecursionError:
+    except (ValueError, RecursionError) as error:
         if strict:
-            raise
+            raise ValueError(f"cannot decode a JSON line: {error}") from error
         return None
     return record if isinstance(record, dict) else None
 

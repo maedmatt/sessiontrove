@@ -76,7 +76,7 @@ _ADDED_MESSAGE_RE = re.compile(
 # Fields of a turn that repeat a message, except when Codex saved no message.
 _TURN_FIELD_NAMES = ("developer_instructions", "user_instructions")
 _AGENTS_HEADING_RE = re.compile(r"\s*# AGENTS\.md instructions[^\n]*\n")
-_WRAPPING_TAG_RE = re.compile(r"<([\w-]+)(?:\s[^>]*)?>(.*)</\1>", re.DOTALL)
+_WRAPPING_TAG_RE = re.compile(r"<(INSTRUCTIONS|user_instructions)>(.*)</\1>", re.DOTALL)
 _LEADING_TAG_RE = re.compile(r"\s*<([A-Za-z][\w-]{0,60})")
 _ROLLOUT_DIRS = ("sessions", "archived_sessions")
 _SKIPPED_EVENTS = frozenset(
@@ -394,19 +394,32 @@ def _is_same_session(sibling: Path, session: Session) -> bool:
 
 
 def _summarize_group(paths: Sequence[Path], titles: dict[str, str]) -> Session | None:
-    """Return the session row of the first readable rollout in ``paths``.
+    """Return the session row of the best readable rollout in ``paths``.
 
-    An older copy without unreadable data is preferred to a newer one with it.
+    An older copy without unreadable data is preferred to a newer one with it,
+    if both hold the same session.
     """
-    for strict in (True, False):
-        for index, path in enumerate(paths):
-            try:
-                session = _summarize(path, titles, strict=strict)
-            except READER_ERRORS:
-                continue
-            if session is None:
-                return None
-            return replace(session, note=_OLDER_COPY_NOTE) if index > 0 else session
+    intact = _summarize_first(paths, titles, strict=True)
+    if intact is not None and intact.path == paths[0]:
+        return intact
+    readable = _summarize_first(paths, titles, strict=False)
+    if intact is None or readable is None:
+        return readable
+    return intact if intact.session_id == readable.session_id else readable
+
+
+def _summarize_first(
+    paths: Sequence[Path], titles: dict[str, str], *, strict: bool
+) -> Session | None:
+    """Return the session row of the first rollout in ``paths`` that can be read."""
+    for index, path in enumerate(paths):
+        try:
+            session = _summarize(path, titles, strict=strict)
+        except READER_ERRORS:
+            continue
+        if session is None:
+            return None
+        return replace(session, note=_OLDER_COPY_NOTE) if index > 0 else session
     return None
 
 
