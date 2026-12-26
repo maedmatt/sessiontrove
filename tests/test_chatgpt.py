@@ -205,3 +205,43 @@ def test_resolves_only_assets_inside_the_export(tmp_path: Path) -> None:
     assert HARNESS.asset(session, "../outside.dat") is None
     assert HARNESS.asset(session, "linked.dat") is None
     assert HARNESS.asset(session, "user.json") is None
+
+
+def test_parse_ignores_asset_pointers_outside_the_export(tmp_path: Path) -> None:
+    """Path traversal in an ``asset_pointer`` is never probed during ``parse``."""
+    outside = tmp_path / "secret.dat"
+    outside.write_bytes(PNG)
+    export = tmp_path / "export"
+    export.mkdir()
+    shard = export / "conversations-000.json"
+    shard.write_text(
+        json.dumps(
+            [
+                {
+                    "id": "chat-trav",
+                    "mapping": {
+                        "u1": {
+                            "id": "u1",
+                            "message": {
+                                "author": {"role": "user"},
+                                "content": {
+                                    "parts": [
+                                        {
+                                            "content_type": "image_asset_pointer",
+                                            "asset_pointer": "file-service://../secret",
+                                        }
+                                    ]
+                                },
+                            },
+                        }
+                    },
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    session = scan_archive(export, (HARNESS,))[0]
+    parsed = HARNESS.parse(session)
+
+    assert parsed.records == ()

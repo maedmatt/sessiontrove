@@ -418,6 +418,8 @@ def _convert_attachment(
 def _find_asset_file(export: Path, file_id: str) -> str | None:
     """Return the name of the ``.dat`` file for ``file_id`` when the export has it."""
     filename = file_id if file_id.endswith(".dat") else f"{file_id}.dat"
+    if Path(filename).name != filename:
+        return None
     path = export / filename
     if path.is_file() and not path.is_symlink():
         return filename

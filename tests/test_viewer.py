@@ -515,3 +515,48 @@ def test_hostile_files_do_not_break_session_list_or_drop_connections(
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def test_svg_attachment_is_served_as_download(tmp_path: Path) -> None:
+    """An SVG attachment gets ``Content-Disposition: attachment``, not ``inline``."""
+    export = tmp_path / "export"
+    export.mkdir()
+    (export / "file-svg.dat").write_bytes(b'<svg xmlns="http://www.w3.org/2000/svg"/>')
+    (export / "conversations-000.json").write_text(
+        json.dumps(
+            [
+                {
+                    "id": "chat-svg",
+                    "mapping": {
+                        "u1": {
+                            "id": "u1",
+                            "message": {
+                                "author": {"role": "user"},
+                                "content": {"parts": ["icon"]},
+                            },
+                        }
+                    },
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    server = ViewerServer(export)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        status, _, body = get(server, "/api/sessions")
+        assert status == 200
+        session_id = json.loads(body)[0]["id"]
+        asset_status, headers, _ = get(
+            server,
+            f"/api/asset?session={quote(session_id, safe='')}&file=file-svg.dat",
+        )
+        assert asset_status == 200
+        assert headers["Content-Type"] == "image/svg+xml"
+        assert headers["Content-Disposition"].startswith("attachment;")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()

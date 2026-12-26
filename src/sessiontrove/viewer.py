@@ -240,14 +240,14 @@ def _send_bytes(sender: _ByteSender, data: bytes | memoryview) -> None:
 
 
 def _content_disposition(asset: Asset) -> str:
-    """Return the header that shows images, audio, and PDFs in the page.
+    """Return the header that shows safe images, audio, and PDFs in the page.
 
-    Every other type is offered as a download.
+    SVG images and every other type are offered as a download.
     """
     is_shown_inline = (
-        asset.content_type.startswith(("image/", "audio/"))
-        or asset.content_type == "application/pdf"
-    )
+        asset.content_type != "image/svg+xml"
+        and asset.content_type.startswith(("image/", "audio/"))
+    ) or asset.content_type == "application/pdf"
     disposition = "inline" if is_shown_inline else "attachment"
     return f"{disposition}; filename*=UTF-8''{quote(asset.name, safe='')}"
 
