@@ -44,7 +44,8 @@ SUBCOMMAND_DESCRIPTIONS: dict[str, str] = {
         f"{SUBCOMMAND_SUMMARIES['search']}\n\n"
         "Examples:\n"
         '  sessiontrove search "rate limit" --since 30d\n'
-        '  sessiontrove search "pytest failed" --tools --project .'
+        '  sessiontrove search "pytest failed" --tools --reasoning --project .\n'
+        "  sessiontrove search --from agents"
     ),
     "show": (
         f"{SUBCOMMAND_SUMMARIES['show']}\n\n"
@@ -140,11 +141,14 @@ class ListCommand(FilterOptions):
 class SearchCommand(FilterOptions):
     """Search archived sessions by words or quoted phrases."""
 
-    text: Positional[str]
-    """Words to match in any order; put double quotes around a phrase."""
+    text: Annotated[Positional[str | None], arg(help_behavior_hint="")] = None
+    """Words to match in any order (quotes for a phrase); optional with filters."""
 
     tools: Annotated[bool, arg(help_behavior_hint="")] = False
     """Also search tool calls and tool output."""
+
+    reasoning: Annotated[bool, arg(help_behavior_hint="")] = False
+    """Also search model reasoning blocks."""
 
 
 @dataclass(frozen=True, kw_only=True)

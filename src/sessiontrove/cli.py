@@ -21,7 +21,7 @@ sessiontrove: archive, search, and read local coding-agent sessions.
 Commands:
   archive      Copy new and changed sessions into the archive
   list         List recent archived sessions, newest first
-  search TEXT  Search sessions and print matching turns with snippets
+  search [TEXT]  Search sessions and print matching turns with snippets
   show ID      Show the conversation of one session
   view         Browse the archive read-only in the web viewer
 
@@ -110,6 +110,7 @@ def _dispatch(command: Any) -> int:
                 from_author=command.from_author,
                 limit=command.limit,
                 include_tools=command.tools,
+                include_reasoning=command.reasoning,
                 as_json=command.json,
             )
         )

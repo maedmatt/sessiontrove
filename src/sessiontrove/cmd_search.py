@@ -31,26 +31,17 @@ from sessiontrove.text_format import (
 def run_search(
     *,
     explicit_archive: Path | None,
-    text: str,
+    text: str | None,
     agents: Sequence[str],
     project: str | None,
     since: str | None,
     from_author: str | None = None,
     limit: int,
     include_tools: bool,
+    include_reasoning: bool = False,
     as_json: bool,
 ) -> int:
     """Search archived sessions and print matching turns with snippets."""
-    try:
-        check_non_negative("--limit", limit)
-        terms = _parse_query(text)
-        from_filter = parse_from_option(from_author)
-        loaded = load_filtered_archive(
-            explicit_archive, agents=agents, project=project, since=since
-        )
-    except (OSError, ValueError) as error:
-        return error_exit_code(error)
-
     session_filter = SessionFilter(agents=tuple(agents), project=project, since=since)
     full_filter = SessionFilter(
         agents=tuple(agents),
@@ -58,11 +49,22 @@ def run_search(
         since=since,
         from_author=from_author,
     )
+    try:
+        check_non_negative("--limit", limit)
+        terms = _parse_query(text, has_filters=full_filter.has_any)
+        from_filter = parse_from_option(from_author)
+        loaded = load_filtered_archive(
+            explicit_archive, agents=agents, project=project, since=since
+        )
+    except (OSError, ValueError) as error:
+        return error_exit_code(error)
+
     hits = search_sessions(
         loaded.filtered,
         loaded.harnesses,
         terms=terms,
         include_tools=include_tools,
+        include_reasoning=include_reasoning,
         from_filter=from_filter,
     )
     shown = hits[:limit] if limit > 0 else hits
@@ -77,6 +79,7 @@ def run_search(
         terms=terms,
         active_filters=full_filter.active_flags(),
         include_tools=include_tools,
+        include_reasoning=include_reasoning,
         has_from_filter=from_filter is not None,
         num_total=len(loaded.indexed),
         num_filtered=len(loaded.filtered),
@@ -87,6 +90,7 @@ def run_search(
         from_author=from_author,
         has_filters=full_filter.has_any,
         include_tools=include_tools,
+        include_reasoning=include_reasoning,
         outside=outside,
         num_total=len(loaded.indexed),
         explicit_archive=explicit_archive,
@@ -96,6 +100,7 @@ def run_search(
             loaded.root,
             text=text,
             include_tools=include_tools,
+            include_reasoning=include_reasoning,
             total_sessions=len(loaded.indexed),
             matched_sessions=len(loaded.filtered),
             hits=hits,
@@ -109,6 +114,7 @@ def run_search(
             text=text,
             filter_desc=full_filter.format_summary(),
             include_tools=include_tools,
+            include_reasoning=include_reasoning,
             num_searched=len(loaded.filtered),
             hits=hits,
             shown=shown,
@@ -124,8 +130,15 @@ def run_search(
     return 0
 
 
-def _parse_query(text: str) -> tuple[str, ...]:
-    """Parse ``text`` into search terms, raising :class:`UsageError` when empty."""
+def _parse_query(text: str | None, *, has_filters: bool) -> tuple[str, ...]:
+    """Parse ``text`` into search terms, allowing omission only when filtering."""
+    if text is None:
+        if has_filters:
+            return ()
+        raise UsageError(
+            "search text is required unless a filter (--agent, --project, --since, "
+            '--from) is given. Example: sessiontrove search "rate limit".'
+        )
     try:
         return parse_search_query(text)
     except ValueError as error:
@@ -137,6 +150,7 @@ def _no_match_suggestions(
     terms: tuple[str, ...],
     active_filters: Sequence[str],
     include_tools: bool,
+    include_reasoning: bool,
     has_from_filter: bool,
     num_total: int,
     num_filtered: int,
@@ -149,52 +163,92 @@ def _no_match_suggestions(
         suggestions.append("try fewer words")
     if active_filters:
         suggestions.append(f"remove or broaden {', '.join(active_filters)}")
-    if not include_tools and not has_from_filter and num_filtered > 0:
-        suggestions.append("add --tools to search tool calls and tool output")
+    if terms and not has_from_filter and num_filtered > 0:
+        if not include_tools:
+            suggestions.append("add --tools to search tool calls and tool output")
+        if not include_reasoning:
+            suggestions.append("add --reasoning to search model reasoning")
     return suggestions
 
 
 def _next_command(
     shown: Sequence[SearchHit],
     *,
-    text: str,
+    text: str | None,
     from_author: str | None,
     has_filters: bool,
     include_tools: bool,
+    include_reasoning: bool,
     outside: OutsideHint | None,
     num_total: int,
     explicit_archive: Path | None,
 ) -> str | None:
     """Return the exact next command to suggest after ``search``."""
     if shown:
-        first = shown[0]
-        parts = ["show", first.item.short_id, "--turns", str(first.turn)]
-        if first.from_tools:
-            parts.append("--tools")
-        if from_author is not None:
-            parts.extend(["--from", from_author])
-        return format_cli_command(parts, explicit_archive=explicit_archive)
+        return _next_hit_command(
+            shown[0],
+            text=text,
+            from_author=from_author,
+            explicit_archive=explicit_archive,
+        )
     if num_total == 0:
         return format_cli_command(["archive"], explicit_archive=explicit_archive)
     if outside is not None:
-        return format_cli_command(
-            ["search", text, *outside.relaxed_args],
-            explicit_archive=explicit_archive,
-        )
-    if not include_tools and from_author is None:
+        base = ["search", *([text] if text is not None else []), *outside.relaxed_args]
+        return format_cli_command(base, explicit_archive=explicit_archive)
+    if text is None:
+        return None
+    if from_author is None and not include_tools:
         return format_cli_command(
             ["search", text, "--tools"], explicit_archive=explicit_archive
+        )
+    if from_author is None and not include_reasoning:
+        return format_cli_command(
+            ["search", text, "--reasoning"], explicit_archive=explicit_archive
         )
     if has_filters:
         return format_cli_command(["search", text], explicit_archive=explicit_archive)
     return None
 
 
+def _next_hit_command(
+    hit: SearchHit,
+    *,
+    text: str | None,
+    from_author: str | None,
+    explicit_archive: Path | None,
+) -> str:
+    """Build the targeted ``show`` command for the top search hit."""
+    parts = ["show", hit.item.short_id, "--turns", str(hit.turn)]
+    if hit.source == "tools":
+        parts.append("--tools")
+    elif hit.source == "reasoning":
+        parts.append("--reasoning")
+    if from_author is not None:
+        parts.extend(["--from", from_author])
+    if text is not None:
+        parts.extend(["--match", text])
+    return format_cli_command(parts, explicit_archive=explicit_archive)
+
+
+def _scope_label(*, include_tools: bool, include_reasoning: bool) -> str:
+    """Describe which parts of transcripts were searched."""
+    parts = ["messages"]
+    if include_tools:
+        parts.append("tools")
+    if include_reasoning:
+        parts.append("reasoning")
+    if len(parts) == 1:
+        return parts[0]
+    return ", ".join(parts[:-1]) + f" and {parts[-1]}"
+
+
 def _print_text(
     *,
-    text: str,
+    text: str | None,
     filter_desc: str,
     include_tools: bool,
+    include_reasoning: bool,
     num_searched: int,
     hits: Sequence[SearchHit],
     shown: Sequence[SearchHit],
@@ -204,11 +258,16 @@ def _print_text(
 ) -> None:
     """Print search hits or tailored no-match guidance as compact plain text."""
     if not shown:
-        scope = "messages and tools" if include_tools else "messages"
-        print(
-            f"No matches for {sanitize_line(text)!r} in {scope} "
-            f"across {num_searched} sessions{filter_desc}."
+        scope = _scope_label(
+            include_tools=include_tools, include_reasoning=include_reasoning
         )
+        if text is not None:
+            print(
+                f"No matches for {sanitize_line(text)!r} in {scope} "
+                f"across {num_searched} sessions{filter_desc}."
+            )
+        else:
+            print(f"No messages matched across {num_searched} sessions{filter_desc}.")
         if outside is not None:
             print(outside.message)
         elif suggestions:
@@ -227,8 +286,12 @@ def _print_text(
             if hit.author == "agent" and hit.sender
             else sanitize_line(hit.author)
         )
+        source_tag = f"  [{hit.source}]" if hit.source != "message" else ""
         cwd = sanitize_line(session.cwd or "-")
-        print(f"{short_id}  t{hit.turn}  {agent}  {date_str}  {author_label}  {cwd}")
+        print(
+            f"{short_id}  t{hit.turn}  {agent}  {date_str}  "
+            f"{author_label}{source_tag}  {cwd}"
+        )
         print(f"  {hit.snippet}")
 
     print(
@@ -242,8 +305,9 @@ def _print_text(
 def _print_json(
     root: Path,
     *,
-    text: str,
+    text: str | None,
     include_tools: bool,
+    include_reasoning: bool,
     total_sessions: int,
     matched_sessions: int,
     hits: Sequence[SearchHit],
@@ -257,6 +321,7 @@ def _print_json(
         "archive": str(root),
         "query": text,
         "tools": include_tools,
+        "reasoning": include_reasoning,
         "total_sessions": total_sessions,
         "matched_sessions": matched_sessions,
         "total": len(hits),
@@ -269,6 +334,7 @@ def _print_json(
                 "role": hit.role,
                 "author": hit.author,
                 "sender": hit.sender,
+                "source": hit.source,
                 "agent": hit.item.session.agent,
                 "machine": hit.item.session.machine,
                 "started": hit.item.session.started,

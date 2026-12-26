@@ -169,9 +169,10 @@ def test_search_matches_words_in_any_order_and_respects_tools_flag(
     )
     tool_out = capsys.readouterr().out
     assert "1111aaaa  t1  pi" in tool_out
+    assert "[tools]" in tool_out
     assert (
-        f"Next: sessiontrove show 1111aaaa --turns 1 --tools --archive {archive}"
-        in (tool_out)
+        f"Next: sessiontrove show 1111aaaa --turns 1 --tools "
+        f"--match secret_tool_marker --archive {archive}" in tool_out
     )
 
 
@@ -329,3 +330,144 @@ def test_search_from_filters_by_message_author_and_outputs_author_keys(
     assert [(m["turn"], m["author"], m["sender"]) for m in sys_payload["matches"]] == [
         (1, "system", None)
     ]
+
+
+def test_search_reasoning_labels_source_and_suggests_show_match(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``search --reasoning`` finds thinking blocks and points to ``show --match``."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "reason.jsonl",
+        session_id="sess-4444dddd",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/repo",
+        records=[
+            _msg("m1", None, "user", [{"type": "text", "text": "why did exfat fail"}]),
+            _msg(
+                "m2",
+                "m1",
+                "assistant",
+                [
+                    {"type": "thinking", "thinking": "macOS exFAT returns ENOTSUP"},
+                    {"type": "text", "text": "Fixed on macOS."},
+                ],
+            ),
+        ],
+    )
+
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="ENOTSUP",
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            include_tools=False,
+            include_reasoning=False,
+            as_json=False,
+        )
+        == 0
+    )
+    miss_out = capsys.readouterr().out
+    assert "No matches" in miss_out
+    assert "--reasoning" in miss_out
+
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="ENOTSUP",
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            include_tools=False,
+            include_reasoning=True,
+            as_json=False,
+        )
+        == 0
+    )
+    hit_out = capsys.readouterr().out
+    assert "[reasoning]" in hit_out
+    assert (
+        f"Next: sessiontrove show 4444dddd --turns 1 --reasoning "
+        f"--match ENOTSUP --archive {archive}" in hit_out
+    )
+
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="ENOTSUP",
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            include_tools=False,
+            include_reasoning=True,
+            as_json=True,
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["reasoning"] is True
+    assert payload["matches"][0]["source"] == "reasoning"
+
+
+def test_search_omitted_text_matches_every_filtered_message(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Omitting ``TEXT`` works when a filter is set, and fails without filters."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "mixed.jsonl",
+        session_id="sess-5555eeee",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/repo",
+        records=[
+            _msg("m1", None, "user", [{"type": "text", "text": "human opening"}]),
+            _msg("m2", "m1", "user", [{"type": "text", "text": "[from paper] go"}]),
+            _msg("m3", "m2", "user", [{"type": "text", "text": "[from claude] ok"}]),
+        ],
+    )
+
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text=None,
+            agents=(),
+            project=None,
+            since=None,
+            from_author=None,
+            limit=20,
+            include_tools=False,
+            as_json=False,
+        )
+        == 2
+    )
+    assert "search text is required" in capsys.readouterr().err
+
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text=None,
+            agents=(),
+            project=None,
+            since=None,
+            from_author="agents",
+            limit=20,
+            include_tools=False,
+            as_json=True,
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["query"] is None
+    assert [(m["turn"], m["sender"]) for m in payload["matches"]] == [
+        (2, "paper"),
+        (3, "claude"),
+    ]
+    assert "--match" not in (payload["next"] or "")
+    assert "--from agents" in (payload["next"] or "")

@@ -6,7 +6,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
-from typing import Any
+from typing import Any, Literal
 
 from sessiontrove.archive_query import map_session_batches
 from sessiontrove.authors import matches_author_filter
@@ -16,6 +16,7 @@ from sessiontrove.records import (
     Author,
     Record,
     TextPart,
+    ThinkingPart,
     ToolCallPart,
     ToolResultRecord,
     UserRecord,
@@ -23,6 +24,8 @@ from sessiontrove.records import (
 from sessiontrove.session_index import IndexedSession
 from sessiontrove.text_format import build_snippet, format_tool_arguments
 from sessiontrove.turns import group_turns
+
+type HitSource = Literal["message", "tools", "reasoning"]
 
 _QUERY_TOKEN_RE = re.compile(r'"([^"]*)"|([^\s"]+)')
 _PARALLEL_THRESHOLD = 16
@@ -39,7 +42,7 @@ class SearchHit:
     author: str
     sender: str | None
     snippet: str
-    from_tools: bool
+    source: HitSource
 
 
 def parse_search_query(text: str) -> tuple[str, ...]:
@@ -65,6 +68,7 @@ def search_sessions(
     *,
     terms: tuple[str, ...],
     include_tools: bool,
+    include_reasoning: bool = False,
     from_filter: tuple[Author, str | None] | None = None,
 ) -> list[SearchHit]:
     """Search ``items`` in order, fanning out across processes for large lists."""
@@ -72,6 +76,7 @@ def search_sessions(
         _search_batch,
         terms=terms,
         include_tools=include_tools,
+        include_reasoning=include_reasoning,
         from_filter=from_filter,
     )
     return map_session_batches(
@@ -89,6 +94,7 @@ def _search_batch(
     *,
     terms: tuple[str, ...],
     include_tools: bool,
+    include_reasoning: bool,
     from_filter: tuple[Author, str | None] | None,
 ) -> list[SearchHit]:
     """Search a batch of sessions and return hits in session and turn order."""
@@ -102,7 +108,14 @@ def _search_batch(
         except Exception:
             continue
         hits.extend(
-            _search_records(item, transcript.records, terms, include_tools, from_filter)
+            _search_records(
+                item,
+                transcript.records,
+                terms,
+                include_tools,
+                include_reasoning,
+                from_filter,
+            )
         )
     return hits
 
@@ -112,13 +125,20 @@ def _search_records(
     records: Sequence[Record],
     terms: tuple[str, ...],
     include_tools: bool,
+    include_reasoning: bool,
     from_filter: tuple[Author, str | None] | None,
 ) -> list[SearchHit]:
     """Return at most one :class:`SearchHit` per matching turn of one transcript."""
     hits: list[SearchHit] = []
     for turn in group_turns(records):
         hit = _match_turn(
-            item, turn.number, turn.records, terms, include_tools, from_filter
+            item,
+            turn.number,
+            turn.records,
+            terms,
+            include_tools,
+            include_reasoning,
+            from_filter,
         )
         if hit is not None:
             hits.append(hit)
@@ -131,13 +151,16 @@ def _match_turn(
     records: Sequence[Record],
     terms: tuple[str, ...],
     include_tools: bool,
+    include_reasoning: bool,
     from_filter: tuple[Author, str | None] | None,
 ) -> SearchHit | None:
     """Return the first matching message in a turn, or None."""
     for record in records:
-        matched = _match_record(record, terms, include_tools, from_filter)
+        matched = _match_record(
+            record, terms, include_tools, include_reasoning, from_filter
+        )
         if matched is not None:
-            role, author, sender, text, from_tools = matched
+            role, author, sender, text, source = matched
             return SearchHit(
                 item=item,
                 turn=turn_number,
@@ -145,7 +168,7 @@ def _match_turn(
                 author=author,
                 sender=sender,
                 snippet=build_snippet(text, terms, max_chars=_SNIPPET_CHARS),
-                from_tools=from_tools,
+                source=source,
             )
     return None
 
@@ -154,19 +177,20 @@ def _match_record(
     record: Record,
     terms: tuple[str, ...],
     include_tools: bool,
+    include_reasoning: bool,
     from_filter: tuple[Author, str | None] | None,
-) -> tuple[str, str, str | None, str, bool] | None:
-    """Return ``(role, author, sender, text, from_tools)`` on match, else None."""
+) -> tuple[str, str, str | None, str, HitSource] | None:
+    """Return ``(role, author, sender, text, source)`` on match, else None."""
     if isinstance(record, UserRecord):
         return _match_user_record(record, terms, from_filter)
     if from_filter is not None:
         return None
     if isinstance(record, AssistantRecord):
-        return _match_assistant_record(record, terms, include_tools)
+        return _match_assistant_record(record, terms, include_tools, include_reasoning)
     if include_tools and isinstance(record, ToolResultRecord):
         text = tool_result_text(record)
         return (
-            ("tool_result", "tool_result", None, text, True)
+            ("tool_result", "tool_result", None, text, "tools")
             if contains_all(text, terms)
             else None
         )
@@ -177,35 +201,43 @@ def _match_user_record(
     record: UserRecord,
     terms: tuple[str, ...],
     from_filter: tuple[Author, str | None] | None,
-) -> tuple[str, str, str | None, str, bool] | None:
+) -> tuple[str, str, str | None, str, HitSource] | None:
     """Match a :class:`UserRecord` against ``terms`` and optional ``from_filter``."""
     if from_filter is not None and not matches_author_filter(
         record.author, record.sender, from_filter[0], from_filter[1]
     ):
         return None
     text = join_text_parts(record.parts)
+    if not terms and not text and record.parts:
+        text = "(attachment)"
     return (
-        ("user", record.author, record.sender, text, False)
+        ("user", record.author, record.sender, text, "message")
         if contains_all(text, terms)
         else None
     )
 
 
 def _match_assistant_record(
-    record: AssistantRecord, terms: tuple[str, ...], include_tools: bool
-) -> tuple[str, str, str | None, str, bool] | None:
-    """Match an :class:`AssistantRecord`, checking tool calls only when enabled."""
+    record: AssistantRecord,
+    terms: tuple[str, ...],
+    include_tools: bool,
+    include_reasoning: bool,
+) -> tuple[str, str, str | None, str, HitSource] | None:
+    """Match an :class:`AssistantRecord` across text, reasoning, and tool calls."""
     plain = join_text_parts(record.parts)
     if contains_all(plain, terms):
-        return ("assistant", "assistant", None, plain, False)
-    if not include_tools:
-        return None
-    for part in record.parts:
-        if not isinstance(part, ToolCallPart):
-            continue
-        call_text = tool_call_text(part)
-        if contains_all(call_text, terms):
-            return ("assistant", "assistant", None, call_text, True)
+        return ("assistant", "assistant", None, plain, "message")
+    if include_reasoning:
+        for part in record.parts:
+            if isinstance(part, ThinkingPart) and part.text:
+                if contains_all(part.text, terms):
+                    return ("assistant", "assistant", None, part.text, "reasoning")
+    if include_tools:
+        for part in record.parts:
+            if isinstance(part, ToolCallPart):
+                call_text = tool_call_text(part)
+                if contains_all(call_text, terms):
+                    return ("assistant", "assistant", None, call_text, "tools")
     return None
 
 
