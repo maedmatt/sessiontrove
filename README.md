@@ -237,4 +237,4 @@ make test    # pytest
 
 Conversation archives can contain prompts, code, tool output, local paths, and secrets. Keep them outside this repository and do not make them public.
 
-Sessiontrove is available under the [MIT License](LICENSE).
+Sessiontrove is available under the [MIT License](https://github.com/maedmatt/sessiontrove/blob/main/LICENSE).
