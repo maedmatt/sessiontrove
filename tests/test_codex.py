@@ -221,6 +221,50 @@ def test_damaged_compressed_rollout_is_skipped_and_cannot_be_parsed(
         HARNESS.parse(Session(path=path))
 
 
+def test_damaged_preferred_rollout_falls_back_to_readable_sibling(
+    tmp_path: Path,
+) -> None:
+    """If the newer compressed rollout is unreadable, the plain sibling is listed."""
+    sessions = tmp_path / "archive/mac/codex/sessions"
+    plain = sessions / "x.jsonl"
+    compressed = sessions / "x.jsonl.zst"
+    write_lines(plain, [META, user_message("notes")])
+    compressed.write_bytes(b"bad")
+    os.utime(plain, (100, 100))
+    os.utime(compressed, (200, 200))
+
+    found = scan_archive(tmp_path / "archive", (HARNESS,))
+
+    assert len(found) == 1
+    assert found[0].path == plain
+    assert found[0].preview == "notes"
+
+
+def test_unreadable_plain_preferred_rollout_falls_back_to_compressed_sibling(
+    tmp_path: Path,
+) -> None:
+    """If the newer plain rollout cannot be opened, the compressed sibling is listed."""
+    if os.geteuid() == 0:
+        pytest.skip("root can read every file")
+    sessions = tmp_path / "archive/mac/codex/sessions"
+    plain = sessions / "x.jsonl"
+    compressed = sessions / "x.jsonl.zst"
+    write_lines(plain, [META, user_message("plain")])
+    write_compressed_lines(compressed, [META, user_message("compressed notes")])
+    os.utime(compressed, (100, 100))
+    os.utime(plain, (200, 200))
+    os.chmod(plain, 0o000)
+
+    try:
+        found = scan_archive(tmp_path / "archive", (HARNESS,))
+    finally:
+        os.chmod(plain, 0o600)
+
+    assert len(found) == 1
+    assert found[0].path == compressed
+    assert found[0].preview == "compressed notes"
+
+
 def test_parse_maps_and_deduplicates_the_two_streams(tmp_path: Path) -> None:
     """Text comes from events and tool calls from response items, each once."""
     session = tmp_path / "rollout.jsonl"

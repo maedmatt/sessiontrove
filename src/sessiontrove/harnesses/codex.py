@@ -20,6 +20,7 @@ from typing import Any, TextIO
 
 from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._common import (
+    READER_ERRORS,
     chain_records,
     format_preview,
     iter_head_records,
@@ -111,7 +112,8 @@ class Codex(Harness):
     def find_sessions(self, store_dir: Path) -> Iterator[Session]:
         titles = _read_titles(store_dir / "session_index.jsonl")
         return iter_sessions(
-            _list_session_files(store_dir), lambda path: _summarize(path, titles)
+            _list_session_groups(store_dir),
+            lambda paths: _summarize_group(paths, titles),
         )
 
     def parse(self, session: Session) -> Transcript:
@@ -165,22 +167,37 @@ class Codex(Harness):
         )
 
 
-def _list_session_files(store_dir: Path) -> list[Path]:
-    """Return the rollout files of the current and archived sessions.
+def _list_session_groups(store_dir: Path) -> list[list[Path]]:
+    """Return candidate rollout files grouped per session, preferred copy first.
 
     Codex compresses a finished rollout, and the archive keeps the plain file
-    that it copied before. Of such a pair, only the file that was modified last
-    is returned, and the compressed one when both have the same time.
+    that it copied before. Within each pair, the file modified last comes
+    first, and the compressed one comes first when both have the same time.
     """
-    newest: dict[Path, Path] = {}
+    groups: dict[Path, list[Path]] = {}
     for rollout_dir in _ROLLOUT_DIRS:
         directory = real_dir(store_dir, rollout_dir)
         for path in list_files(directory, suffixes=_ROLLOUT_SUFFIXES):
             plain = path.with_name(path.name.removesuffix(".zst"))
-            other = newest.get(plain)
-            if other is None or _read_mtime_ns(path) >= _read_mtime_ns(other):
-                newest[plain] = path
-    return list(newest.values())
+            groups.setdefault(plain, []).append(path)
+    return [
+        sorted(
+            paths,
+            key=lambda path: (_read_mtime_ns(path), path.name.endswith(".zst")),
+            reverse=True,
+        )
+        for paths in groups.values()
+    ]
+
+
+def _summarize_group(paths: Sequence[Path], titles: dict[str, str]) -> Session | None:
+    """Return the session row of the first readable rollout in ``paths``."""
+    for path in paths:
+        try:
+            return _summarize(path, titles)
+        except READER_ERRORS:
+            continue
+    return None
 
 
 def _read_mtime_ns(path: Path) -> int:
