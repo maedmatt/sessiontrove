@@ -163,63 +163,85 @@ button:hover { color: var(--text); }
   border-bottom-color: var(--accent);
 }
 
-#author-filter {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 10px;
-}
-.author-chip {
-  padding: 1px 8px;
+#author-label {
+  margin-top: 14px;
   font-size: 10px;
-  letter-spacing: 0.04em;
   color: var(--faint);
 }
+#author-filter {
+  display: flex;
+  margin-top: 4px;
+  border: 1px solid var(--border);
+}
+.author-chip {
+  flex: 1 1 auto;
+  padding: 2px 4px;
+  border: 0;
+  font-size: 11px;
+}
+.author-chip + .author-chip { border-left: 1px solid var(--border); }
 .author-chip.active {
+  background: var(--raise);
+  color: var(--text);
+  font-weight: 600;
+}
+/* The accent color marks a filter that hides something. */
+.author-chip.active:not([data-author-filter="all"]) { color: var(--accent); }
+
+.menu {
+  position: relative;
+  margin-top: 10px;
+  font-size: 11px;
+}
+.menu-button,
+.menu-option {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 8px;
+  text-align: left;
+}
+.menu-button::after {
+  content: "▾";
+  color: var(--faint);
+}
+.menu-button[aria-expanded="true"] {
+  color: var(--text);
+  border-color: var(--muted);
+}
+.menu-button.active {
   color: var(--accent);
   border-color: var(--accent);
 }
-
-#filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 10px;
+.menu-label {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.filter-chip {
-  padding: 0 8px;
-  font-size: 9px;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--faint);
-}
-.filter-chip.active { border-color: currentColor; }
-.filter-chip[data-agent="pi"].active { color: var(--tag-pi); }
-.filter-chip[data-agent="claude-code"].active { color: var(--tag-claude); }
-.filter-chip[data-agent="codex"].active { color: var(--tag-codex); }
-.filter-chip[data-agent="omp"].active { color: var(--tag-omp); }
-.filter-chip[data-agent="openclaw"].active { color: var(--tag-openclaw); }
-.filter-chip[data-agent="chatgpt"].active { color: var(--tag-chatgpt); }
-.filter-chip[data-agent="amp"].active { color: var(--tag-amp); }
-.filter-chip[data-agent="antigravity-cli"].active { color: var(--tag-antigravity-cli); }
-.filter-chip[data-agent="grok"].active { color: var(--tag-grok); }
-.filter-chip[data-agent="opencode"].active { color: var(--tag-opencode); }
-
-#machine {
-  width: 100%;
-  margin-top: 10px;
-  padding: 2px 6px;
-  border: 1px solid var(--border);
-  border-radius: 0;
+.menu-count { color: var(--faint); }
+.menu-options {
+  position: absolute;
+  z-index: 1;
+  top: calc(100% - 1px);
+  left: 0;
+  right: 0;
+  max-height: 60vh;
+  overflow-y: auto;
   background: var(--bg);
-  color: var(--muted);
-  font: inherit;
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  cursor: pointer;
+  border: 1px solid var(--muted);
 }
-#machine:hover { color: var(--text); }
+.menu-option { border: 0; }
+.menu-option:hover,
+.menu-option:focus {
+  outline: none;
+  background: var(--raise);
+  color: var(--text);
+}
+.menu-option[aria-selected="true"] {
+  color: var(--text);
+  font-weight: 600;
+}
 
 #session-list {
   margin: 0;

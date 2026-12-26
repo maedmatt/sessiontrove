@@ -32,7 +32,7 @@ const state = {
   sessions: [],
   filter: "",
   authorFilter: loadAuthorFilter(),
-  agentFilter: null,
+  agentFilter: "",
   machineFilter: "",
   session: null,
   activeLeaf: null,
@@ -108,45 +108,105 @@ function renderAuthorFilter() {
   }
 }
 
-function renderFilters() {
-  const box = $("filters");
-  const agents = [...new Set(state.sessions.map((s) => s.agent))].sort();
-  box.replaceChildren();
-  box.hidden = agents.length < 2;
-  if (box.hidden) return;
-  for (const agent of agents) {
-    const count = state.sessions.filter((s) => s.agent === agent).length;
-    const chip = el("button", "filter-chip", `${agent} ${count}`);
-    chip.dataset.agent = agent;
-    chip.title = "filter by agent; click again to clear";
-    if (state.agentFilter === agent) chip.classList.add("active");
-    chip.addEventListener("click", () => {
-      state.agentFilter = state.agentFilter === agent ? null : agent;
+/* Dropdown of the values of one session field, with their counts. */
+function renderMenu(menu, field, allLabel, selected, choose) {
+  const counts = new Map();
+  for (const session of state.sessions) {
+    const value = session[field];
+    if (value) counts.set(value, (counts.get(value) || 0) + 1);
+  }
+  menu.hidden = counts.size < 2;
+  if (menu.hidden) return;
+  const choices = [["", allLabel, state.sessions.length]];
+  for (const value of [...counts.keys()].sort()) {
+    choices.push([value, value, counts.get(value)]);
+  }
+  const button = el("button", "menu-button");
+  button.setAttribute("aria-haspopup", "listbox");
+  button.setAttribute("aria-expanded", "false");
+  button.classList.toggle("active", selected !== "");
+  const options = el("div", "menu-options");
+  options.setAttribute("role", "listbox");
+  options.setAttribute("aria-label", field);
+  options.hidden = true;
+  for (const [value, label, count] of choices) {
+    const option = el("button", "menu-option");
+    option.append(el("span", "menu-label", label), el("span", "menu-count", count));
+    option.setAttribute("role", "option");
+    option.setAttribute("aria-selected", String(value === selected));
+    option.tabIndex = -1;
+    option.addEventListener("click", () => {
+      choose(value);
       renderFilters();
       renderSessionList();
+      menu.querySelector(".menu-button").focus();
     });
-    box.append(chip);
+    options.append(option);
+    if (value !== selected) continue;
+    button.append(el("span", "menu-label", label), el("span", "menu-count", count));
   }
+  button.addEventListener("click", () => openMenu(menu, options.hidden));
+  menu.replaceChildren(button, options);
 }
 
-function renderMachines() {
-  const select = $("machine");
-  const machines = [
-    ...new Set(state.sessions.map((s) => s.machine).filter(Boolean)),
-  ].sort();
-  select.hidden = machines.length < 2;
-  if (select.hidden) return;
-  select.replaceChildren();
-  const all = el("option", "", `all machines (${state.sessions.length})`);
-  all.value = "";
-  select.append(all);
-  for (const machine of machines) {
-    const count = state.sessions.filter((s) => s.machine === machine).length;
-    const option = el("option", "", `${machine} (${count})`);
-    option.value = machine;
-    select.append(option);
+function openMenu(menu, open) {
+  const options = menu.querySelector(".menu-options");
+  if (!options) return;
+  options.hidden = !open;
+  menu.querySelector(".menu-button").setAttribute("aria-expanded", String(open));
+  if (open) options.querySelector('[aria-selected="true"]').focus();
+}
+
+/* Move through an open menu with the arrow keys, Home, and End. */
+function handleMenuKey(event) {
+  const menu = event.currentTarget;
+  const options = [...menu.querySelectorAll(".menu-option")];
+  const isOpen = !menu.querySelector(".menu-options").hidden;
+  const last = options.length - 1;
+  const current = options.indexOf(document.activeElement);
+  const targets = {
+    ArrowDown: Math.min(current + 1, last),
+    ArrowUp: Math.max(current - 1, 0),
+    Home: 0,
+    End: last,
+  };
+  if (isOpen && event.key === "Escape") {
+    openMenu(menu, false);
+    menu.querySelector(".menu-button").focus();
+  } else if (isOpen && event.key in targets) {
+    options[targets[event.key]].focus();
+  } else if (!isOpen && event.key === "ArrowDown") {
+    openMenu(menu, true);
+  } else {
+    return;
   }
-  select.value = state.machineFilter;
+  event.preventDefault();
+}
+
+function setUpMenus() {
+  const menus = [...document.querySelectorAll(".menu")];
+  for (const menu of menus) {
+    menu.addEventListener("keydown", handleMenuKey);
+    /* Safari does not focus a clicked button, so relatedTarget can be null. */
+    menu.addEventListener("focusout", (event) => {
+      const next = event.relatedTarget;
+      if (next && !menu.contains(next)) openMenu(menu, false);
+    });
+  }
+  document.addEventListener("pointerdown", (event) => {
+    for (const menu of menus) {
+      if (!menu.contains(event.target)) openMenu(menu, false);
+    }
+  });
+}
+
+function renderFilters() {
+  renderMenu($("agent"), "agent", "all harnesses", state.agentFilter, (value) => {
+    state.agentFilter = value;
+  });
+  renderMenu($("machine"), "machine", "all machines", state.machineFilter, (value) => {
+    state.machineFilter = value;
+  });
 }
 
 function renderSessionList() {
@@ -1080,10 +1140,7 @@ async function init() {
   });
   $("toggle-expand").addEventListener("click", toggleExpand);
   $("toggle-context").addEventListener("click", toggleContext);
-  $("machine").addEventListener("change", (event) => {
-    state.machineFilter = event.target.value;
-    renderSessionList();
-  });
+  setUpMenus();
   try {
     state.sessions = await fetchJSON("/api/sessions");
   } catch (error) {
@@ -1094,7 +1151,6 @@ async function init() {
   }
   renderAuthorFilter();
   renderFilters();
-  renderMachines();
   renderSessionList();
   const agents = new Set(state.sessions.map((s) => s.agent)).size;
   $("placeholder-stats").textContent = state.sessions.length
