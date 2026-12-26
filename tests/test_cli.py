@@ -8,7 +8,6 @@ import shlex
 import signal
 import subprocess
 import sys
-import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -63,23 +62,19 @@ def test_version_flag_prints_version_and_exits_zero(
     assert capsys.readouterr().out.startswith("sessiontrove ")
 
 
-def test_version_startup_stays_under_100ms() -> None:
-    """``sessiontrove --version`` finishes in under 0.1 seconds."""
-    executable = Path(sys.executable).with_name("sessiontrove")
-    command = (
-        [str(executable), "--version"]
-        if executable.is_file()
-        else [sys.executable, "-m", "sessiontrove.cli", "--version"]
+def test_version_does_not_load_the_commands_or_the_parser() -> None:
+    """``--version`` starts fast because it imports neither tyro nor a command."""
+    script = (
+        "import sys; from sessiontrove.cli import main; main(['--version']); "
+        "print(*(name for name in sys.modules if name.split('.')[0] in "
+        "('sessiontrove', 'tyro')))"
     )
-    # Warm the bytecode cache once, then measure.
-    subprocess.run(command, check=True, capture_output=True)
-    durations: list[float] = []
-    for _ in range(3):
-        start = time.perf_counter()
-        result = subprocess.run(command, check=True, capture_output=True, text=True)
-        durations.append(time.perf_counter() - start)
-        assert result.stdout.startswith("sessiontrove ")
-    assert min(durations) < 0.1
+    result = subprocess.run(
+        [sys.executable, "-c", script], check=True, capture_output=True, text=True
+    )
+    version, modules = result.stdout.splitlines()
+    assert version.startswith("sessiontrove ")
+    assert set(modules.split()) == {"sessiontrove", "sessiontrove.cli"}
 
 
 def test_skill_flag_prints_bounded_skill_with_front_matter(
