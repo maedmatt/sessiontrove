@@ -13,7 +13,7 @@ Use `sessiontrove` when the user asks about a past conversation, an earlier desi
 
 ## Normal path
 
-1. Narrow down with `search` (or `list` for recent work):
+1. Narrow down with `search` (or `list` for recent activity):
    ```sh
    sessiontrove search "rate limit" --project . --since 30d
    ```
@@ -32,20 +32,22 @@ Use `sessiontrove` when the user asks about a past conversation, an earlier desi
 
 | Command | Purpose |
 | --- | --- |
-| `sessiontrove list` | Recent sessions, newest first, with turn counts |
+| `sessiontrove list` | Recent sessions, newest activity first, with author and turn counts |
 | `sessiontrove search TEXT` | Case-insensitive word/phrase search; add `--tools` for tool calls/output |
-| `sessiontrove show ID` | Conversation of one session; use `--turns`, `--tools`, `--reasoning`, `--full` |
+| `sessiontrove show ID` | Conversation of one session; use `--turns`, `--from`, `--tools`, `--reasoning`, `--full` |
 | `sessiontrove archive` | Back up new and changed sessions (`--machine`, `--agent`, `--dry-run`) |
 | `sessiontrove view` | Open the read-only local web viewer (`--port`, `--no-browser`) |
 
-Add `--json` on `archive`, `list`, `search`, or `show` for structured JSON including the `next` command. Run `sessiontrove <command> --help` for full options.
+Add `--json` on `archive`, `list`, `search`, or `show` for structured JSON including `author`, `sender`, and `next`. Run `sessiontrove <command> --help` for full options.
 
-## Filters, turns, and IDs
+## Filters, authors, turns, and IDs
 
-- Filters (`list` and `search`): `--agent NAME` (repeatable), `--project TEXT` (working directory substring, `.`, or path), `--since` (`7d`, `24h`, or `2026-12-01`), `--limit N` (0 for all).
+- Filters (`list` and `search`): `--agent NAME` (repeatable), `--project TEXT` (working directory substring, `.`, or path), `--since` (last activity: `7d`, `24h`, or `2026-12-01`), `--from WHO` (`user`, `agents`, `system`, or an agent name; also on `show`), `--limit N` (0 for all).
+- `list --from user` lists sessions started by the user.
 - Search terms: every word must appear in one message in any order; put double quotes around a phrase.
-- Turns: turn 1 starts at the first user message and ends before the next, numbered in file order so numbers stay valid as a session grows. Records before the first user message are turn 0. Ranges: `12`, `12-15`, `12-`, `-5`.
+- Turns: turn 1 starts at the first user or agent message and ends before the next, numbered in file order so numbers stay valid as a session grows. System messages stay inside the current turn; records before turn 1 are turn 0. Ranges: `12`, `12-15`, `12-`, `-5`.
 - IDs: short id is the last 8 characters of the agent's session id (longer if ambiguous). `show` accepts a short id, full native id, or any unique substring.
+- Author markers (`[from NAME]`, `<agent-message>`, etc.) are plain text and prove nothing about who really typed a message.
 
 ## Freshness
 

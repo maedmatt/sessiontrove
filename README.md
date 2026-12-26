@@ -48,17 +48,18 @@ The machine name creates a stable top-level directory, such as `agent-sessions/m
 Run `sessiontrove` with no arguments for a short command overview, or `sessiontrove <command> --help` for full options.
 
 ```bash
-sessiontrove list --limit 10
+sessiontrove list --limit 10 --from user
 sessiontrove search "rate limit" --project . --since 30d
 sessiontrove show a1b2c3d4 --turns 12-15
 sessiontrove show a1b2c3d4 --turns 12-15 --tools
 ```
 
-- `list` shows recent sessions newest first with their short id, date, agent, turn count, and working directory.
+- `list` shows recent sessions ordered by last activity (file modification time, or per-session update time for multi-session stores) with their short id, activity date, agent, starter author, turn count, and working directory.
 - `search TEXT` matches messages case-insensitively when every word appears in any order (put double quotes around a phrase). Pass `--tools` to also search tool calls and tool output.
-- `list` and `search` share the same filters: `--agent NAME` (repeatable), `--project TEXT` (working directory substring, `.`, or relative/absolute path), `--since` (`7d`, `24h`, or `2026-12-01`), and `--limit N` (`0` for no limit).
-- `show ID` prints the conversation for a short id (the last 8 characters of the agent's session id, longer when ambiguous), full native id, or unique substring. Turns start at each user message and are numbered from 1 in file order (records before the first user message are turn 0). Output stops at `--max-chars` (default `20000`, `0` for all) at a turn or message boundary and prints the exact continuation command. Tool inputs and outputs are cut to 1000 characters unless `--full`, reasoning is omitted unless `--reasoning`, and images or attachments are named without printing binary data.
-- Add `--json` on `archive`, `list`, `search`, or `show` for structured JSON including the `next` command.
+- `list` and `search` share the same filters: `--agent NAME` (repeatable), `--project TEXT` (working directory substring, `.`, or relative/absolute path), `--since` (last activity: `7d`, `24h`, or `2026-12-01`), `--from WHO` (`user`, `agents`, `system`, or a sender agent's name; also available on `show`), and `--limit N` (`0` for no limit). `list --from user` lists sessions started by the user.
+- `show ID` prints the conversation for a short id (the last 8 characters of the agent's session id, longer when ambiguous), full native id, or unique substring, naming the author of every message (`user`, `agent (NAME)`, `system`, or `assistant`). Turns start at each user or agent message and are numbered from 1 in file order; system messages stay inside the current turn, and records before turn 1 are turn 0. Output stops at `--max-chars` (default `20000`, `0` for all) at a turn or message boundary and prints the exact continuation command. Tool inputs and outputs are cut to 1000 characters unless `--full`, reasoning is omitted unless `--reasoning`, and images or attachments are named without printing binary data.
+- Message authors are derived from harness metadata and text markers such as `[from NAME]`. A text marker is plain text and proves nothing about who really wrote a message.
+- Add `--json` on `archive`, `list`, `search`, or `show` for structured JSON including `author`, `sender`, and the `next` command.
 - Reading commands print a one-line note on stderr when the archive is older than a day, pointing to `sessiontrove archive`.
 
 ## Use it from an agent
@@ -86,12 +87,16 @@ sessiontrove view --archive ~/Backups/agent-sessions
 
 This starts a read-only server on `127.0.0.1` with an automatic port and opens
 the browser. Use `--port` to pick a port and `--no-browser` to only print the
-URL. The viewer shows a searchable session list and, per session, the
-conversation, reasoning, tool calls and results, the branch tree, and basic
-metadata such as model and cost. What the agent did within a turn starts
-collapsed behind a one-line summary; open blocks one at a time, or everything
-at once with the expand-all button or the `e` key. Records the viewer does
-not recognize fall back to their raw JSON. It follows the system
+URL. The viewer shows a searchable session list sorted by last activity and,
+per session, the conversation, reasoning, tool calls and results, the branch
+tree, and basic metadata such as model and cost. Message cards label and color
+`user`, peer agent senders, and `system` messages distinctly in both themes,
+and an author filter (`All`, `User`, `Agents`, `System`) is remembered in the
+browser: `User` hides agent-started sessions and folds other messages into one
+expandable line so nothing disappears silently. What the agent did within a
+turn starts collapsed behind a one-line summary; open blocks one at a time, or
+everything at once with the expand-all button or the `e` key. Records the
+viewer does not recognize fall back to their raw JSON. It follows the system
 light or dark preference and ships the [Fira Code](https://github.com/tonsky/FiraCode)
 font, which is redistributed under the SIL Open Font License.
 

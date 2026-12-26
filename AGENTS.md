@@ -18,7 +18,8 @@ Sessiontrove copies the session files of coding-agent harnesses into a private a
 - `src/sessiontrove/mtime.py`: measuring and comparing the archive filesystem time step.
 - `src/sessiontrove/viewer.py`: the web server of the `view` command. It gets its harnesses from `registry.py`.
 - `src/sessiontrove/static/`: the viewer page.
-- `src/sessiontrove/turns.py`: turn grouping, turn counting, and `--turns` range parsing shared by `list`, `search`, and `show`.
+- `src/sessiontrove/authors.py`: shared `user`/`agent`/`system` message-author classification and `--from` filter matching.
+- `src/sessiontrove/turns.py`: turn grouping (turns start at user or agent messages; system messages stay inside the turn), turn counting, and `--turns` range parsing shared by `list`, `search`, and `show`.
 - `src/sessiontrove/text_format.py`: control-character sanitization, snippets, CLI command formatting, and strict JSON encoding.
 - `src/sessiontrove/archive_query.py`: archive location resolution, short IDs, ID lookup, filters, and archive freshness checks.
 - `src/sessiontrove/search_engine.py`: query parsing and parallel multi-process search across parsed transcripts.
