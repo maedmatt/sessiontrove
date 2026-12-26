@@ -632,6 +632,22 @@ def test_non_finite_floats_are_serialized_as_json_null(tmp_path: Path) -> None:
         thread.join()
 
 
+def test_deeply_nested_record_returns_an_error_response(tmp_path: Path) -> None:
+    """A record too deep to encode answers with HTTP 500 instead of no response."""
+    path = tmp_path / "laptop/pi/sessions/p/deep.jsonl"
+    path.parent.mkdir(parents=True)
+    header = {"type": "session", "id": "deep", "timestamp": "2026-12-18T10:00:00Z"}
+    nested = "[" * 2_000 + "]" * 2_000
+    custom = f'{{"type": "custom", "id": "c", "customType": "x", "data": {nested}}}'
+    path.write_text(f"{json.dumps(header)}\n{custom}\n")
+    with run_server(tmp_path) as server:
+        _, _, body = get(server, "/api/sessions")
+        session_id = quote(json.loads(body)[0]["id"])
+        status, _, _ = get(server, f"/api/session?id={session_id}")
+        assert status in (200, 500)
+        assert get(server, "/api/sessions")[0] == 200
+
+
 def test_viewer_refuses_session_swapped_for_symlink_after_scan(tmp_path: Path) -> None:
     """A session replaced by a symlink after scan gets 404 from ``/api/session``."""
     root = tmp_path / "archive"

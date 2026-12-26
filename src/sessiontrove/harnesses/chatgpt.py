@@ -55,6 +55,7 @@ from sessiontrove.records import (
     UserRecord,
     to_json,
 )
+from sessiontrove.text_format import replace_surrogates
 
 # First bytes of a file and the content type they identify.
 _SIGNATURES = (
@@ -230,7 +231,7 @@ def _read_shard(shard: Path) -> _CachedShard:
             return cached
     conversations = read_json_file(shard)
     if not isinstance(conversations, list):
-        message = f"cannot read the conversations in {shard}"
+        message = f"cannot read the conversations in {str(shard)!r}"
         warnings.warn(message, UserWarning, stacklevel=2)
         return _CachedShard((), {})
     items: list[tuple[str, JsonObject]] = []
@@ -240,7 +241,7 @@ def _read_shard(shard: Path) -> _CachedShard:
             continue
         conversation_id = conversation.get("id") or conversation.get("conversation_id")
         if conversation_id:
-            cid = str(conversation_id)
+            cid = replace_surrogates(str(conversation_id))
             items.append((cid, conversation))
             by_id.setdefault(cid, conversation)
     result = _CachedShard(tuple(items), by_id)

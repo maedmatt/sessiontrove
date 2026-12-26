@@ -49,7 +49,7 @@ from sessiontrove.turns import (
 )
 
 _MAX_AMBIGUOUS_CANDIDATES = 10
-_HEADER_FIELD_MAX_CHARS = 500
+_HEADER_FIELD_MAX_CHARS = 200
 
 
 def run_show(
@@ -201,10 +201,12 @@ def run_show(
 def _print_within_limit(output: str, max_chars: int) -> int:
     """Print ``output``, or an error when even its shortest form is too long."""
     if 0 < max_chars < len(output):
+        # The output repeats the limit, so a longer number needs more room.
+        needed = len(output) + len(str(len(output)))
         return error_exit_code(
             UsageError(
                 f"--max-chars {max_chars} is too small for this session. "
-                f"Use at least {len(output)}, or 0 for no limit."
+                f"Use at least {needed}, or 0 for no limit."
             )
         )
     print(output)
@@ -291,13 +293,25 @@ def _show_timezone_label(target: IndexedSession, rendered: Sequence[Any]) -> str
 
 
 def _bound_header_field(value: str, max_chars: int) -> str:
-    """Clean one metadata value and shorten it so it fits in ``--max-chars``."""
-    value = sanitize_line(value)
-    if max_chars <= 0:
-        return value
-    limit = min(_HEADER_FIELD_MAX_CHARS, max(80, max_chars // 4))
-    bounded, _ = truncate_text(value, limit, hint="pass --max-chars 0")
-    return bounded
+    """Clean one header value for text output, shortened when a limit is set."""
+    limit = _HEADER_FIELD_MAX_CHARS if max_chars > 0 else 0
+    return truncate_text(sanitize_line(value), limit, hint="pass --max-chars 0")[0]
+
+
+def _bound_json_fields(fields: dict[str, Any]) -> dict[str, Any]:
+    """Shorten long metadata values and name them in ``shortened``.
+
+    Other values stay exactly as archived, so they can be used in a command. The
+    id is never shortened.
+    """
+    bounded = {
+        name: truncate_text(value, _HEADER_FIELD_MAX_CHARS, hint="pass --max-chars 0")
+        for name, value in fields.items()
+        if name != "id" and isinstance(value, str)
+    }
+    shortened = [name for name, (_, cut) in bounded.items() if cut]
+    result = fields | {name: value for name, (value, _) in bounded.items()}
+    return result | {"shortened": shortened} if shortened else result
 
 
 def _format_header(
@@ -421,9 +435,7 @@ def _build_json_payload(
     """Build the JSON payload for ``show --json``."""
     session_meta = session_json_fields(target, turns=total_turns)
     if max_chars > 0:
-        for name, value in session_meta.items():
-            if name != "id" and isinstance(value, str):
-                session_meta[name] = _bound_header_field(value, max_chars)
+        session_meta = _bound_json_fields(session_meta)
     payload: dict[str, Any] = {
         "archive": str(root),
         "session": session_meta,

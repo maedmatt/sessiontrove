@@ -168,7 +168,7 @@ def search_sessions(
     worker = partial(
         _search_batch,
         query=query,
-        ancestors=_find_ancestors(items, items if all_items is None else all_items),
+        originals=_find_originals(items, items if all_items is None else all_items),
         include_tools=include_tools,
         include_reasoning=include_reasoning,
         from_filter=from_filter,
@@ -215,46 +215,44 @@ def search_sessions(
     )
 
 
-def _find_ancestors(
+def _find_originals(
     items: Sequence[IndexedSession], all_items: Sequence[IndexedSession]
-) -> dict[str, tuple[IndexedSession, ...]]:
-    """Map each forked session to those of its ancestors that are searched too.
+) -> dict[str, IndexedSession]:
+    """Map each forked session to its nearest ancestor that is searched too.
 
-    Sessions that name each other as parent have no original, so they are left out.
+    A fork copies the records of its parent, so the nearest ancestor holds all of
+    them. Sessions that name each other as parent have no original.
     """
     by_key = {_session_key(item): item for item in all_items}
     searched = {_session_key(item) for item in items}
-    ancestors: dict[str, tuple[IndexedSession, ...]] = {}
+    originals: dict[str, IndexedSession] = {}
     for item in items:
         chain: list[str] = []
         current = item.parent_id
         while current in by_key and current not in chain:
             chain.append(current)
             current = by_key[current].parent_id
-        key = _session_key(item)
-        if chain and key not in chain:
-            ancestors[key] = tuple(by_key[name] for name in chain if name in searched)
-    return ancestors
+        nearest = next((key for key in chain if key in searched), None)
+        if nearest is not None and _session_key(item) not in chain:
+            originals[_session_key(item)] = by_key[nearest]
+    return originals
 
 
 def _find_shared_ids(
-    records: Sequence[Record],
-    ancestors: Sequence[IndexedSession],
-    harnesses: Mapping[str, Harness],
+    records: Sequence[Record], originals: Sequence[Record]
 ) -> frozenset[str]:
-    """Return ids of ``records`` that an ancestor holds with the same content."""
-    shared: set[str] = set()
-    for ancestor in ancestors:
-        originals = {
-            record.header.id: record
-            for record in parse_session_records(ancestor, harnesses) or ()
-        }
-        shared.update(
-            record.header.id
-            for record in records
-            if originals.get(record.header.id) == record
-        )
-    return frozenset(shared)
+    """Return the ids under which both sessions hold exactly the same records."""
+    own = _group_by_id(records)
+    other = _group_by_id(originals)
+    return frozenset(key for key, group in own.items() if other.get(key) == group)
+
+
+def _group_by_id(records: Sequence[Record]) -> dict[str, list[Record]]:
+    """Group ``records`` by record id, which a damaged file can repeat."""
+    groups: dict[str, list[Record]] = {}
+    for record in records:
+        groups.setdefault(record.header.id, []).append(record)
+    return groups
 
 
 def _merge_other_scopes(
@@ -285,7 +283,7 @@ def _search_batch(
     harnesses: Mapping[str, Harness],
     *,
     query: CompiledQuery,
-    ancestors: Mapping[str, tuple[IndexedSession, ...]],
+    originals: Mapping[str, IndexedSession],
     include_tools: bool,
     include_reasoning: bool,
     from_filter: tuple[Author, str | None] | None,
@@ -303,7 +301,7 @@ def _search_batch(
             item,
             harnesses,
             query=query,
-            ancestors=ancestors.get(_session_key(item), ()),
+            original=originals.get(_session_key(item)),
             include_tools=include_tools,
             include_reasoning=include_reasoning,
             from_filter=from_filter,
@@ -345,7 +343,7 @@ def _search_one_session(
     harnesses: Mapping[str, Harness],
     *,
     query: CompiledQuery,
-    ancestors: Sequence[IndexedSession],
+    original: IndexedSession | None,
     include_tools: bool,
     include_reasoning: bool,
     from_filter: tuple[Author, str | None] | None,
@@ -358,7 +356,8 @@ def _search_one_session(
         records = parse_session_records(item, harnesses)
         if records is None:
             return None
-        shared = _find_shared_ids(records, ancestors, harnesses)
+        copied = parse_session_records(original, harnesses) if original else None
+        shared = _find_shared_ids(records, copied or ())
         turns = group_turns(records)
         session_hits = _search_turns(
             item,

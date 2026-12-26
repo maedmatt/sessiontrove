@@ -167,11 +167,11 @@ def _normalize_dir(path: str) -> str:
 
 def _matches_path_prefix(cwd: str | None, targets: frozenset[str]) -> bool:
     """Return whether ``cwd`` equals or lies inside any directory in ``targets``."""
-    if not cwd:
+    # No real path contains a null character, but an archived one can.
+    if not cwd or "\0" in cwd:
         return False
     candidates = [_normalize_dir(cwd)]
-    # An archived directory can hold characters that no real path has.
-    with contextlib.suppress(OSError, ValueError):
+    with contextlib.suppress(OSError):
         candidates.append(_normalize_dir(os.path.realpath(cwd)))
     for candidate in candidates:
         for target in targets:

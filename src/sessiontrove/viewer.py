@@ -136,7 +136,8 @@ class _Handler(BaseHTTPRequestHandler):
             elif url.path.startswith("/static/"):
                 self._send_static(url.path.removeprefix("/static/"))
             elif url.path == "/api/sessions":
-                self._send_json(self._viewer.sessions())
+                body = _encode_payload(self._viewer.sessions())
+                self._send(200, "application/json", body)
             elif url.path == "/api/session":
                 self._send_session(query.get("id", [""])[0])
             elif url.path == "/api/asset":
@@ -185,13 +186,14 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             parsed = harness.parse(session)
             payload = to_json(replace(parsed, id=session_id))
+            body = _encode_payload(payload)
         except OSError:
             self._send_not_found()
             return
         except Exception:
             self._send(500, "text/plain; charset=utf-8", b"failed to parse session")
             return
-        self._send_json(payload)
+        self._send(200, "application/json", body)
 
     def _send_asset(self, session_id: str, filename: str) -> None:
         entry = self._viewer.lookup(session_id)
@@ -232,9 +234,6 @@ class _Handler(BaseHTTPRequestHandler):
             return
         data = files("sessiontrove").joinpath("static", name).read_bytes()
         self._send(200, content_type, data)
-
-    def _send_json(self, payload: dict[str, Any] | list[dict[str, Any]]) -> None:
-        self._send(200, "application/json", encode_json(payload, indent=None).encode())
 
     def _send_not_found(self) -> None:
         self._send(404, "text/plain; charset=utf-8", b"not found")
@@ -280,6 +279,11 @@ def _send_bytes(sender: _ByteSender, data: bytes | memoryview) -> None:
         offset += sent
         retries = 0
         backoff_s = _ENOBUFS_BACKOFF_S
+
+
+def _encode_payload(payload: dict[str, Any] | list[dict[str, Any]]) -> bytes:
+    """Encode ``payload`` as the body of a JSON response."""
+    return encode_json(payload, indent=None).encode()
 
 
 def _content_disposition(asset: Asset) -> str:
