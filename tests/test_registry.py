@@ -56,7 +56,17 @@ def test_loads_the_harness_of_every_module_in_name_order() -> None:
     names = [harness.name for harness in load_harnesses()]
 
     assert names == sorted(names)
-    assert {"claude-code", "codex", "omp", "openclaw", "pi"} <= set(names)
+    assert {
+        "amp",
+        "antigravity-cli",
+        "claude-code",
+        "codex",
+        "grok",
+        "omp",
+        "openclaw",
+        "opencode",
+        "pi",
+    } <= set(names)
 
 
 def test_new_module_file_adds_a_harness(add_module: Callable[[str, str], None]) -> None:

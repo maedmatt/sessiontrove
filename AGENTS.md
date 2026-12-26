@@ -7,7 +7,11 @@ Sessiontrove copies the session files of coding-agent harnesses into a private a
 - `src/sessiontrove/harness.py`: the `Harness` interface and the `Host` and `Source` dataclasses.
 - `src/sessiontrove/harnesses/`: one module per harness. Each module defines `HARNESS`.
 - `src/sessiontrove/registry.py`: loads every module in `harnesses/`.
-- `src/sessiontrove/archive.py`: copies the files that the harnesses name.
+- `src/sessiontrove/archive.py`: `archive()`, `ArchiveReport`, `Failure`, source collection, and destination checks.
+- `src/sessiontrove/source_files.py`: pattern matching and file listing for a `Source`.
+- `src/sessiontrove/file_copy.py`: `ArchiveWriter`, change detection, temporary files, byte copy, and `.previous` backups.
+- `src/sessiontrove/sqlite_snapshot.py`: SQLite snapshot creation and data-loss comparison.
+- `src/sessiontrove/mtime.py`: measuring and comparing the archive filesystem time step.
 - `src/sessiontrove/cli.py`: the `sessiontrove` command.
 - `tests/test_<module>.py`: one test file per module. Shared builders are in `tests/conftest.py`.
 

@@ -1,6 +1,6 @@
 # Sessiontrove
 
-Sessiontrove copies local coding-agent conversations into one private archive. It keeps each agent's raw format, updates changed files, and never deletes an archived file when the original disappears.
+Sessiontrove copies local coding-agent conversations into one private archive. It keeps each agent's raw format, updates changed files, never deletes an archived file when the original disappears, and keeps the previous archived copy under `.previous` whenever a replacement file is shorter or a SQLite snapshot loses a table or row.
 
 It does not upload, parse, or normalize conversations. 
 
@@ -31,14 +31,17 @@ The machine name creates a stable top-level directory, such as `agent-sessions/m
 
 | Agent | Session data |
 | --- | --- |
+| Amp | `threads/*.json` and `history.jsonl` under `~/.local/share/amp` (or `$XDG_DATA_HOME/amp` on Linux) |
 | Antigravity CLI | Conversation databases, `brain` transcripts and step outputs, annotations, and `history.jsonl` under `~/.gemini/antigravity-cli` |
 | Claude Code | Project transcripts with their `tool-results`, and `history.jsonl`, under `$CLAUDE_CONFIG_DIR` or `~/.claude` |
 | Codex | `sessions`, `archived_sessions`, `history.jsonl`, and the thread-name index `session_index.jsonl` under `$CODEX_HOME` or `~/.codex` |
+| Grok | `sessions`, `agent-host/sessions` databases and metadata, `agent-host/projects/*/agent-transcripts`, and `projects/*/agent-tools` under `$GROK_HOME` or `~/.grok` |
 | Oh My Pi (OMP) | `sessions` and referenced media `blobs` under `$PI_CODING_AGENT_DIR` or `~/.omp/agent` |
 | OpenClaw | Every agent's `sessions` directory under `$OPENCLAW_STATE_DIR/agents` or `~/.openclaw/agents` |
+| OpenCode | `opencode.db` and legacy JSON files under `storage`, in `$XDG_DATA_HOME/opencode` or `~/.local/share/opencode` |
 | Pi | `sessions` under `$PI_CODING_AGENT_DIR` or `~/.pi/agent` |
 
-Claude and Codex history files hold long-lived user prompts; project and rollout files hold the full transcripts. Codex compresses finished rollouts to `.jsonl.zst`, and both forms are archived. Antigravity CLI keeps each conversation in a SQLite database, which is copied as a consistent snapshot even while the CLI is running. Pi and OMP read the same `PI_CODING_AGENT_DIR` and `PI_CODING_AGENT_SESSION_DIR` variables; if you set one, both tools share that directory and it is archived for both. OpenClaw archives include its session index, transcripts, reset and deleted sessions, trajectories, caches, and migration or repair artifacts. Temporary and lock files are skipped.
+Claude, Codex, and Amp history files hold long-lived user prompts; project, thread, and rollout files hold the full transcripts. Codex compresses finished rollouts to `.jsonl.zst`, and both forms are archived. Antigravity CLI, Grok, and OpenCode keep conversations in SQLite databases, which are copied as consistent snapshots even while the agent is running. Note that `opencode.db` also contains `account` and `credential` tables, so treat an archive containing OpenCode data as holding credentials as well as conversations. Before replacing an archived copy, Sessiontrove moves the old copy into `<archive>/<machine>/<agent>/.previous` whenever a plain file shrinks or a SQLite snapshot drops a table or a row's primary key (skipping virtual and shadow tables). Pi and OMP read the same `PI_CODING_AGENT_DIR` and `PI_CODING_AGENT_SESSION_DIR` variables; if you set one, both tools share that directory and it is archived for both. OpenClaw archives include its session index, transcripts, reset and deleted sessions, trajectories, caches, and migration or repair artifacts. Grok skips its `session_search.sqlite` index, and Amp skips `secrets.json`. Temporary and lock files are skipped.
 
 ### Keep Claude Code transcripts
 
