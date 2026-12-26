@@ -12,6 +12,7 @@ import errno
 import json
 import math
 import os
+import stat
 import threading
 import time
 import webbrowser
@@ -59,6 +60,7 @@ class ViewerServer(ThreadingHTTPServer):
     def __init__(self, root: Path, port: int = 0) -> None:
         super().__init__(("127.0.0.1", port), _Handler)
         self.root = Path(root)
+        self._real_root = Path(os.path.realpath(self.root))
         self._harnesses = load_harnesses()
         self._sessions: dict[str, tuple[Harness, Session]] = {}
         self._lock = threading.Lock()
@@ -101,6 +103,19 @@ class ViewerServer(ThreadingHTTPServer):
             self.sessions()
         with self._lock:
             return self._sessions.get(session_id)
+
+    def is_inside_archive(self, path: Path) -> bool:
+        """Return whether ``path`` is a regular file whose real path lies in root."""
+        try:
+            status = os.lstat(path)
+        except OSError:
+            return False
+        if not stat.S_ISREG(status.st_mode):
+            return False
+        real_path = Path(os.path.realpath(path))
+        return real_path != self._real_root and real_path.is_relative_to(
+            self._real_root
+        )
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -164,7 +179,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_not_found()
             return
         harness, session = entry
-        if session.path.is_symlink() or not session.path.is_file():
+        if not self._viewer.is_inside_archive(session.path):
             self._send_not_found()
             return
         try:
@@ -184,8 +199,11 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_not_found()
             return
         harness, session = entry
+        if not self._viewer.is_inside_archive(session.path):
+            self._send_not_found()
+            return
         asset = harness.asset(session, filename)
-        if asset is None:
+        if asset is None or not self._viewer.is_inside_archive(asset.path):
             self._send_not_found()
             return
         try:

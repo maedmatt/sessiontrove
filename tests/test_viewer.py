@@ -715,3 +715,71 @@ def test_viewer_rejects_foreign_host_and_origin_on_every_route(tmp_path: Path) -
                 assert b"Private Title" not in body
                 assert b"secret prompt" not in body
                 assert image not in body
+
+
+def test_viewer_refuses_ancestor_directory_swapped_for_symlink_after_scan(
+    tmp_path: Path,
+) -> None:
+    """Swapping a cached parent directory for an outside symlink gets 404."""
+    archive_root = tmp_path / "archive"
+    inside_export = archive_root / "export"
+    outside_export = tmp_path / "outside-export"
+    for directory, marker in (
+        (inside_export, "inside-marker"),
+        (outside_export, "outside-secret"),
+    ):
+        directory.mkdir(parents=True)
+        (directory / "file-image.dat").write_bytes(
+            b"\x89PNG\r\n\x1a\n" + marker.encode()
+        )
+        (directory / "conversations-000.json").write_text(
+            json.dumps(
+                [
+                    {
+                        "id": "chat-1",
+                        "title": marker,
+                        "mapping": {
+                            "u1": {
+                                "id": "u1",
+                                "message": {
+                                    "author": {"role": "user"},
+                                    "content": {
+                                        "parts": [
+                                            {
+                                                "content_type": "image_asset_pointer",
+                                                "asset_pointer": (
+                                                    "file-service://file-image"
+                                                ),
+                                            },
+                                            marker,
+                                        ]
+                                    },
+                                },
+                            }
+                        },
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+    with run_server(archive_root) as server:
+        status, _, body = get(server, "/api/sessions")
+        assert status == 200
+        session_id = json.loads(body)[0]["id"]
+
+        inside_export.rename(archive_root / "export-old")
+        inside_export.symlink_to(outside_export, target_is_directory=True)
+
+        session_status, _, session_body = get(
+            server, f"/api/session?id={quote(session_id, safe='')}"
+        )
+        asset_status, _, asset_body = get(
+            server,
+            f"/api/asset?session={quote(session_id, safe='')}&file=file-image.dat",
+        )
+
+    assert session_status == 404
+    assert b"outside-secret" not in session_body
+    assert asset_status == 404
+    assert b"outside-secret" not in asset_body
