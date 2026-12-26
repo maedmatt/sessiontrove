@@ -56,6 +56,11 @@ from sessiontrove.records import (
 # uncompressed file as a prefix.
 _ROLLOUT_PATTERNS = ("*.jsonl", "*.jsonl.zst")
 _ROLLOUT_SUFFIXES = (".jsonl", ".jsonl.zst")
+_OLDER_COPY_RECORD = CustomRecord(
+    header=RecordHeader(id="older-copy"),
+    custom_type="older copy",
+    raw="The newest archived copy of this session is damaged. This is the other copy.",
+)
 _ROLLOUT_DIRS = ("sessions", "archived_sessions")
 _SKIPPED_EVENTS = frozenset(
     {
@@ -122,14 +127,27 @@ class Codex(Harness):
         )
 
     def parse(self, session: Session) -> Transcript:
+        try:
+            return self._parse_rollout(session, session.path, [])
+        except OSError:
+            sibling = _find_sibling(session.path)
+            if sibling is None:
+                raise
+            return self._parse_rollout(session, sibling, [_OLDER_COPY_RECORD])
+
+    # Private methods.
+
+    def _parse_rollout(
+        self, session: Session, path: Path, records: list[Record]
+    ) -> Transcript:
+        """Return the transcript in ``path``, after the given first records."""
         session_id: str | None = None
         started: str | None = None
         cwd: str | None = None
         saw_meta = False
-        records: list[Record] = []
         tool_names: dict[Any, Any] = {}
         context = _TurnContext()
-        with _open_rollout(session.path) as handle:
+        with _open_rollout(path) as handle:
             for number, line, record in iter_json_lines(handle):
                 if record is None:
                     records.append(unreadable_line_record(number, line))
@@ -195,6 +213,14 @@ def _list_session_groups(store_dir: Path) -> list[list[Path]]:
     ]
 
 
+def _find_sibling(path: Path) -> Path | None:
+    """Return the other copy of a rollout, plain or compressed, if it is a file."""
+    plain_name = path.name.removesuffix(".zst")
+    name = plain_name if plain_name != path.name else f"{plain_name}.zst"
+    sibling = path.with_name(name)
+    return sibling if sibling.is_file() and not sibling.is_symlink() else None
+
+
 def _summarize_group(paths: Sequence[Path], titles: dict[str, str]) -> Session | None:
     """Return the session row of the first readable rollout in ``paths``."""
     for path in paths:
@@ -232,16 +258,20 @@ def _open_rollout(path: Path) -> Generator[TextIO]:
 
 
 def _summarize(path: Path, titles: dict[str, str]) -> Session | None:
-    """Return the session row of one rollout, or None when it is not a chat."""
+    """Return the session row of one rollout, or None for a subagent rollout.
+
+    Raises:
+      ValueError: The file does not start with a rollout header.
+    """
     with _open_rollout(path) as handle:
         header = next(iter_head_records(handle, 1), None)
         if header is None:
-            return None
+            raise ValueError(f"{path} has no rollout header")
         if isinstance(header, dict):
-            if header.get("type") != "session_meta":
-                return None
             payload = header.get("payload")
-            if not isinstance(payload, dict) or isinstance(payload.get("source"), dict):
+            if header.get("type") != "session_meta" or not isinstance(payload, dict):
+                raise ValueError(f"{path} has no rollout header")
+            if isinstance(payload.get("source"), dict):
                 return None
         else:
             header = {}

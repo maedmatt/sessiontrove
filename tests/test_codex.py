@@ -514,3 +514,38 @@ def test_parse_populates_title_from_session_index(tmp_path: Path) -> None:
 
     assert parsed_standalone.title == "Ship release"
     assert parsed_scanned.title == "Ship release"
+
+
+@pytest.mark.parametrize("damaged_lines", [[], ["{}"], [envelope("event_msg", {})]])
+def test_rollout_without_a_header_falls_back_to_its_sibling(
+    tmp_path: Path, damaged_lines: list
+) -> None:
+    """A newer copy that decompresses but holds no header is not preferred."""
+    path = tmp_path / "codex/sessions/rollout.jsonl"
+    write_lines(path, [META, user_message("readable copy")])
+    os.utime(path, (1_000, 1_000))
+    write_compressed_lines(path.with_name("rollout.jsonl.zst"), damaged_lines)
+
+    [session] = HARNESS.find_sessions(tmp_path / "codex")
+
+    assert session.path == path
+    assert session.preview == "readable copy"
+
+
+def test_rollout_with_a_truncated_tail_is_read_from_its_sibling(tmp_path: Path) -> None:
+    """The other copy is shown, and a first record says so."""
+    path = tmp_path / "codex/sessions/rollout.jsonl"
+    lines = [META, *(user_message(f"message {number}") for number in range(5_000))]
+    write_lines(path, lines)
+    os.utime(path, (1_000, 1_000))
+    compressed = path.with_name("rollout.jsonl.zst")
+    write_compressed_lines(compressed, lines)
+    compressed.write_bytes(compressed.read_bytes()[:-2])
+    [session] = HARNESS.find_sessions(tmp_path / "codex")
+    assert session.path == compressed
+
+    records = HARNESS.parse(session).records
+
+    assert len(records) == 5_001
+    assert isinstance(records[0], CustomRecord)
+    assert records[0].custom_type == "older copy"
