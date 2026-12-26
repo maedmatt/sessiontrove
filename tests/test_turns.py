@@ -1,0 +1,125 @@
+"""Tests for :mod:`sessiontrove.turns`."""
+
+from __future__ import annotations
+
+import pytest
+
+from sessiontrove.records import (
+    AssistantRecord,
+    ModelChangeRecord,
+    RecordHeader,
+    TextPart,
+    ToolResultRecord,
+    UserRecord,
+)
+from sessiontrove.turns import (
+    TurnRange,
+    count_turns,
+    group_turns,
+    parse_turn_range,
+    select_turns,
+)
+
+
+def _header(record_id: str) -> RecordHeader:
+    return RecordHeader(id=record_id)
+
+
+def _user(record_id: str, text: str) -> UserRecord:
+    return UserRecord(header=_header(record_id), parts=(TextPart(text=text),))
+
+
+def _assistant(record_id: str, text: str) -> AssistantRecord:
+    return AssistantRecord(header=_header(record_id), parts=(TextPart(text=text),))
+
+
+def test_group_turns_numbers_from_one_with_turn_zero_preamble() -> None:
+    """Records before the first user message form turn 0; user messages start 1..N."""
+    records = (
+        ModelChangeRecord(header=_header("m0"), model="gpt-5"),
+        _user("u1", "first"),
+        _assistant("a1", "reply 1"),
+        ToolResultRecord(header=_header("t1"), tool_name="bash"),
+        _user("u2", "second"),
+        _assistant("a2", "reply 2"),
+    )
+
+    turns = group_turns(records)
+
+    assert [turn.number for turn in turns] == [0, 1, 2]
+    assert [r.header.id for r in turns[0].records] == ["m0"]
+    assert [r.header.id for r in turns[1].records] == ["u1", "a1", "t1"]
+    assert [r.header.id for r in turns[2].records] == ["u2", "a2"]
+    assert count_turns(records) == 2
+
+
+def test_group_turns_without_preamble_starts_at_one() -> None:
+    """When a user message is first, turn 0 is omitted and turn 1 is first."""
+    records = (_user("u1", "hi"), _assistant("a1", "hello"))
+
+    turns = group_turns(records)
+
+    assert [turn.number for turn in turns] == [1]
+    assert count_turns(records) == 1
+
+
+def test_group_turns_empty_records_returns_empty() -> None:
+    """An empty transcript has no turns and turn count 0."""
+    assert group_turns(()) == ()
+    assert count_turns(()) == 0
+
+
+def test_group_turns_only_preamble_has_zero_user_turns() -> None:
+    """Records without any user message form turn 0 and count as 0 user turns."""
+    records = (ModelChangeRecord(header=_header("m0"), model="m"),)
+
+    turns = group_turns(records)
+
+    assert [turn.number for turn in turns] == [0]
+    assert count_turns(records) == 0
+
+
+@pytest.mark.parametrize(
+    ("spec", "expected"),
+    [
+        ("0", TurnRange(0, 0)),
+        ("12", TurnRange(12, 12)),
+        ("12-15", TurnRange(12, 15)),
+        ("12-", TurnRange(12, None)),
+        ("-5", TurnRange(None, 5)),
+        (" 3-7 ", TurnRange(3, 7)),
+    ],
+)
+def test_parse_turn_range_accepts_valid_specs(spec: str, expected: TurnRange) -> None:
+    """Single numbers, closed ranges, and open-ended ranges parse accurately."""
+    assert parse_turn_range(spec) == expected
+
+
+@pytest.mark.parametrize("spec", ["", "-", "abc", "15-12", "-1-3", "1-2-3"])
+def test_parse_turn_range_rejects_invalid_specs(spec: str) -> None:
+    """Malformed or inverted ranges raise ValueError with usage guidance."""
+    with pytest.raises(ValueError, match="--turns"):
+        parse_turn_range(spec)
+
+
+def test_select_turns_filters_inclusively() -> None:
+    """``select_turns`` returns turns inside the range, preserving order."""
+    records = (
+        ModelChangeRecord(header=_header("m0"), model="m"),
+        _user("u1", "one"),
+        _user("u2", "two"),
+        _user("u3", "three"),
+    )
+    turns = group_turns(records)
+
+    assert [t.number for t in select_turns(turns, parse_turn_range("1-2"))] == [1, 2]
+    assert [t.number for t in select_turns(turns, parse_turn_range("2-"))] == [2, 3]
+    assert [t.number for t in select_turns(turns, parse_turn_range("-1"))] == [0, 1]
+    assert [t.number for t in select_turns(turns, None)] == [0, 1, 2, 3]
+
+
+def test_turn_range_format_round_trips() -> None:
+    """Formatted ranges parse back to the same :class:`TurnRange`."""
+    for spec in ("12", "12-15", "12-", "-5"):
+        parsed = parse_turn_range(spec)
+        assert parsed.format() == spec
