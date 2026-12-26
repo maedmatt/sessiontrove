@@ -1,0 +1,251 @@
+"""Tests for :mod:`sessiontrove.turn_render` and :mod:`sessiontrove.cmd_show`."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from sessiontrove.cmd_show import run_show
+
+
+def _write_pi(
+    archive: Path,
+    filename: str,
+    *,
+    session_id: str,
+    started: str,
+    cwd: str,
+    records: list[dict[str, Any]],
+) -> None:
+    path = archive / "laptop/pi/sessions/proj" / filename
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        json.dumps(
+            {
+                "type": "session",
+                "version": 3,
+                "id": session_id,
+                "timestamp": started,
+                "cwd": cwd,
+            }
+        )
+    ]
+    lines.extend(json.dumps(record) for record in records)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _msg(
+    rec_id: str, parent: str | None, role: str, content: list[dict[str, Any]], **extra
+) -> dict[str, Any]:
+    return {
+        "type": "message",
+        "id": rec_id,
+        "parentId": parent,
+        "timestamp": "2026-12-18T10:00:00Z",
+        "message": {"role": role, "content": content, **extra},
+    }
+
+
+def test_show_hides_reasoning_and_tools_by_default_and_names_images(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Default ``show`` prints user/assistant text, names images, omits tools."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "s1.jsonl",
+        session_id="sess-abcd1234",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/repo",
+        records=[
+            _msg(
+                "m1",
+                None,
+                "user",
+                [
+                    {"type": "text", "text": "\x1b[31mLook at this\x1b[0m"},
+                    {
+                        "type": "image",
+                        "mimeType": "image/png",
+                        "data": "BASE64_SECRET_BYTES",
+                    },
+                ],
+            ),
+            _msg(
+                "m2",
+                "m1",
+                "assistant",
+                [
+                    {"type": "thinking", "thinking": "private chain of thought"},
+                    {"type": "text", "text": "Here is the answer."},
+                    {
+                        "type": "toolCall",
+                        "name": "read",
+                        "arguments": {"path": "x" * 1500},
+                    },
+                ],
+                model="test-model",
+            ),
+            _msg(
+                "m3",
+                "m2",
+                "toolResult",
+                [{"type": "text", "text": "y" * 1500}],
+                toolName="read",
+            ),
+        ],
+    )
+
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="abcd1234",
+            turns_spec=None,
+            include_tools=False,
+            include_reasoning=False,
+            full=False,
+            max_chars=20000,
+            as_json=False,
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "\x1b" not in out
+    assert "Look at this" in out
+    assert "[image: image/png]" in out
+    assert "BASE64_SECRET_BYTES" not in out
+    assert "private chain of thought" not in out
+    assert "Here is the answer." in out
+    assert "2 tool items omitted; pass --tools" in out
+
+    # With --tools and --reasoning, tool text is truncated to 1000 chars unless --full.
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="abcd1234",
+            turns_spec=None,
+            include_tools=True,
+            include_reasoning=True,
+            full=False,
+            max_chars=20000,
+            as_json=False,
+        )
+        == 0
+    )
+    tools_out = capsys.readouterr().out
+    assert "private chain of thought" in tools_out
+    assert "[tool call: read]" in tools_out
+    assert "[tool result: read]" in tools_out
+    assert "pass --full" in tools_out
+    assert "y" * 1500 not in tools_out
+
+    # With --full, the full 1500-char tool output is printed.
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="abcd1234",
+            turns_spec=None,
+            include_tools=True,
+            include_reasoning=False,
+            full=True,
+            max_chars=20000,
+            as_json=False,
+        )
+        == 0
+    )
+    full_out = capsys.readouterr().out
+    assert "y" * 1500 in full_out
+
+
+def test_show_bounds_output_at_turn_boundary_with_continuation_command(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``--max-chars`` stops cleanly at a turn boundary and prints ``Continue:``."""
+    archive = tmp_path / "arc"
+    records: list[dict[str, Any]] = []
+    parent: str | None = None
+    for turn in range(1, 6):
+        uid = f"u{turn}"
+        aid = f"a{turn}"
+        records.append(
+            _msg(
+                uid,
+                parent,
+                "user",
+                [{"type": "text", "text": f"turn {turn} " + "a" * 150}],
+            )
+        )
+        records.append(
+            _msg(
+                aid,
+                uid,
+                "assistant",
+                [{"type": "text", "text": f"reply {turn} " + "b" * 150}],
+            )
+        )
+        parent = aid
+    _write_pi(
+        archive,
+        "long.jsonl",
+        session_id="sess-feedbeef",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/repo",
+        records=records,
+    )
+
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="feedbeef",
+            turns_spec=None,
+            include_tools=False,
+            include_reasoning=False,
+            full=False,
+            max_chars=800,
+            as_json=True,
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["truncated"] is True
+    shown_turns = [t["turn"] for t in payload["turns"]]
+    assert shown_turns[0] == 1
+    assert len(shown_turns) < 5
+    next_turn = shown_turns[-1] + 1
+    assert f"--turns {next_turn}-" in payload["next"]
+    assert "--max-chars 800" in payload["next"]
+
+
+def test_show_ambiguous_id_lists_candidates_on_stderr(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Ambiguous session IDs fail with exit code 1 and list candidates."""
+    archive = tmp_path / "arc"
+    for prefix in ("alpha", "beta"):
+        _write_pi(
+            archive,
+            f"{prefix}.jsonl",
+            session_id=f"{prefix}-shared99",
+            started="2026-12-18T10:00:00Z",
+            cwd="/work/repo",
+            records=[_msg("m1", None, "user", [{"type": "text", "text": prefix}])],
+        )
+
+    code = run_show(
+        explicit_archive=archive,
+        session_query="shared99",
+        turns_spec=None,
+        include_tools=False,
+        include_reasoning=False,
+        full=False,
+        max_chars=20000,
+        as_json=False,
+    )
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "matches 2 sessions" in err
+    assert "a-shared99" in err
+    assert "Example: sessiontrove show" in err

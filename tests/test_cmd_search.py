@@ -1,0 +1,255 @@
+"""Tests for :mod:`sessiontrove.search_engine` and :mod:`sessiontrove.cmd_search`."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from sessiontrove.cmd_search import run_search
+from sessiontrove.search_engine import parse_search_query
+
+
+def _write_pi(
+    archive: Path,
+    filename: str,
+    *,
+    session_id: str,
+    started: str,
+    cwd: str,
+    records: list[dict[str, Any]],
+) -> None:
+    path = archive / "laptop/pi/sessions/proj" / filename
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        json.dumps(
+            {
+                "type": "session",
+                "version": 3,
+                "id": session_id,
+                "timestamp": started,
+                "cwd": cwd,
+            }
+        )
+    ]
+    lines.extend(json.dumps(record) for record in records)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _msg(
+    rec_id: str, parent: str | None, role: str, content: list[dict[str, Any]], **extra
+) -> dict[str, Any]:
+    return {
+        "type": "message",
+        "id": rec_id,
+        "parentId": parent,
+        "timestamp": "2026-12-18T10:00:00Z",
+        "message": {"role": role, "content": content, **extra},
+    }
+
+
+def test_parse_search_query_words_and_quoted_phrases() -> None:
+    """Quoted phrases stay intact while loose words split case-insensitively."""
+    assert parse_search_query('Retry "Rate Limit" retry') == ("retry", "rate limit")
+    assert parse_search_query("don't fail") == ("don't", "fail")
+
+    with pytest.raises(ValueError, match="must not be empty"):
+        parse_search_query('  ""  ')
+
+
+def test_search_matches_words_in_any_order_and_respects_tools_flag(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Default search covers messages; ``--tools`` adds tool calls and tool outputs."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "s1.jsonl",
+        session_id="sess-1111aaaa",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/repo",
+        records=[
+            _msg("m1", None, "user", [{"type": "text", "text": "check backoff"}]),
+            _msg(
+                "m2",
+                "m1",
+                "assistant",
+                [
+                    {"type": "text", "text": "The limit rate handler retries cleanly."},
+                    {
+                        "type": "toolCall",
+                        "name": "bash",
+                        "arguments": {"cmd": "pytest -k unicorn_token"},
+                    },
+                ],
+            ),
+            _msg(
+                "m3",
+                "m2",
+                "toolResult",
+                [{"type": "text", "text": "stdout: secret_tool_marker"}],
+                toolName="bash",
+            ),
+            _msg("m4", "m3", "user", [{"type": "text", "text": "rate limit phrase"}]),
+        ],
+    )
+
+    # Words in any order match turn 1 ("limit rate") and turn 2 ("rate limit").
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="rate limit",
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            include_tools=False,
+            as_json=True,
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert [(m["id"], m["turn"]) for m in payload["matches"]] == [
+        ("1111aaaa", 1),
+        ("1111aaaa", 2),
+    ]
+
+    # Quoted phrase only matches turn 2.
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text='"rate limit"',
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            include_tools=False,
+            as_json=True,
+        )
+        == 0
+    )
+    phrase_payload = json.loads(capsys.readouterr().out)
+    assert [(m["id"], m["turn"]) for m in phrase_payload["matches"]] == [
+        ("1111aaaa", 2)
+    ]
+
+    # Tool output does not match without --tools, and matches with --tools.
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="secret_tool_marker",
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            include_tools=False,
+            as_json=False,
+        )
+        == 0
+    )
+    no_match_out = capsys.readouterr().out
+    assert "No matches" in no_match_out
+    assert "--tools" in no_match_out
+    assert "fewer words" not in no_match_out
+
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="secret_tool_marker",
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            include_tools=True,
+            as_json=False,
+        )
+        == 0
+    )
+    tool_out = capsys.readouterr().out
+    assert "1111aaaa  t1  pi" in tool_out
+    assert (
+        f"Next: sessiontrove show 1111aaaa --turns 1 --tools --archive {archive}"
+        in (tool_out)
+    )
+
+
+def test_search_no_match_only_prints_applicable_suggestions(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No-match guidance names only the hints that apply to the actual query."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "s1.jsonl",
+        session_id="sess-2222bbbb",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/repo",
+        records=[_msg("m1", None, "user", [{"type": "text", "text": "hello world"}])],
+    )
+
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="alpha beta",
+            agents=("pi",),
+            project=None,
+            since=None,
+            limit=20,
+            include_tools=True,
+            as_json=False,
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "try fewer words" in out
+    assert "--agent" in out
+    assert "--tools" not in out
+
+
+def test_search_parallel_pool_path_returns_newest_first(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Searching >= 16 sessions runs the process pool and preserves newest-first."""
+    archive = tmp_path / "arc"
+    for index in range(18):
+        _write_pi(
+            archive,
+            f"s{index:02d}.jsonl",
+            session_id=f"sess-000000{index:02d}",
+            started=f"2026-12-{index + 1:02d}T10:00:00Z",
+            cwd="/work/repo",
+            records=[
+                _msg(
+                    "m1",
+                    None,
+                    "user",
+                    [{"type": "text", "text": f"parallel needle {index}"}],
+                )
+            ],
+        )
+
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="parallel needle",
+            agents=(),
+            project=None,
+            since=None,
+            limit=5,
+            include_tools=False,
+            as_json=True,
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["searched_sessions"] == 18
+    assert payload["total_matches"] == 18
+    assert [m["id"] for m in payload["matches"]] == [
+        "00000017",
+        "00000016",
+        "00000015",
+        "00000014",
+        "00000013",
+    ]
