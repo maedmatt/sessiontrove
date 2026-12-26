@@ -259,3 +259,27 @@ def test_harness_name_is_a_single_safe_directory_name(
 
     with pytest.raises(ValueError, match="harness name '../escape' must start"):
         archive(tmp_path / "archive", machine, harnesses)
+
+
+def test_noop_archive_run_updates_machine_dir_mtime(
+    tmp_path: Path,
+    machine: str,
+    write: Callable[..., None],
+    make_harness: Callable[..., Harness],
+) -> None:
+    """An archive run that copies nothing still updates the machine directory mtime."""
+    session = tmp_path / "source/session.jsonl"
+    write(session, "conversation")
+    harnesses = (make_harness("pi", _jsonl_source(session.parent)),)
+    destination = tmp_path / "archive"
+
+    first = archive(destination, machine, harnesses)
+    assert first.num_copied == {"pi": 1}
+
+    old_time = 1_700_000_000.0
+    os.utime(first.machine_dir, (old_time, old_time))
+    assert os.stat(first.machine_dir).st_mtime == pytest.approx(old_time)
+
+    second = archive(destination, machine, harnesses)
+    assert second.num_copied == {"pi": 0}
+    assert os.stat(second.machine_dir).st_mtime > old_time + 1000
