@@ -17,7 +17,7 @@ from sessiontrove.record_match import (
     tool_call_text,
     tool_result_text,
 )
-from sessiontrove.records import Author, Record
+from sessiontrove.records import Author, Record, UnknownRecord
 from sessiontrove.search_query import (
     CompiledQuery,
     build_query_snippet,
@@ -244,9 +244,10 @@ def _find_originals(
 def _read_original(
     originals: Sequence[IndexedSession], harnesses: Mapping[str, Harness]
 ) -> Sequence[Record]:
-    """Return the records of the first of ``originals`` that has any."""
+    """Return the records of the first of ``originals`` with a readable one."""
     for original in originals:
-        if records := parse_session_records(original, harnesses):
+        records = parse_session_records(original, harnesses) or ()
+        if not all(isinstance(record, UnknownRecord) for record in records):
             return records
     return ()
 

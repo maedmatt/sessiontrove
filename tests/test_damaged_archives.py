@@ -360,3 +360,28 @@ def test_impossible_directory_does_not_decide_how_a_project_is_matched(
     _write_pi(tmp_path, "good-folder", _user("hi"), cwd="/work/repo-sibling")
     listed = _run_json(capsys, "list", "--project", "repo", "--archive", str(tmp_path))
     assert [item["cwd"] for item in listed["sessions"]] == ["/work/repo-sibling"]
+
+
+def test_search_looks_past_a_fork_with_only_unreadable_lines(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A partial line in the middle fork does not repeat the old prompt."""
+    _write_pi(tmp_path, "original-1", _user("policy"))
+    _write_pi(tmp_path, "middle-22", parentSession="original-1")
+    _write_pi(tmp_path, "newest-33", _user("policy"), parentSession="middle-22")
+    [middle] = tmp_path.rglob("*middle-22*.jsonl")
+    with middle.open("a") as handle:
+        handle.write('{"type": "message", "id"')
+    found = _run_json(capsys, "search", "policy", "--archive", str(tmp_path))
+    assert found["total"] == 1
+
+
+def test_impossible_directory_is_not_suggested_as_another_folder(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The hint about other folders counts only directories that can match."""
+    _write_pi(tmp_path, "bad-folder", _user("hi"), cwd="/work/repo/x\0bad")
+    _write_pi(tmp_path, "good-folder", _user("hi"), cwd="/work/repo")
+    assert main(["list", "--project", "repo", "--archive", str(tmp_path)]) == 0
+    output = capsys.readouterr()
+    assert "*repo*" not in output.out + output.err
