@@ -101,6 +101,16 @@ def format_cli_command(
     return " ".join(shlex.quote(token) for token in tokens)
 
 
+def format_tool_arguments(arguments: Any) -> str:
+    """Format tool call arguments as plain text for searching or display."""
+    if isinstance(arguments, str):
+        return arguments
+    try:
+        return json.dumps(arguments, ensure_ascii=False)
+    except TypeError, ValueError:
+        return str(arguments)
+
+
 def encode_json(payload: Any, *, indent: int | None = 2) -> str:
     """Serialize ``payload`` as strict JSON, replacing non-finite floats with null."""
     try:

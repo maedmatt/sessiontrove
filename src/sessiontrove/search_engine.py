@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-import json
-import os
 import re
 from collections.abc import Mapping, Sequence
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
-from sessiontrove.archive_query import IndexedSession
+from sessiontrove.archive_query import map_session_batches
 from sessiontrove.authors import matches_author_filter
 from sessiontrove.harness import Harness
 from sessiontrove.records import (
@@ -22,16 +20,13 @@ from sessiontrove.records import (
     ToolResultRecord,
     UserRecord,
 )
-from sessiontrove.registry import load_harnesses
-from sessiontrove.text_format import build_snippet
+from sessiontrove.session_index import IndexedSession
+from sessiontrove.text_format import build_snippet, format_tool_arguments
 from sessiontrove.turns import group_turns
 
 _QUERY_TOKEN_RE = re.compile(r'"([^"]*)"|([^\s"]+)')
 _PARALLEL_THRESHOLD = 16
-_MAX_WORKERS = 6
 _SNIPPET_CHARS = 200
-
-_WORKER_HARNESSES: dict[str, Harness] = {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,47 +68,18 @@ def search_sessions(
     from_filter: tuple[Author, str | None] | None = None,
 ) -> list[SearchHit]:
     """Search ``items`` in order, fanning out across processes for large lists."""
-    if not items:
-        return []
-    if len(items) < _PARALLEL_THRESHOLD:
-        return _search_batch(
-            items,
-            harnesses,
-            terms=terms,
-            include_tools=include_tools,
-            from_filter=from_filter,
-        )
-    workers = min(_MAX_WORKERS, os.cpu_count() or 1)
-    chunk_size = max(1, (len(items) + workers * 4 - 1) // (workers * 4))
-    tasks = [
-        (tuple(items[i : i + chunk_size]), terms, include_tools, from_filter)
-        for i in range(0, len(items), chunk_size)
-    ]
-    hits: list[SearchHit] = []
-    with ProcessPoolExecutor(max_workers=workers) as pool:
-        for batch_hits in pool.map(_search_worker, tasks):
-            hits.extend(batch_hits)
-    return hits
-
-
-def _search_worker(
-    task: tuple[
-        tuple[IndexedSession, ...],
-        tuple[str, ...],
-        bool,
-        tuple[Author, str | None] | None,
-    ],
-) -> list[SearchHit]:
-    """Top-level worker function for parallel session search."""
-    items, terms, include_tools, from_filter = task
-    if not _WORKER_HARNESSES:
-        _WORKER_HARNESSES.update({h.name: h for h in load_harnesses()})
-    return _search_batch(
-        items,
-        _WORKER_HARNESSES,
+    worker = partial(
+        _search_batch,
         terms=terms,
         include_tools=include_tools,
         from_filter=from_filter,
+    )
+    return map_session_batches(
+        items,
+        harnesses,
+        worker,
+        parallel_threshold=_PARALLEL_THRESHOLD,
+        chunks_per_worker=4,
     )
 
 
@@ -265,7 +231,7 @@ def _join_assistant_with_tools(plain: str, parts: Sequence[Any]) -> str:
         if part.name:
             chunks.append(part.name)
         if part.arguments is not None:
-            chunks.append(_stringify_arguments(part.arguments))
+            chunks.append(format_tool_arguments(part.arguments))
     return "\n".join(chunks)
 
 
@@ -276,13 +242,3 @@ def _tool_result_text(record: ToolResultRecord) -> str:
     if body:
         chunks.append(body)
     return "\n".join(chunks)
-
-
-def _stringify_arguments(arguments: Any) -> str:
-    """Format tool call arguments as plain text for searching."""
-    if isinstance(arguments, str):
-        return arguments
-    try:
-        return json.dumps(arguments, ensure_ascii=False)
-    except TypeError, ValueError:
-        return str(arguments)

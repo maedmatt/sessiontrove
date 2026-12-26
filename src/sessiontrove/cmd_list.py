@@ -2,21 +2,19 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping, Sequence
-from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from sessiontrove.archive_query import (
-    IndexedSession,
     check_non_negative,
     emit_freshness_warning,
     error_exit_code,
-    load_filtered_archive,
+    map_session_batches,
 )
 from sessiontrove.authors import format_author_label
 from sessiontrove.harness import Harness
-from sessiontrove.registry import load_harnesses
+from sessiontrove.session_filters import load_filtered_archive
+from sessiontrove.session_index import IndexedSession
 from sessiontrove.text_format import (
     encode_json,
     format_cli_command,
@@ -26,10 +24,7 @@ from sessiontrove.text_format import (
 from sessiontrove.turns import count_turns
 
 _PARALLEL_THRESHOLD = 24
-_MAX_WORKERS = 6
 _PREVIEW_MAX_CHARS = 120
-
-_WORKER_HARNESSES: dict[str, Harness] = {}
 
 
 def run_list(
@@ -76,7 +71,9 @@ def run_list(
             has_filters=has_filters,
         )
     emit_freshness_warning(
-        loaded.root, loaded.indexed, explicit_archive=explicit_archive
+        loaded.root,
+        [item.session for item in loaded.indexed],
+        explicit_archive=explicit_archive,
     )
     return 0
 
@@ -85,27 +82,19 @@ def _count_turns_many(
     items: Sequence[IndexedSession], harnesses: Mapping[str, Harness]
 ) -> list[int | None]:
     """Count turns for each displayed session."""
-    if not items:
-        return []
-    if len(items) < _PARALLEL_THRESHOLD:
-        return [_count_one(item, harnesses) for item in items]
-    workers = min(_MAX_WORKERS, os.cpu_count() or 1)
-    chunk_size = max(1, (len(items) + workers * 2 - 1) // (workers * 2))
-    batches = [
-        tuple(items[i : i + chunk_size]) for i in range(0, len(items), chunk_size)
-    ]
-    counts: list[int | None] = []
-    with ProcessPoolExecutor(max_workers=workers) as pool:
-        for batch_counts in pool.map(_count_batch_worker, batches):
-            counts.extend(batch_counts)
-    return counts
+    return map_session_batches(
+        items,
+        harnesses,
+        _count_turns_batch,
+        parallel_threshold=_PARALLEL_THRESHOLD,
+    )
 
 
-def _count_batch_worker(batch: tuple[IndexedSession, ...]) -> list[int | None]:
-    """Worker entry point that counts turns for a batch of sessions."""
-    if not _WORKER_HARNESSES:
-        _WORKER_HARNESSES.update({h.name: h for h in load_harnesses()})
-    return [_count_one(item, _WORKER_HARNESSES) for item in batch]
+def _count_turns_batch(
+    items: Sequence[IndexedSession], harnesses: Mapping[str, Harness]
+) -> list[int | None]:
+    """Count turns for a batch of sessions."""
+    return [_count_one(item, harnesses) for item in items]
 
 
 def _count_one(item: IndexedSession, harnesses: Mapping[str, Harness]) -> int | None:

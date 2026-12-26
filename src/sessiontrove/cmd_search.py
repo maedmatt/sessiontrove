@@ -11,10 +11,9 @@ from sessiontrove.archive_query import (
     check_non_negative,
     emit_freshness_warning,
     error_exit_code,
-    load_filtered_archive,
-    parse_from_option,
 )
 from sessiontrove.search_engine import SearchHit, parse_search_query, search_sessions
+from sessiontrove.session_filters import load_filtered_archive, parse_from_option
 from sessiontrove.text_format import (
     encode_json,
     format_cli_command,
@@ -95,7 +94,9 @@ def run_search(
             next_cmd=next_cmd,
         )
     emit_freshness_warning(
-        loaded.root, loaded.indexed, explicit_archive=explicit_archive
+        loaded.root,
+        [item.session for item in loaded.indexed],
+        explicit_archive=explicit_archive,
     )
     return 0
 

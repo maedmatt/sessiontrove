@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -22,7 +21,12 @@ from sessiontrove.records import (
     ToolResultRecord,
     UserRecord,
 )
-from sessiontrove.text_format import sanitize_line, sanitize_multiline, truncate_text
+from sessiontrove.text_format import (
+    format_tool_arguments,
+    sanitize_line,
+    sanitize_multiline,
+    truncate_text,
+)
 from sessiontrove.turns import Turn
 
 TOOL_TEXT_LIMIT = 1000
@@ -260,12 +264,7 @@ def _format_tool_call(
     name = sanitize_line(part.name or "tool")
     if part.arguments is None:
         return f"[tool call: {name}]", {"type": "tool_call", "name": part.name}
-    raw_args = (
-        part.arguments
-        if isinstance(part.arguments, str)
-        else _safe_json_dumps(part.arguments)
-    )
-    cleaned = sanitize_multiline(raw_args)
+    cleaned = sanitize_multiline(format_tool_arguments(part.arguments))
     bounded, cut = truncate_text(cleaned, tool_limit)
     return (
         f"[tool call: {name}]\n{bounded}",
@@ -276,11 +275,3 @@ def _format_tool_call(
             "truncated": cut,
         },
     )
-
-
-def _safe_json_dumps(value: Any) -> str:
-    """Serialize ``value`` cleanly for tool argument display."""
-    try:
-        return json.dumps(value, ensure_ascii=False)
-    except TypeError, ValueError:
-        return str(value)

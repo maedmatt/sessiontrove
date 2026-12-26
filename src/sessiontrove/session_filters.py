@@ -1,0 +1,222 @@
+"""Session filtering by agent, project, activity time, and message author."""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from sessiontrove.archive_query import (
+    UsageError,
+    require_archive_dir,
+    resolve_archive_path,
+    validate_agent_names,
+)
+from sessiontrove.authors import matches_author_filter, parse_from_filter
+from sessiontrove.harness import Harness
+from sessiontrove.records import Author
+from sessiontrove.session_index import (
+    IndexedSession,
+    load_indexed_sessions,
+    parse_timestamp,
+)
+
+_DURATION_RE = re.compile(r"^(\d+)([smhdw])$", re.IGNORECASE)
+_DURATION_UNITS: dict[str, str] = {
+    "s": "seconds",
+    "m": "minutes",
+    "h": "hours",
+    "d": "days",
+    "w": "weeks",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class LoadedArchive:
+    """Archive scan and filter result shared by reading commands."""
+
+    root: Path
+    explicit_archive: Path | None
+    indexed: list[IndexedSession]
+    filtered: list[IndexedSession]
+    harnesses: dict[str, Harness]
+
+
+@dataclass(frozen=True, slots=True)
+class SessionFilter:
+    """Shared session filter options across ``list``, ``search``, and ``stats``."""
+
+    agents: tuple[str, ...] = ()
+    project: str | None = None
+    since: str | None = None
+    from_author: str | None = None
+
+    @property
+    def has_any(self) -> bool:
+        """Return whether at least one filter field is active."""
+        return bool(self.agents or self.project or self.since or self.from_author)
+
+    def active_flags(self) -> list[str]:
+        """Return the CLI flag names that are set on this filter."""
+        flags: list[str] = []
+        if self.agents:
+            flags.append("--agent")
+        if self.project is not None:
+            flags.append("--project")
+        if self.since is not None:
+            flags.append("--since")
+        if self.from_author is not None:
+            flags.append("--from")
+        return flags
+
+    def format_summary(self) -> str:
+        """Format active filters for a no-match line, or ``""`` when none."""
+        parts: list[str] = []
+        if self.agents:
+            parts.append(f"--agent {','.join(self.agents)}")
+        if self.project is not None:
+            parts.append(f"--project {self.project}")
+        if self.since is not None:
+            parts.append(f"--since {self.since}")
+        if self.from_author is not None:
+            parts.append(f"--from {self.from_author}")
+        return f" ({', '.join(parts)})" if parts else ""
+
+
+def parse_since(spec: str, *, now: datetime | None = None) -> datetime:
+    """Parse ``--since`` such as ``7d``, ``24h``, or ``2026-12-01`` into UTC."""
+    cleaned = spec.strip()
+    match = _DURATION_RE.fullmatch(cleaned)
+    if match:
+        amount = int(match.group(1))
+        if amount <= 0:
+            raise UsageError(
+                f"invalid --since duration {spec!r}: value must be positive. "
+                "Use e.g. 7d, 24h, or 2026-12-01."
+            )
+        unit = _DURATION_UNITS[match.group(2).lower()]
+        anchor = datetime.now(UTC) if now is None else now.astimezone(UTC)
+        return anchor - timedelta(**{unit: amount})
+    parsed = parse_timestamp(cleaned)
+    if parsed is None:
+        raise UsageError(
+            f"invalid --since value {spec!r}. "
+            "Use a duration like 7d or 24h, or a date like 2026-12-01."
+        )
+    return parsed
+
+
+def parse_from_option(value: str | None) -> tuple[Author, str | None] | None:
+    """Parse ``--from`` into ``(author, sender)`` or raise :class:`UsageError`."""
+    if value is None:
+        return None
+    try:
+        return parse_from_filter(value)
+    except ValueError as error:
+        raise UsageError(str(error)) from None
+
+
+def load_filtered_archive(
+    explicit_archive: Path | None,
+    *,
+    agents: Sequence[str] = (),
+    project: str | None = None,
+    since: str | None = None,
+    from_author: str | None = None,
+) -> LoadedArchive:
+    """Resolve, scan, and filter an archive for ``list``, ``search``, or ``stats``."""
+    root = require_archive_dir(resolve_archive_path(explicit_archive))
+    indexed, harnesses = load_indexed_sessions(root)
+    filtered = filter_sessions(
+        indexed,
+        agents=agents,
+        project=project,
+        since=since,
+        from_author=from_author,
+        known_agents=tuple(harnesses),
+    )
+    return LoadedArchive(
+        root=root,
+        explicit_archive=explicit_archive,
+        indexed=indexed,
+        filtered=filtered,
+        harnesses=harnesses,
+    )
+
+
+def filter_sessions(
+    indexed: Sequence[IndexedSession],
+    *,
+    agents: Sequence[str],
+    project: str | None,
+    since: str | None,
+    known_agents: Sequence[str],
+    from_author: str | None = None,
+    now: datetime | None = None,
+) -> list[IndexedSession]:
+    """Filter ``indexed`` sessions by agent, project, activity time, and author."""
+    agent_filter = validate_agent_names(agents, known_agents)
+    cutoff = parse_since(since, now=now) if since is not None else None
+    project_match = _build_project_matcher(project) if project is not None else None
+    parsed_from = parse_from_option(from_author)
+    result: list[IndexedSession] = []
+    for item in indexed:
+        if agent_filter is not None and item.session.agent not in agent_filter:
+            continue
+        activity = item.activity_at
+        if cutoff is not None and (activity is None or activity < cutoff):
+            continue
+        if project_match is not None and not project_match(item.session.cwd):
+            continue
+        if parsed_from is not None and not matches_author_filter(
+            item.session.author, item.session.sender, parsed_from[0], parsed_from[1]
+        ):
+            continue
+        result.append(item)
+    return result
+
+
+def _build_project_matcher(project: str) -> Callable[[str | None], bool]:
+    """Return a matcher for ``--project`` (resolved path prefix or text substring)."""
+    cleaned = project.strip()
+    if not cleaned:
+        raise UsageError("--project must not be empty.")
+    expanded = os.path.expanduser(cleaned)
+    is_path_like = (
+        cleaned in (".", "..")
+        or cleaned.startswith(("./", "../", "~/", "~", "/"))
+        or (os.sep in cleaned and Path(expanded).exists())
+    )
+    if is_path_like:
+        targets = frozenset(
+            {
+                _normalize_dir(os.path.abspath(expanded)),
+                _normalize_dir(os.path.realpath(expanded)),
+            }
+        )
+        return lambda cwd: _matches_path_prefix(cwd, targets)
+    needle = cleaned.lower()
+    return lambda cwd: cwd is not None and needle in cwd.lower()
+
+
+def _normalize_dir(path: str) -> str:
+    """Remove trailing slashes except for the filesystem root."""
+    stripped = path.rstrip("/")
+    return stripped or "/"
+
+
+def _matches_path_prefix(cwd: str | None, targets: frozenset[str]) -> bool:
+    """Return whether ``cwd`` equals or lies inside any directory in ``targets``."""
+    if not cwd:
+        return False
+    candidates = (_normalize_dir(cwd), _normalize_dir(os.path.realpath(cwd)))
+    for candidate in candidates:
+        for target in targets:
+            if target == "/" or candidate == target:
+                return True
+            if candidate.startswith(f"{target}/"):
+                return True
+    return False

@@ -13,6 +13,7 @@ from sessiontrove.archive_query import (
     UsageError,
     error_exit_code,
     resolve_archive_path,
+    validate_agent_names,
 )
 from sessiontrove.harness import Harness, check_directory_name
 from sessiontrove.registry import load_harnesses
@@ -82,16 +83,11 @@ def _select_agents(
     harnesses: tuple[Harness, ...], names: Sequence[str]
 ) -> tuple[Harness, ...]:
     """Select harnesses by ``--agent`` name, raising :class:`UsageError` on unknown."""
-    if not names:
-        return harnesses
     known = {harness.name: harness for harness in harnesses}
-    unknown = sorted(set(names) - set(known))
-    if unknown:
-        available = ", ".join(sorted(known))
-        raise UsageError(
-            f"unknown agent: {', '.join(unknown)}. Available agents: {available}."
-        )
-    return tuple(known[name] for name in sorted(set(names)))
+    selected = validate_agent_names(names, tuple(known))
+    if selected is None:
+        return harnesses
+    return tuple(known[name] for name in sorted(selected))
 
 
 def _print_text_report(report: ArchiveReport, *, dry_run: bool) -> int:
