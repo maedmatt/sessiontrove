@@ -26,6 +26,7 @@ _CONTROL_RE = re.compile(
 )
 
 _WHITESPACE_RE = re.compile(r"\s+")
+DEFAULT_MAX_CHARS = 20000
 
 
 def sanitize_multiline(text: str) -> str:

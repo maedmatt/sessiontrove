@@ -1,158 +1,152 @@
-"""Sessiontrove command-line interface."""
+"""Sessiontrove command-line entry point.
+
+Fast paths (no arguments, ``--version``, and ``--skill``) run before loading
+``tyro`` or any command module so startup stays well under 0.1 seconds. Each
+subcommand imports only its own module through :func:`importlib.import_module`.
+"""
 
 from __future__ import annotations
 
-import argparse
-import signal
-import socket
+import importlib
+import os
 import sys
+from collections.abc import Sequence
 from importlib.metadata import version
 from pathlib import Path
+from typing import Any
 
-from sessiontrove.archive import ArchiveReport, archive
-from sessiontrove.harness import check_directory_name
-from sessiontrove.registry import load_harnesses, select_harnesses
-from sessiontrove.viewer import serve
+OVERVIEW_TEXT = """\
+sessiontrove: archive, search, and read local coding-agent sessions.
+
+Commands:
+  archive      Copy new and changed sessions into the archive
+  list         List recent archived sessions, newest first
+  search TEXT  Search sessions and print matching turns with snippets
+  show ID      Show the conversation of one session
+  view         Browse the archive read-only in the web viewer
+
+Options:
+  --skill      Print agent instructions for using sessiontrove
+  --version    Print the installed version
+  --help       Show full command-line help
+
+Run 'sessiontrove --skill' for agent instructions, or
+'sessiontrove <command> --help' for command options."""
 
 
-def main(argv: list[str] | None = None) -> int:
+def read_skill_text() -> str:
+    """Return the packaged agent skill instructions shipped with sessiontrove."""
+    return Path(__file__).with_name("skill.md").read_text(encoding="utf-8")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
     """Parse the command line, run the chosen command, and return the exit code."""
-    parser = argparse.ArgumentParser(
-        prog="sessiontrove",
-        description="Archive and view local coding-agent sessions.",
-    )
-    parser.add_argument(
-        "--version", action="version", version=f"%(prog)s {version('sessiontrove')}"
-    )
-    commands = parser.add_subparsers(dest="command", required=True)
-
-    archiver = commands.add_parser(
-        "archive",
-        help="copy new and changed sessions into the archive",
-        description="Copy new and changed sessions without changing the originals.",
-    )
-    archiver.add_argument(
-        "destination", type=Path, help="private shared archive directory"
-    )
-    archiver.add_argument(
-        "--machine",
-        help="directory name for this machine in the archive (default: the hostname)",
-    )
-    archiver.add_argument(
-        "--harness",
-        action="append",
-        dest="harness_names",
-        metavar="NAME",
-        help="archive only this harness; repeat for several (default: all)",
-    )
-    archiver.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="count the files a run would copy, and write nothing",
-    )
-
-    viewer = commands.add_parser(
-        "view", help="browse an archive read-only in the browser"
-    )
-    viewer.add_argument("archive", type=Path, help="archive directory to view")
-    viewer.add_argument(
-        "--port", type=int, default=0, help="port on 127.0.0.1 (default: automatic)"
-    )
-    viewer.add_argument(
-        "--no-browser", action="store_true", help="do not open the browser"
-    )
-
-    args = parser.parse_args(argv)
-    exit_on_termination_signals()
-    if args.command == "view":
-        return run_view(args.archive, args.port, open_browser=not args.no_browser)
-    return run_archive(
-        args.destination, args.machine, args.harness_names, dry_run=args.dry_run
-    )
-
-
-def run_archive(
-    destination: Path,
-    machine: str | None,
-    harness_names: list[str] | None,
-    *,
-    dry_run: bool = False,
-) -> int:
-    """Archive the selected harnesses, print the outcome, and return the exit code."""
+    args = list(sys.argv[1:] if argv is None else argv)
     try:
-        harnesses = select_harnesses(load_harnesses(), harness_names)
-        report = archive(
-            destination,
-            read_hostname() if machine is None else machine,
-            harnesses,
-            dry_run=dry_run,
+        code = _run(args)
+        sys.stdout.flush()
+        return code
+    except BrokenPipeError:
+        _silence_broken_pipe()
+        return 0
+
+
+def _run(args: list[str]) -> int:
+    """Handle fast-path flags or parse and dispatch one subcommand."""
+    if not args:
+        print(OVERVIEW_TEXT)
+        return 0
+    if args == ["--version"]:
+        print(f"sessiontrove {version('sessiontrove')}")
+        return 0
+    if args == ["--skill"]:
+        sys.stdout.write(read_skill_text())
+        return 0
+
+    commands_mod = importlib.import_module("sessiontrove.commands")
+    try:
+        command = commands_mod.parse_command(args)
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else 1
+    return _dispatch(command)
+
+
+def _dispatch(command: Any) -> int:
+    """Import only the chosen command module and execute ``command``."""
+    kind = type(command).__name__
+    if kind == "ArchiveCommand":
+        mod = importlib.import_module("sessiontrove.cmd_archive")
+        return int(
+            mod.run_archive(
+                explicit_archive=command.archive,
+                machine=command.machine,
+                harness_names=command.harness,
+                dry_run=command.dry_run,
+                as_json=command.json,
+            )
         )
-    except (OSError, ValueError) as error:
-        print(f"error: {error}", file=sys.stderr)
-        return 1
-    return print_report(report, dry_run=dry_run)
-
-
-def exit_on_termination_signals() -> None:
-    """Turn SIGTERM and SIGHUP into an exit that deletes temporary files."""
-
-    def exit_with_signal_code(signal_number: int, frame: object) -> None:
-        raise SystemExit(128 + signal_number)
-
-    for name in ("SIGTERM", "SIGHUP"):
-        if hasattr(signal, name):
-            signal.signal(getattr(signal, name), exit_with_signal_code)
-
-
-def read_hostname() -> str:
-    """Return the hostname without its domain, for use as the machine name."""
-    hostname = socket.gethostname().split(".")[0]
-    try:
-        check_directory_name("machine", hostname)
-    except ValueError:
-        raise ValueError(
-            f"the hostname {hostname!r} cannot be used as the machine name. "
-            "Pass a name with --machine."
-        ) from None
-    return hostname
-
-
-def print_report(report: ArchiveReport, *, dry_run: bool) -> int:
-    """Print one line per harness, then warnings and failures, and return the code."""
-    for warning in report.warnings:
-        print(f"warning: {warning}", file=sys.stderr)
-    for failure in report.failures:
-        subject = (
-            f"{failure.harness}: {failure.path}" if failure.path else failure.harness
+    if kind == "ListCommand":
+        mod = importlib.import_module("sessiontrove.cmd_list")
+        return int(
+            mod.run_list(
+                explicit_archive=command.archive,
+                agents=command.agent,
+                project=command.project,
+                since=command.since,
+                limit=command.limit,
+                as_json=command.json,
+            )
         )
-        print(f"error: {subject}: {failure.reason}", file=sys.stderr)
-    if not report.num_copied:
-        if not report.failures:
-            print("error: no supported session stores found", file=sys.stderr)
-        return 1
+    if kind == "SearchCommand":
+        mod = importlib.import_module("sessiontrove.cmd_search")
+        return int(
+            mod.run_search(
+                explicit_archive=command.archive,
+                text=command.text,
+                agents=command.agent,
+                project=command.project,
+                since=command.since,
+                limit=command.limit,
+                include_tools=command.tools,
+                as_json=command.json,
+            )
+        )
+    if kind == "ShowCommand":
+        mod = importlib.import_module("sessiontrove.cmd_show")
+        return int(
+            mod.run_show(
+                explicit_archive=command.archive,
+                session_query=command.id,
+                turns_spec=command.turns,
+                include_tools=command.tools,
+                include_reasoning=command.reasoning,
+                full=command.full,
+                max_chars=command.max_chars,
+                as_json=command.json,
+            )
+        )
+    if kind == "ViewCommand":
+        mod = importlib.import_module("sessiontrove.cmd_view")
+        return int(
+            mod.run_view(
+                explicit_archive=command.archive,
+                port=command.port,
+                no_browser=command.no_browser,
+            )
+        )
+    raise ValueError(f"unsupported command: {kind}")
 
-    print(f"archive: {report.machine_dir}")
-    outcome = "files to update" if dry_run else "files updated"
-    for name, count in sorted(report.num_copied.items()):
-        kept = report.num_previous_kept.get(name, 0)
-        line = f"{name}: {count} {outcome}"
-        if kept:
-            noun = "previous version" if kept == 1 else "previous versions"
-            line = f"{line}, {kept} {noun} kept"
-        print(line)
-    return 1 if report.failures else 0
 
-
-def run_view(root: Path, port: int, *, open_browser: bool) -> int:
-    """Serve the archive at ``root`` until interrupted and return the exit code."""
-    if not root.is_dir():
-        print(f"error: {root} is not a directory", file=sys.stderr)
-        return 1
+def _silence_broken_pipe() -> None:
+    """Redirect stdout to devnull so Python exits quietly after a closed pipe."""
     try:
-        return serve(root, port, open_browser=open_browser)
-    except (OSError, ValueError) as error:
-        print(f"error: {error}", file=sys.stderr)
-        return 1
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(devnull, sys.stdout.fileno())
+        finally:
+            os.close(devnull)
+    except OSError, ValueError:
+        pass
 
 
 if __name__ == "__main__":

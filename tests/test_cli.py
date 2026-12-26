@@ -3,15 +3,23 @@
 from __future__ import annotations
 
 import os
+import re
+import shlex
 import signal
+import subprocess
+import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from sessiontrove.cli import main
+from sessiontrove.cli import main, read_skill_text
+from sessiontrove.commands import SUBCOMMAND_DESCRIPTIONS, parse_command
 from sessiontrove.file_copy import ArchiveWriter
 from sessiontrove.harness import Harness, Source
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture
@@ -26,24 +34,123 @@ def session_harness(
     write(session, "conversation")
     source = Source(path=session.parent, target=Path("sessions"))
     monkeypatch.setattr(
-        "sessiontrove.cli.load_harnesses", lambda: (make_harness("pi", source),)
+        "sessiontrove.cmd_archive.load_harnesses",
+        lambda: (make_harness("pi", source),),
     )
     return session
+
+
+def test_bare_command_prints_overview_and_exits_zero(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Running ``sessiontrove`` with no arguments prints the overview and exits 0."""
+    assert main([]) == 0
+    out = capsys.readouterr().out
+    for name in ("archive", "list", "search", "show", "view", "--skill"):
+        assert name in out
+
+
+def test_version_flag_prints_version_and_exits_zero(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``--version`` prints the program name and version and exits 0."""
+    assert main(["--version"]) == 0
+    assert capsys.readouterr().out.startswith("sessiontrove ")
+
+
+def test_version_startup_stays_under_100ms() -> None:
+    """``sessiontrove --version`` finishes in under 0.1 seconds."""
+    executable = Path(sys.executable).with_name("sessiontrove")
+    command = (
+        [str(executable), "--version"]
+        if executable.is_file()
+        else [sys.executable, "-m", "sessiontrove.cli", "--version"]
+    )
+    # Warm the bytecode cache once, then measure.
+    subprocess.run(command, check=True, capture_output=True)
+    durations: list[float] = []
+    for _ in range(3):
+        start = time.perf_counter()
+        result = subprocess.run(command, check=True, capture_output=True, text=True)
+        durations.append(time.perf_counter() - start)
+        assert result.stdout.startswith("sessiontrove ")
+    assert min(durations) < 0.1
+
+
+def test_skill_flag_prints_bounded_skill_with_front_matter(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``--skill`` prints front matter and stays within 90 lines."""
+    assert main(["--skill"]) == 0
+    text = capsys.readouterr().out
+    assert text == read_skill_text()
+    assert text.startswith("---\nname: sessiontrove\ndescription:")
+    assert len(text.splitlines()) <= 90
+
+    pointer = (_REPO_ROOT / "skills/sessiontrove/SKILL.md").read_text(encoding="utf-8")
+    assert "sessiontrove --skill" in pointer
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--help"],
+        ["archive", "--help"],
+        ["list", "--help"],
+        ["search", "--help"],
+        ["show", "--help"],
+        ["view", "--help"],
+    ],
+)
+def test_progressive_help_exits_zero(
+    argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Each command exposes progressive ``--help`` and exits 0."""
+    assert main(argv) == 0
+    out = capsys.readouterr().out
+    assert "sessiontrove" in out
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["unknown-command"],
+        ["search"],
+        ["show"],
+        ["list", "--unknown-flag"],
+    ],
+)
+def test_wrong_usage_exits_with_code_two(argv: list[str]) -> None:
+    """Invalid subcommands, missing required args, or unknown flags exit 2."""
+    assert main(argv) == 2
 
 
 def test_archive_copies_sessions_and_reports_updates(
     tmp_path: Path, session_harness: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The command copies the sessions and prints one line per harness."""
+    """The archive command copies sessions and prints one line per harness."""
     destination = tmp_path / "archive"
 
-    assert main(["archive", str(destination), "--machine", "macbookpro-m4"]) == 0
-
+    assert (
+        main(["archive", "--archive", str(destination), "--machine", "macbookpro-m4"])
+        == 0
+    )
     assert capsys.readouterr().out == (
         f"archive: {destination}/macbookpro-m4\npi: 1 files updated\n"
     )
     archived = destination / "macbookpro-m4/pi/sessions/session.jsonl"
     assert archived.read_text() == "conversation"
+
+
+def test_archive_uses_env_var_when_flag_omitted(
+    tmp_path: Path, session_harness: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``SESSIONTROVE_ARCHIVE`` sets the archive path when ``--archive`` is omitted."""
+    destination = tmp_path / "env-archive"
+    monkeypatch.setenv("SESSIONTROVE_ARCHIVE", str(destination))
+
+    assert main(["archive", "--machine", "m"]) == 0
+    assert (destination / "m/pi/sessions/session.jsonl").is_file()
 
 
 def test_machine_defaults_to_the_hostname(
@@ -53,7 +160,7 @@ def test_machine_defaults_to_the_hostname(
     monkeypatch.setattr("socket.gethostname", lambda: "workstation.example.org")
     destination = tmp_path / "archive"
 
-    assert main(["archive", str(destination)]) == 0
+    assert main(["archive", "--archive", str(destination)]) == 0
     assert (destination / "workstation/pi/sessions/session.jsonl").is_file()
 
 
@@ -66,7 +173,7 @@ def test_unusable_hostname_asks_for_a_machine_name(
     """A hostname that is not a safe directory name fails with a hint."""
     monkeypatch.setattr("socket.gethostname", lambda: "my laptop")
 
-    assert main(["archive", str(tmp_path / "archive")]) == 1
+    assert main(["archive", "--archive", str(tmp_path / "archive")]) == 1
     assert "Pass a name with --machine" in capsys.readouterr().err
 
 
@@ -76,7 +183,10 @@ def test_dry_run_reports_and_writes_nothing(
     """``--dry-run`` prints the files to update and creates no archive."""
     destination = tmp_path / "archive"
 
-    assert main(["archive", str(destination), "--machine", "m", "--dry-run"]) == 0
+    assert (
+        main(["archive", "--archive", str(destination), "--machine", "m", "--dry-run"])
+        == 0
+    )
     assert "pi: 1 files to update\n" in capsys.readouterr().out
     assert not destination.exists()
 
@@ -85,7 +195,13 @@ def test_unknown_harness_filter_fails(
     tmp_path: Path, session_harness: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """``--harness`` with an unknown name exits with 1 and names the harnesses."""
-    arguments = ["archive", str(tmp_path / "archive"), "--harness", "cursor"]
+    arguments = [
+        "archive",
+        "--archive",
+        str(tmp_path / "archive"),
+        "--harness",
+        "cursor",
+    ]
 
     assert main(arguments) == 1
     assert capsys.readouterr().err == (
@@ -103,7 +219,9 @@ def test_failed_file_gives_exit_code_1_after_the_other_files(
     locked.write_text("conversation", encoding="utf-8")
     os.chmod(locked, 0o000)
 
-    assert main(["archive", str(tmp_path / "archive"), "--machine", "m"]) == 1
+    assert (
+        main(["archive", "--archive", str(tmp_path / "archive"), "--machine", "m"]) == 1
+    )
 
     captured = capsys.readouterr()
     assert captured.err == f"error: pi: {locked}: Permission denied\n"
@@ -119,7 +237,9 @@ def test_failures_alone_do_not_claim_that_no_sessions_exist(
     os.chmod(session_harness.parent.parent, 0o000)
 
     try:
-        code = main(["archive", str(tmp_path / "archive"), "--machine", "m"])
+        code = main(
+            ["archive", "--archive", str(tmp_path / "archive"), "--machine", "m"]
+        )
     finally:
         os.chmod(session_harness.parent.parent, 0o700)
 
@@ -135,19 +255,12 @@ def test_fails_when_no_harness_has_sessions(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The command exits with 1 and an error when nothing can be archived."""
-    monkeypatch.setattr("sessiontrove.cli.load_harnesses", lambda: ())
+    monkeypatch.setattr("sessiontrove.cmd_archive.load_harnesses", lambda: ())
 
-    assert main(["archive", str(tmp_path / "archive"), "--machine", "m"]) == 1
-    assert capsys.readouterr().err == "error: no supported session stores found\n"
-
-
-def test_version_flag_prints_the_version(capsys: pytest.CaptureFixture[str]) -> None:
-    """``--version`` prints the program name and a version number."""
-    with pytest.raises(SystemExit) as exit_info:
-        main(["--version"])
-
-    assert exit_info.value.code == 0
-    assert capsys.readouterr().out.startswith("sessiontrove ")
+    assert (
+        main(["archive", "--archive", str(tmp_path / "archive"), "--machine", "m"]) == 1
+    )
+    assert "no supported session stores found" in capsys.readouterr().err
 
 
 def test_view_command_serves_the_archive(
@@ -160,18 +273,21 @@ def test_view_command_serves_the_archive(
         calls["args"] = (root, port, open_browser)
         return 0
 
-    monkeypatch.setattr("sessiontrove.cli.serve", fake_serve)
+    monkeypatch.setattr("sessiontrove.cmd_view.serve", fake_serve)
 
-    assert main(["view", str(tmp_path), "--port", "8123", "--no-browser"]) == 0
+    assert (
+        main(["view", "--archive", str(tmp_path), "--port", "8123", "--no-browser"])
+        == 0
+    )
     assert calls["args"] == (tmp_path, 8123, False)
 
 
 def test_view_command_requires_an_existing_directory(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A missing archive directory exits with 1 and an error."""
-    assert main(["view", str(tmp_path / "missing")]) == 1
-    assert "not a directory" in capsys.readouterr().err
+    """A missing archive directory exits with 1 and names ``sessiontrove archive``."""
+    assert main(["view", "--archive", str(tmp_path / "missing")]) == 1
+    assert "sessiontrove archive" in capsys.readouterr().err
 
 
 def test_termination_signal_becomes_an_exit(
@@ -180,7 +296,16 @@ def test_termination_signal_becomes_an_exit(
     """SIGTERM raises ``SystemExit``, so temporary files are cleaned up."""
     previous = signal.getsignal(signal.SIGTERM)
     try:
-        main(["archive", str(tmp_path / "archive"), "--machine", "m", "--dry-run"])
+        main(
+            [
+                "archive",
+                "--archive",
+                str(tmp_path / "archive"),
+                "--machine",
+                "m",
+                "--dry-run",
+            ]
+        )
         handler = signal.getsignal(signal.SIGTERM)
         assert callable(handler)
         with pytest.raises(SystemExit) as exit_info:
@@ -200,20 +325,20 @@ def test_prints_previous_versions_kept_only_when_nonzero(
     second = session_harness.with_name("second.jsonl")
     second.write_text("long second conversation", encoding="utf-8")
 
-    assert main(["archive", str(destination), "--machine", "m"]) == 0
+    assert main(["archive", "--archive", str(destination), "--machine", "m"]) == 0
     assert capsys.readouterr().out == (
         f"archive: {destination}/m\npi: 2 files updated\n"
     )
 
     session_harness.write_text("short", encoding="utf-8")
-    assert main(["archive", str(destination), "--machine", "m"]) == 0
+    assert main(["archive", "--archive", str(destination), "--machine", "m"]) == 0
     assert capsys.readouterr().out == (
         f"archive: {destination}/m\npi: 1 files updated, 1 previous version kept\n"
     )
 
     session_harness.write_text("s", encoding="utf-8")
     second.write_text("s", encoding="utf-8")
-    assert main(["archive", str(destination), "--machine", "m"]) == 0
+    assert main(["archive", "--archive", str(destination), "--machine", "m"]) == 0
     assert capsys.readouterr().out == (
         f"archive: {destination}/m\npi: 2 files updated, 2 previous versions kept\n"
     )
@@ -229,7 +354,7 @@ def test_locked_machine_dir_exits_with_error_and_changes_nothing(
     machine_dir = destination / "m"
 
     with ArchiveWriter(machine_dir):
-        code = main(["archive", str(destination), "--machine", "m"])
+        code = main(["archive", "--archive", str(destination), "--machine", "m"])
 
     assert code == 1
     captured = capsys.readouterr()
@@ -237,3 +362,72 @@ def test_locked_machine_dir_exits_with_error_and_changes_nothing(
     assert captured.err.startswith("error: ")
     assert "locked" in captured.err
     assert not (machine_dir / "pi").exists()
+
+
+def test_closed_pipe_exits_quietly() -> None:
+    """Piping output into a reader that closes early exits cleanly without traceback."""
+    executable = Path(sys.executable).with_name("sessiontrove")
+    command = (
+        [str(executable), "--skill"]
+        if executable.is_file()
+        else [sys.executable, "-m", "sessiontrove.cli", "--skill"]
+    )
+    proc = subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
+    assert proc.stdout is not None
+    assert proc.stderr is not None
+    proc.stdout.readline()
+    proc.stdout.close()
+    stderr = proc.stderr.read()
+    proc.stderr.close()
+    code = proc.wait(timeout=5)
+    assert code == 0
+    assert stderr == ""
+
+
+def test_every_command_in_skill_and_help_examples_parses() -> None:
+    """Every ``sessiontrove`` command in skill files and help text is accepted."""
+    sources: list[tuple[str, str]] = [
+        ("skill.md", read_skill_text()),
+        (
+            "skills/sessiontrove/SKILL.md",
+            (_REPO_ROOT / "skills/sessiontrove/SKILL.md").read_text(encoding="utf-8"),
+        ),
+        *[(f"help:{name}", text) for name, text in SUBCOMMAND_DESCRIPTIONS.items()],
+    ]
+    checked = 0
+    for label, text in sources:
+        for tokens in _extract_cli_invocations(text):
+            _assert_valid_invocation(tokens, label)
+            checked += 1
+    assert checked >= 12
+
+
+def _extract_cli_invocations(text: str) -> list[list[str]]:
+    """Extract ``sessiontrove ...`` command invocations from markdown or help text."""
+    invocations: list[list[str]] = []
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if stripped.startswith("sessiontrove"):
+            invocations.append(shlex.split(stripped))
+            continue
+        for match in re.finditer(r"`(sessiontrove(?:\s+[^`]+)?)`", raw_line):
+            snippet = match.group(1).strip()
+            if "..." in snippet or "<command>" in snippet:
+                continue
+            invocations.append(shlex.split(snippet))
+    return invocations
+
+
+def _assert_valid_invocation(tokens: list[str], source: str) -> None:
+    """Verify that ``tokens`` (starting with ``sessiontrove``) parse cleanly."""
+    assert tokens and tokens[0] == "sessiontrove", f"bad command in {source}: {tokens}"
+    args = tokens[1:]
+    if not args or args in (["--version"], ["--skill"]):
+        return
+    try:
+        parse_command(args)
+    except SystemExit as exc:
+        if exc.code != 0:
+            pytest.fail(f"parser rejected command from {source}: {tokens!r}")

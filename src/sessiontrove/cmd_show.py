@@ -17,6 +17,7 @@ from sessiontrove.archive_query import (
     resolve_session_id,
 )
 from sessiontrove.text_format import (
+    DEFAULT_MAX_CHARS,
     encode_json,
     format_cli_command,
     format_timestamp,
@@ -39,7 +40,6 @@ from sessiontrove.turns import (
     select_turns,
 )
 
-DEFAULT_MAX_CHARS = 20000
 _MAX_AMBIGUOUS_CANDIDATES = 10
 
 
