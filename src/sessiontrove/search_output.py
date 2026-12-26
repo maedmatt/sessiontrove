@@ -64,7 +64,7 @@ def print_search_text(report: SearchReport) -> None:
             turns_label = _format_hidden_turns(group.hidden_turns)
             more_cmd = report.more_commands[group.item.short_id]
             print(
-                f"  +{group.more_count} more in this session: {turns_label}; {more_cmd}"
+                f"+{group.more_count} more in this session: {turns_label}; {more_cmd}"
             )
 
     tz_note = _hits_timezone_note(report.shown)

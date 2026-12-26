@@ -35,6 +35,7 @@ from sessiontrove.search_query import (
 from sessiontrove.text_format import (
     format_optional_timestamp,
     format_tool_arguments,
+    indent_archived_text,
     sanitize_line,
     sanitize_multiline,
     truncate_text,
@@ -265,11 +266,11 @@ def _collect_assistant_items(
 
 def _format_reasoning(text: str, options: RenderOptions) -> tuple[str, dict[str, Any]]:
     """Format one reasoning block, windowed on ``--match`` unless ``--full``."""
-    cleaned, cut = _bound_text(sanitize_multiline(text), options)
-    part_data: dict[str, Any] = {"type": "reasoning", "text": cleaned}
+    raw_text, display_text, cut = _bound_text(sanitize_multiline(text), options)
+    part_data: dict[str, Any] = {"type": "reasoning", "text": raw_text}
     if cut:
         part_data["truncated"] = True
-    return f"[reasoning]\n{cleaned}", part_data
+    return f"[reasoning]\n{display_text}", part_data
 
 
 def _render_tool_result(
@@ -290,9 +291,11 @@ def _render_tool_result(
         if isinstance(part, TextPart):
             if part.text:
                 cleaned = sanitize_multiline(part.text)
-                bounded, cut = _bound_text(cleaned, options, is_tool=True)
-                lines.append(bounded)
-                parts_json.append({"type": "text", "text": bounded, "truncated": cut})
+                raw_text, display_text, cut = _bound_text(
+                    cleaned, options, is_tool=True
+                )
+                lines.append(display_text)
+                parts_json.append({"type": "text", "text": raw_text, "truncated": cut})
         else:
             extra_lines, extra_json = _render_common_parts((part,), options)
             lines.extend(extra_lines)
@@ -324,9 +327,11 @@ def _render_common_parts(
     parts_json: list[dict[str, Any]] = []
     for part in parts:
         if isinstance(part, TextPart) and part.text:
-            cleaned, cut = _bound_text(sanitize_multiline(part.text), options)
-            lines.append(cleaned)
-            entry: dict[str, Any] = {"type": "text", "text": cleaned}
+            raw_text, display_text, cut = _bound_text(
+                sanitize_multiline(part.text), options
+            )
+            lines.append(display_text)
+            entry: dict[str, Any] = {"type": "text", "text": raw_text}
             if cut:
                 entry["truncated"] = True
             parts_json.append(entry)
@@ -365,13 +370,13 @@ def _format_tool_call(
     if part.arguments is None:
         return f"[tool call: {name}]", {"type": "tool_call", "name": part.name}
     cleaned = sanitize_multiline(format_tool_arguments(part.arguments))
-    bounded, cut = _bound_text(cleaned, options, is_tool=True)
+    raw_text, display_text, cut = _bound_text(cleaned, options, is_tool=True)
     return (
-        f"[tool call: {name}]\n{bounded}",
+        f"[tool call: {name}]\n{display_text}",
         {
             "type": "tool_call",
             "name": part.name,
-            "arguments": bounded,
+            "arguments": raw_text,
             "truncated": cut,
         },
     )
@@ -379,14 +384,22 @@ def _format_tool_call(
 
 def _bound_text(
     text: str, options: RenderOptions, *, is_tool: bool = False
-) -> tuple[str, bool]:
-    """Return ``(bounded_text, was_cut)`` honoring ``--full`` and ``--match``."""
+) -> tuple[str, str, bool]:
+    """Return ``(raw_text, indented_text, was_cut)`` for JSON and plain text."""
     if options.full:
-        return text, False
+        return text, indent_archived_text(text), False
     if options.has_match:
-        return extract_match_windows(
+        raw_excerpt, cut = extract_match_windows(
             text, options.match_query, whole_word=options.whole_word
         )
+        display_excerpt, _ = extract_match_windows(
+            text,
+            options.match_query,
+            whole_word=options.whole_word,
+            indent_body=True,
+        )
+        return raw_excerpt, display_excerpt, cut
     if is_tool:
-        return truncate_text(text, TOOL_TEXT_LIMIT)
-    return text, False
+        bounded, cut = truncate_text(text, TOOL_TEXT_LIMIT)
+        return bounded, indent_archived_text(bounded), cut
+    return text, indent_archived_text(text), False

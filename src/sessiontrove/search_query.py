@@ -6,7 +6,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from sessiontrove.text_format import sanitize_line
+from sessiontrove.text_format import indent_archived_text, sanitize_line
 
 _QUERY_TOKEN_RE = re.compile(r'"([^"]*)"|([^\s"]+)')
 _WORD_CHAR_RE = re.compile(r"\w")
@@ -152,25 +152,34 @@ def extract_match_windows(
     window_chars: int = MATCH_WINDOW_CHARS,
     join_gap: int = _MATCH_JOIN_GAP,
     max_windows: int = _MAX_MATCH_WINDOWS,
+    indent_body: bool = False,
 ) -> tuple[str, bool]:
     """Return ``(excerpt, was_cut)`` showing ~``window_chars`` around each match."""
     if len(text) <= window_chars:
-        return text, False
+        return (indent_archived_text(text) if indent_body else text), False
     spans = find_match_spans(text, query, whole_word=whole_word)
     if not spans:
         omitted = len(text) - window_chars
+        head = (
+            indent_archived_text(text[:window_chars])
+            if indent_body
+            else text[:window_chars]
+        )
         return (
-            f"{text[:window_chars]}\n[... {omitted} chars omitted; pass --full]",
+            f"{head}\n[... {omitted} chars omitted; pass --full]",
             True,
         )
     merged = _merge_windows(
         spans, len(text), window_chars=window_chars, join_gap=join_gap
     )
     if merged == [(0, len(text))]:
-        return text, False
+        return (indent_archived_text(text) if indent_body else text), False
     shown = merged[:max_windows]
     extra = len(merged) - len(shown)
-    return _format_windows(text, shown, extra_windows=extra), True
+    return (
+        _format_windows(text, shown, extra_windows=extra, indent_body=indent_body),
+        True,
+    )
 
 
 def _merge_windows(
@@ -194,7 +203,11 @@ def _merge_windows(
 
 
 def _format_windows(
-    text: str, windows: Sequence[tuple[int, int]], *, extra_windows: int
+    text: str,
+    windows: Sequence[tuple[int, int]],
+    *,
+    extra_windows: int,
+    indent_body: bool = False,
 ) -> str:
     """Join context windows with explicit omitted-character counts."""
     chunks: list[str] = []
@@ -207,7 +220,8 @@ def _format_windows(
         if index > 0:
             gap = start - windows[index - 1][1]
             chunks.append(f"[... {gap} chars omitted]")
-        chunks.append(text[start:end])
+        segment = text[start:end]
+        chunks.append(indent_archived_text(segment) if indent_body else segment)
     if has_trailing:
         tail = len(text) - windows[-1][1]
         extra_note = ""

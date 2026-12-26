@@ -630,15 +630,21 @@ def test_search_caps_hits_per_session_and_counts_printed_hits_toward_limit(
     out = capsys.readouterr().out
     assert out.index("aaaa1111  t13") < out.index("aaaa1111  t14")
     assert out.index("aaaa1111  t14") < out.index("aaaa1111  t15")
-    assert (
-        "+12 more in this session: turns 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12; "
-        f"sessiontrove show aaaa1111 --turns 1-12 --match backward --archive {archive}"
-        in out
+    assert any(
+        line.startswith(
+            "+12 more in this session: turns 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12; "
+            f"sessiontrove show aaaa1111 --turns 1-12 --match backward "
+            f"--archive {archive}"
+        )
+        for line in out.splitlines()
     )
-    assert (
-        "+1 more in this session: turn 1; "
-        f"sessiontrove show bbbb2222 --turns 1 --match backward --archive {archive}"
-        in out
+    assert any(
+        line.startswith(
+            "+1 more in this session: turn 1; "
+            f"sessiontrove show bbbb2222 --turns 1 --match backward "
+            f"--archive {archive}"
+        )
+        for line in out.splitlines()
     )
     assert "Showing 5 of 18 matches" in out
     assert out.index("aaaa1111") < out.index("bbbb2222")

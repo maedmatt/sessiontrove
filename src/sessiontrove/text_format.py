@@ -47,6 +47,11 @@ def sanitize_line(text: str) -> str:
     return _WHITESPACE_RE.sub(" ", sanitize_multiline(text)).strip()
 
 
+def indent_archived_text(text: str) -> str:
+    """Prefix every line of archived ``text`` with two spaces."""
+    return "\n".join(f"  {line}" for line in text.split("\n"))
+
+
 def truncate_text(
     text: str, max_chars: int, *, hint: str = "pass --full"
 ) -> tuple[str, bool]:
