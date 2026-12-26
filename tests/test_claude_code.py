@@ -339,3 +339,23 @@ def test_parse_skips_sidechains_and_keeps_bad_lines(tmp_path: Path) -> None:
     assert [type(entry) for entry in parsed.records] == [UserRecord, UnknownRecord]
     assert isinstance(parsed.records[1], UnknownRecord)
     assert parsed.records[1].raw == "not json at all"
+
+
+def test_tool_results_skips_temporary_and_lock_files(
+    tmp_path: Path, machine: str, write: Callable[..., None]
+) -> None:
+    """``*.tmp`` and ``*.lock`` files under ``tool-results`` are not archived."""
+    home = tmp_path / "home"
+    results = home / ".claude/projects/proj/tool-results"
+    write(results / "out.txt", "keep")
+    write(results / "out.tmp", "skip")
+    write(results / "out.lock", "skip")
+    destination = tmp_path / "archive"
+
+    report = archive(destination, machine, (HARNESS,), host=Host(home=home))
+
+    assert report.num_copied == {"claude-code": 1}
+    archived = destination / machine / "claude-code/projects/proj/tool-results"
+    assert (archived / "out.txt").is_file()
+    assert not (archived / "out.tmp").exists()
+    assert not (archived / "out.lock").exists()

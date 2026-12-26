@@ -437,3 +437,23 @@ def test_find_lists_session_with_overlong_first_line(tmp_path: Path) -> None:
     found = list(HARNESS.find_sessions(store))
 
     assert [session.session_id for session in found] == ["conv-big"]
+
+
+def test_brain_skips_temporary_and_lock_files(
+    tmp_path: Path, machine: str, write: Callable[..., None]
+) -> None:
+    """``*.tmp`` and ``*.lock`` files inside ``brain`` are not archived."""
+    home = tmp_path / "home"
+    brain = home / ".gemini/antigravity-cli/brain/conv-1"
+    write(brain / "note.md", "keep")
+    write(brain / "partial.tmp", "skip")
+    write(brain / "active.lock", "skip")
+    destination = tmp_path / "archive"
+
+    report = archive(destination, machine, (HARNESS,), host=Host(home=home))
+
+    assert report.num_copied == {"antigravity-cli": 1}
+    archived = destination / machine / "antigravity-cli/brain/conv-1"
+    assert (archived / "note.md").is_file()
+    assert not (archived / "partial.tmp").exists()
+    assert not (archived / "active.lock").exists()

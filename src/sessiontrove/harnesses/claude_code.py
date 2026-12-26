@@ -23,6 +23,7 @@ from sessiontrove.harnesses._blocks import (
     record_tool_names,
 )
 from sessiontrove.harnesses._common import (
+    TEMPORARY_PATTERNS,
     follow_redirects,
     format_preview,
     iter_head_records,
@@ -82,6 +83,7 @@ class ClaudeCode(Harness):
                 # Claude Code stores a long tool output as a file under
                 # tool-results and keeps only a reference in the transcript.
                 patterns=("*.jsonl", "agent-*.meta.json", "*/tool-results/*"),
+                exclude_patterns=TEMPORARY_PATTERNS,
             ),
             Source(path=config_dir / "history.jsonl", target=Path("history.jsonl")),
         )

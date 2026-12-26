@@ -82,7 +82,7 @@ def snapshot_sqlite(source: Path, temporary: Path, copy_bytes: ByteCopier) -> in
         if is_locked and time.monotonic() > deadline_s:
             raise TimeoutError("the database stayed locked")
 
-    read_only_uri = f"{source.as_uri()}?mode=ro"
+    read_only_uri = _file_uri(source, "mode=ro")
     with (
         closing(
             sqlite3.connect(read_only_uri, uri=True, timeout=_SQLITE_LOCK_TIMEOUT_S)
@@ -107,9 +107,11 @@ def _leave_write_ahead_mode(snapshot: Path) -> None:
 def has_sqlite_data_loss(archived: Path, candidate: Path) -> bool:
     """Return whether ``candidate`` dropped any table or row from ``archived``.
 
-    Virtual, shadow, and internal ``sqlite_*`` tables are ignored. Any error
-    while opening or querying either database counts as data loss, so the
-    archived copy is kept when in doubt.
+    Virtual, shadow, and internal ``sqlite_*`` tables are ignored. Duplicate
+    ``NULL`` values in a nullable primary key are matched by ``IS``, so
+    dropping one duplicate ``NULL`` key while another remains is not flagged.
+    Any error while opening or querying either database counts as data loss,
+    so the archived copy is kept when in doubt.
     """
     try:
         return _check_sqlite_data_loss(archived, candidate)
@@ -119,8 +121,8 @@ def has_sqlite_data_loss(archived: Path, candidate: Path) -> bool:
 
 def _check_sqlite_data_loss(archived: Path, candidate: Path) -> bool:
     """Compare user tables and primary keys in ``archived`` against ``candidate``."""
-    archived_uri = f"{archived.as_uri()}?mode=ro&immutable=1"
-    candidate_uri = f"{candidate.as_uri()}?mode=ro&immutable=1"
+    archived_uri = _file_uri(archived, "mode=ro&immutable=1")
+    candidate_uri = _file_uri(candidate, "mode=ro&immutable=1")
     with closing(sqlite3.connect(archived_uri, uri=True)) as connection:
         connection.execute("attach database ? as candidate", (candidate_uri,))
         archived_tables = _list_user_tables(connection, "main")
@@ -178,6 +180,11 @@ def _key_columns(
         if alias not in column_names:
             return (alias,)
     raise sqlite3.DatabaseError(f"table {table!r} hides every rowid alias")
+
+
+def _file_uri(path: Path, query: str) -> str:
+    """Return a SQLite ``file://`` URI for ``path`` with ``query`` parameters."""
+    return f"{Path(os.path.abspath(path)).as_uri()}?{query}"
 
 
 def _quote_identifier(name: str) -> str:

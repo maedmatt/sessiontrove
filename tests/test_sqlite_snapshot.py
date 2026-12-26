@@ -11,8 +11,9 @@ from pathlib import Path
 import pytest
 
 from sessiontrove.archive import archive
+from sessiontrove.file_copy import copy_bytes
 from sessiontrove.harness import Harness, Source
-from sessiontrove.sqlite_snapshot import has_sqlite_data_loss
+from sessiontrove.sqlite_snapshot import has_sqlite_data_loss, snapshot_sqlite
 
 
 def _write_rollback_database(path: Path) -> None:
@@ -378,3 +379,19 @@ def test_sqlite_comparison_uses_temporary_copy_never_source(
     assert len(seen_candidates) == 1
     assert seen_candidates[0] != database
     assert seen_candidates[0].parent == destination / machine / "agent/store"
+
+
+def test_sqlite_snapshot_and_data_loss_accept_relative_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Relative paths work for both ``snapshot_sqlite`` and ``has_sqlite_data_loss``."""
+    monkeypatch.chdir(tmp_path)
+    source = Path("source.db")
+    _write_rollback_database(source)
+    copy_a = Path("copy_a.db")
+    copy_b = Path("copy_b.db")
+
+    snapshot_sqlite(source, copy_a, copy_bytes)
+    snapshot_sqlite(source, copy_b, copy_bytes)
+
+    assert not has_sqlite_data_loss(copy_a, copy_b)

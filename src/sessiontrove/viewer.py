@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import errno
 import json
+import math
 import os
 import threading
 import time
@@ -191,7 +192,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(200, content_type, data)
 
     def _send_json(self, payload: dict[str, Any] | list[dict[str, Any]]) -> None:
-        self._send(200, "application/json", json.dumps(payload).encode())
+        self._send(200, "application/json", _encode_json(payload))
 
     def _send_not_found(self) -> None:
         self._send(404, "text/plain; charset=utf-8", b"not found")
@@ -207,6 +208,25 @@ class _Handler(BaseHTTPRequestHandler):
         for name, value in _SECURITY_HEADERS.items():
             self.send_header(name, value)
         self.end_headers()
+
+
+def _encode_json(payload: Any) -> bytes:
+    """Encode ``payload`` as strict JSON, turning non-finite floats into null."""
+    try:
+        return json.dumps(payload, allow_nan=False).encode()
+    except ValueError:
+        return json.dumps(_replace_non_finite(payload), allow_nan=False).encode()
+
+
+def _replace_non_finite(value: Any) -> Any:
+    """Replace ``NaN`` and ``Infinity`` floats recursively with None."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {key: _replace_non_finite(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_replace_non_finite(item) for item in value]
+    return value
 
 
 class _ByteSender(Protocol):

@@ -560,3 +560,32 @@ def test_svg_attachment_is_served_as_download(tmp_path: Path) -> None:
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def test_non_finite_floats_are_serialized_as_json_null(tmp_path: Path) -> None:
+    """``NaN`` and ``Infinity`` values in source JSON become strict JSON ``null``."""
+    root = tmp_path / "archive"
+    thread_file = root / "mac/amp/threads/T-nan.json"
+    thread_file.parent.mkdir(parents=True)
+    thread_file.write_text(
+        '{"id": "T-nan", "messages": [{"role": "assistant", "content": '
+        '[{"type": "tool_use", "id": "c1", "name": "calc", '
+        '"input": {"a": NaN, "b": Infinity, "c": -Infinity}}]}]}',
+        encoding="utf-8",
+    )
+
+    server = ViewerServer(root)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        status, _, body = get(server, "/api/session?id=mac/amp/threads/T-nan.json")
+        assert status == 200
+        assert b"NaN" not in body
+        assert b"Infinity" not in body
+        parsed = json.loads(body)
+        args = parsed["records"][0]["parts"][0]["arguments"]
+        assert args == {"a": None, "b": None, "c": None}
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()

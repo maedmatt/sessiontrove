@@ -21,6 +21,7 @@ from typing import Any
 
 from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._common import (
+    TEMPORARY_PATTERNS,
     chain_records,
     file_uri_to_path,
     format_preview,
@@ -97,7 +98,7 @@ class AntigravityCli(Harness):
                 path=cli_dir / "brain",
                 target=Path("brain"),
                 # scratch holds the working files of the agent, not the session.
-                exclude_patterns=("*/scratch/*",),
+                exclude_patterns=("*/scratch/*", *TEMPORARY_PATTERNS),
             ),
             Source(
                 path=cli_dir / "annotations",
