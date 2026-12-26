@@ -730,7 +730,8 @@ function _isQuote(line) {
 }
 
 function _isTable(line) {
-  return /^\s*\|.*\|\s*$/.test(line);
+  const trimmed = line.trim();
+  return trimmed.length >= 2 && trimmed.startsWith("|") && trimmed.endsWith("|");
 }
 
 function _startsBlock(line) {
@@ -853,7 +854,7 @@ function appendList(root, lines, index) {
 
 function appendTable(root, lines, index) {
   const rows = [];
-  while (index < lines.length && /^\s*\|.*\|\s*$/.test(lines[index])) {
+  while (index < lines.length && _isTable(lines[index])) {
     rows.push(
       lines[index]
         .trim()
@@ -881,7 +882,7 @@ function appendTable(root, lines, index) {
 
 function inline(target, text) {
   const pattern =
-    /(`+)([\s\S]*?)\1|\*\*([^*]+)\*\*|(?<![\w*])\*([^*\n]+)\*|(?<!\w)_([^_\n]+)_|\[([^\]]+)\]\(([^)\s]+)\)/g;
+    /(?<!`)(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)|\*\*([^*]+)\*\*|(?<![\w*])\*([^*\n]+)\*|(?<!\w)_([^_\n]+)_|\[([^\[\]\n]+)\]\(([^)\s\[\]]+)\)/g;
   let last = 0;
   let match;
   while ((match = pattern.exec(text))) {

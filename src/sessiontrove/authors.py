@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from sessiontrove.records import Author, Part, RecordHeader, TextPart, UserRecord
 
 _FROM_BRACKET_RE = re.compile(
-    r"^\[from\s+([A-Za-z0-9._-]+)(?:\s+[^\]]*)?\]", re.IGNORECASE
+    r"^\[from\s+([A-Za-z0-9._-]+)(?:\s[^\]]*)?\]", re.IGNORECASE
 )
 _HAND_IN_PREFIX_RE = re.compile(r"^\[hand-in\](?:[^\n]*\n|\s+)", re.IGNORECASE)
 _AGENT_MESSAGE_RE = re.compile(

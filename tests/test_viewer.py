@@ -1000,6 +1000,41 @@ for (let trial = 0; trial < 200; trial += 1) {
   sandbox.renderMarkdown(lines.join("\n"));
 }
 
+// 100,000-character adversarial inputs must not cause regex backtracking.
+const longInputs = [
+  "[".repeat(100000),
+  "[a](".repeat(25000),
+  "[x](y".repeat(20000),
+  "`".repeat(100000) + "a",
+  "``" + "a".repeat(100000),
+  "**".repeat(50000),
+  "*".repeat(100000),
+  "_".repeat(100000),
+  "-".repeat(100000) + "x",
+  " ".repeat(50000) + "- " + " ".repeat(50000),
+  "|" + " ".repeat(100000) + "x",
+  "```" + " ".repeat(100000),
+];
+for (const text of longInputs) {
+  createdNodes = 0;
+  nodeLimit = 5000;
+  const started = performance.now();
+  sandbox.renderMarkdown(text);
+  const elapsedMs = performance.now() - started;
+  assert.ok(elapsedMs < 500, `renderMarkdown took ${elapsedMs}ms`);
+}
+
+// Inline code spans and links still render normally after backtracking fixes.
+createdNodes = 0;
+nodeLimit = 500;
+const rendered = sandbox.renderMarkdown("`code` and `` `nested` `` [ok](https://example.com)");
+assert.equal(rendered.children.length, 1);
+assert.equal(rendered.children[0].children[0].tag, "code");
+assert.equal(rendered.children[0].children[0].textContent, "code");
+assert.equal(rendered.children[0].children[2].tag, "code");
+assert.equal(rendered.children[0].children[2].textContent, " `nested` ");
+assert.equal(rendered.children[0].children[4].tag, "a");
+
 // Cyclic parentId graphs and duplicate record IDs must not hang.
 const cyclicSessions = [
   {

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sqlite3
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager
@@ -65,8 +64,13 @@ def unwrap_prompt(text: str, tag: str) -> str:
     Some harnesses wrap the typed prompt in a tag and add their own context
     around it.
     """
-    match = re.search(rf"<{tag}>(.*?)</{tag}>", text, re.DOTALL)
-    return match.group(1) if match else text
+    open_tag = f"<{tag}>"
+    start = text.find(open_tag)
+    if start < 0:
+        return text
+    content_start = start + len(open_tag)
+    end = text.find(f"</{tag}>", content_start)
+    return text[content_start:end] if end >= 0 else text
 
 
 def non_empty_str(value: Any) -> str | None:

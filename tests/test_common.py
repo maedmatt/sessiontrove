@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import os
 import sqlite3
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -148,6 +149,17 @@ def test_unwrap_prompt_returns_the_text_inside_the_tag() -> None:
 
     assert unwrap_prompt(text, "USER_REQUEST").strip() == "fix it"
     assert unwrap_prompt("plain prompt", "USER_REQUEST") == "plain prompt"
+
+
+def test_unwrap_prompt_stays_linear_on_repeated_open_tags() -> None:
+    """100,000 characters of unclosed opening tags finish without backtracking."""
+    text = "<USER_REQUEST>" * 7_500
+    assert len(text) > 100_000
+    start = time.perf_counter()
+    result = unwrap_prompt(text, "USER_REQUEST")
+    elapsed_s = time.perf_counter() - start
+    assert result == text
+    assert elapsed_s < 0.5, f"unwrap_prompt took {elapsed_s:.3f}s"
 
 
 def test_iter_sessions_skips_failing_items(tmp_path: Path) -> None:
