@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import stat
 import tempfile
-import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -22,9 +22,11 @@ except ImportError:  # pragma: no cover - non-POSIX platforms
 else:
     fcntl = _fcntl
 
-TEMPORARY_PREFIX = ".sessiontrove-"
-# Age after which a temporary file counts as left behind by a killed run.
-_STALE_TEMPORARY_AGE_S = 3600.0
+TEMPORARY_DIR_NAME = ".sessiontrove-tmp"
+_TEMPORARY_PREFIX = "copy-"
+_TEMPORARY_NAME = re.compile(
+    rf"{_TEMPORARY_PREFIX}[a-z0-9_]{{8}}(?:{'|'.join(SQLITE_COMPANION_SUFFIXES)})?"
+)
 # Errnos returned when a filesystem or platform cannot lock a directory fd.
 _LOCK_UNSUPPORTED_ERRNOS = frozenset(
     {
@@ -114,8 +116,7 @@ def prepare_dir(directory: Path, prepared_dirs: set[Path]) -> None:
     """Make ``directory`` below the machine directory ready to receive a file.
 
     A missing directory is created with mode 0700. An existing one must not be
-    a symlink, because a link would send the file outside the archive, and
-    loses the temporary files that a killed run left in it.
+    a symlink, because a link would send the file outside the archive.
     """
     if directory in prepared_dirs or directory == directory.parent:
         return
@@ -127,32 +128,48 @@ def prepare_dir(directory: Path, prepared_dirs: set[Path]) -> None:
     else:
         if stat.S_ISLNK(mode):
             raise OSError(f"{directory} in the archive is a symbolic link")
-        remove_stale_temporaries(directory)
     prepared_dirs.add(directory)
 
 
-def remove_stale_temporaries(directory: Path) -> None:
-    """Delete the temporary files that a killed run left in ``directory``."""
-    oldest_kept_s = time.time() - _STALE_TEMPORARY_AGE_S
-    with os.scandir(directory) as entries:
-        names = [entry.name for entry in entries]
-    for name in names:
-        if not name.startswith(TEMPORARY_PREFIX):
-            continue
-        path = directory / name
-        try:
-            status = os.lstat(path)
-            if stat.S_ISREG(status.st_mode) and status.st_mtime < oldest_kept_s:
-                os.unlink(path)
-        except FileNotFoundError:
-            # Another run removed the file first.
-            continue
+def prepare_temp_dir(temp_dir: Path, *, clear: bool) -> None:
+    """Create the private temporary directory and empty it when ``clear`` is set.
+
+    Raises:
+      OSError: The path holds something that no run created, which is kept.
+    """
+    try:
+        mode = os.lstat(temp_dir).st_mode
+    except FileNotFoundError:
+        temp_dir.mkdir(mode=0o700, exist_ok=True)
+        return
+    if not stat.S_ISDIR(mode):
+        raise OSError(f"{temp_dir} in the archive is not a real directory")
+    foreign = [name for name in os.listdir(temp_dir) if not _is_temporary(name)]
+    if foreign:
+        raise OSError(
+            f"{temp_dir} is reserved for temporary files but holds {foreign[0]!r}. "
+            "Move it elsewhere, or use another --machine name."
+        )
+    if clear:
+        clear_temp_dir(temp_dir)
+
+
+def clear_temp_dir(temp_dir: Path) -> None:
+    """Delete the temporary files of earlier copies, and nothing else."""
+    for name in os.listdir(temp_dir):
+        if _is_temporary(name):
+            (temp_dir / name).unlink(missing_ok=True)
+
+
+def _is_temporary(name: str) -> bool:
+    """Return whether ``name`` is one that :func:`temporary_path` creates."""
+    return _TEMPORARY_NAME.fullmatch(name) is not None
 
 
 @contextmanager
 def temporary_path(directory: Path) -> Generator[Path]:
     """Yield an empty file with mode 0600 and delete what is left of it."""
-    handle, name = tempfile.mkstemp(dir=directory, prefix=TEMPORARY_PREFIX)
+    handle, name = tempfile.mkstemp(dir=directory, prefix=_TEMPORARY_PREFIX)
     os.close(handle)
     temporary = Path(name)
     try:

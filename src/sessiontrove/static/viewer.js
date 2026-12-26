@@ -232,8 +232,11 @@ function indexRecords(session) {
     session.byId.set(record.id, record);
     session.order.set(record.id, index);
   });
-  for (const record of session.records) {
-    record.parent = session.byId.has(record.parentId) ? record.parentId : null;
+  for (const record of session.byId.values()) {
+    record.parent =
+      record.parentId !== record.id && session.byId.has(record.parentId)
+        ? record.parentId
+        : null;
     if (!session.children.has(record.parent)) {
       session.children.set(record.parent, []);
     }
@@ -243,10 +246,12 @@ function indexRecords(session) {
 
 function pathTo(session, leafId) {
   const path = [];
+  const seen = new Set();
   let id = leafId;
-  while (id !== null && id !== undefined) {
+  while (id !== null && id !== undefined && !seen.has(id)) {
     const record = session.byId.get(id);
-    if (!record || path.length > session.records.length) break;
+    if (!record) break;
+    seen.add(id);
     path.push(record);
     id = record.parent;
   }
@@ -255,29 +260,45 @@ function pathTo(session, leafId) {
 
 /* Follow the child written latest in the file, Pi's notion of "current". */
 function tipBelow(session, id) {
+  const seen = new Set();
   let current = id;
-  for (;;) {
-    const kids = session.children.get(current) || [];
+  while (!seen.has(current)) {
+    seen.add(current);
+    const kids = (session.children.get(current) || []).filter(
+      (kid) => !seen.has(kid)
+    );
     if (!kids.length) return current;
     current = kids.reduce((a, b) =>
       session.order.get(a) >= session.order.get(b) ? a : b
     );
   }
+  return current;
 }
 
-function segmentsFrom(session, startIds) {
-  return startIds.map((startId) => {
+function segmentsFrom(session, startIds, seen = new Set()) {
+  const result = [];
+  for (const startId of startIds) {
+    if (seen.has(startId)) continue;
     const records = [];
     let id = startId;
     for (;;) {
-      records.push(session.byId.get(id));
-      const kids = session.children.get(id) || [];
+      seen.add(id);
+      const record = session.byId.get(id);
+      if (record) records.push(record);
+      const kids = (session.children.get(id) || []).filter(
+        (kid) => !seen.has(kid)
+      );
       if (kids.length !== 1) {
-        return { records, children: segmentsFrom(session, kids) };
+        result.push({
+          records,
+          children: segmentsFrom(session, kids, seen),
+        });
+        break;
       }
       id = kids[0];
     }
-  });
+  }
+  return result;
 }
 
 function firstText(record) {
@@ -679,9 +700,53 @@ function setExpanded(expanded) {
 
 /* Minimal markdown renderer. Builds DOM nodes only, never HTML strings. */
 
+function _matchFence(line) {
+  const match = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*(.*)$/);
+  if (!match) return null;
+  if (match[1][0] === "`" && match[2].includes("`")) return null;
+  const lang = match[2].trim().split(/\s+/)[0] || "";
+  return { marker: match[1][0], length: match[1].length, lang };
+}
+
+function _isClosingFence(line, fence) {
+  const trimmed = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+  return Boolean(
+    trimmed &&
+      trimmed[1][0] === fence.marker &&
+      trimmed[1].length >= fence.length
+  );
+}
+
+function _matchHeading(line) {
+  return line.match(/^ {0,3}(#{1,6})[ \t]+(.*)$/);
+}
+
+function _isRule(line) {
+  return /^\s*([-*_])\s*(\1\s*){2,}$/.test(line);
+}
+
+function _isQuote(line) {
+  return /^\s*>/.test(line);
+}
+
+function _isTable(line) {
+  return /^\s*\|.*\|\s*$/.test(line);
+}
+
+function _startsBlock(line) {
+  return Boolean(
+    _matchFence(line) ||
+      _matchHeading(line) ||
+      _isRule(line) ||
+      _isQuote(line) ||
+      _listItem(line) ||
+      _isTable(line)
+  );
+}
+
 function renderMarkdown(text) {
   const root = el("div", "md");
-  const lines = String(text || "").split("\n");
+  const lines = String(text || "").split(/\r\n?|\n/);
   let index = 0;
   while (index < lines.length) {
     const line = lines[index];
@@ -689,21 +754,21 @@ function renderMarkdown(text) {
       index += 1;
       continue;
     }
-    const fence = line.match(/^\s*(```|~~~)\s*(\S*)\s*$/);
+    const fence = _matchFence(line);
     if (fence) {
       const body = [];
       index += 1;
-      while (index < lines.length && !lines[index].trim().startsWith(fence[1])) {
+      while (index < lines.length && !_isClosingFence(lines[index], fence)) {
         body.push(lines[index]);
         index += 1;
       }
       index += 1;
       const pre = el("pre", "code-block", body.join("\n"));
-      if (fence[2]) pre.dataset.lang = fence[2];
+      if (fence.lang) pre.dataset.lang = fence.lang;
       root.append(pre);
       continue;
     }
-    const heading = line.match(/^(#{1,6})\s+(.*)$/);
+    const heading = _matchHeading(line);
     if (heading) {
       const node = el("h" + (Math.min(heading[1].length, 4) + 2));
       inline(node, heading[2]);
@@ -711,14 +776,14 @@ function renderMarkdown(text) {
       index += 1;
       continue;
     }
-    if (/^\s*([-*_])\s*(\1\s*){2,}$/.test(line)) {
+    if (_isRule(line)) {
       root.append(el("hr"));
       index += 1;
       continue;
     }
-    if (/^\s*>/.test(line)) {
+    if (_isQuote(line)) {
       const body = [];
-      while (index < lines.length && /^\s*>/.test(lines[index])) {
+      while (index < lines.length && _isQuote(lines[index])) {
         body.push(lines[index].replace(/^\s*>\s?/, ""));
         index += 1;
       }
@@ -731,16 +796,16 @@ function renderMarkdown(text) {
       index = appendList(root, lines, index);
       continue;
     }
-    if (/^\s*\|.*\|\s*$/.test(line)) {
+    if (_isTable(line)) {
       index = appendTable(root, lines, index);
       continue;
     }
-    const body = [];
+    const body = [lines[index]];
+    index += 1;
     while (
       index < lines.length &&
       lines[index].trim() &&
-      !_listItem(lines[index]) &&
-      !/^\s*(#{1,6}\s|>|```|~~~|\|.*\|\s*$)/.test(lines[index])
+      !_startsBlock(lines[index])
     ) {
       body.push(lines[index]);
       index += 1;

@@ -58,6 +58,7 @@ def test_single_file_source_behind_a_symlink_is_matched_by_its_own_name(
     source = Source(
         path=tmp_path / "history.jsonl",
         target=Path("history.jsonl"),
+        is_file=True,
         patterns=("*.jsonl",),
     )
     errors: list[OSError] = []
@@ -141,3 +142,37 @@ def test_directory_without_search_permission_is_reported(
     assert [Path(os.fsdecode(error.filename)) for error in errors] == [
         root / "locked/inner.jsonl"
     ]
+
+
+def test_single_file_source_refuses_a_directory(
+    tmp_path: Path, write: Callable[..., None]
+) -> None:
+    """A single-file source reports a failure and skips a directory at that path."""
+    history_dir = tmp_path / "history.jsonl"
+    write(history_dir / "another.secret", "secret")
+    source = Source(path=history_dir, target=Path("history.jsonl"), is_file=True)
+    errors: list[OSError] = []
+
+    files = list_source_files(source, errors.append)
+
+    assert files == []
+    assert len(errors) == 1
+    assert isinstance(errors[0], IsADirectoryError)
+    assert Path(os.fsdecode(errors[0].filename)) == history_dir
+
+
+def test_directory_source_refuses_a_regular_file(
+    tmp_path: Path, write: Callable[..., None]
+) -> None:
+    """A directory source reports a failure when a regular file sits at its path."""
+    not_a_dir = tmp_path / "sessions"
+    write(not_a_dir, "plain file")
+    source = Source(path=not_a_dir, target=Path("sessions"))
+    errors: list[OSError] = []
+
+    files = list_source_files(source, errors.append)
+
+    assert files == []
+    assert len(errors) == 1
+    assert isinstance(errors[0], NotADirectoryError)
+    assert Path(os.fsdecode(errors[0].filename)) == not_a_dir

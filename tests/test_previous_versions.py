@@ -183,15 +183,15 @@ def test_rename_fallback_keeps_previous_versions_without_hard_links(
 
 
 @pytest.mark.parametrize("support_hard_links", [True, False])
-def test_previous_version_is_rolled_back_when_replace_fails(
+def test_replace_failure_leaves_original_at_destination(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     write: Callable[..., None],
     support_hard_links: bool,
 ) -> None:
-    """If ``os.replace`` fails, the original file stays in place with no backup left."""
+    """If ``os.replace`` fails, the original stays at ``destination``."""
     destination = tmp_path / "archive/sessions/a.jsonl"
-    temporary = tmp_path / "archive/sessions/.sessiontrove-tmp"
+    temporary = tmp_path / "archive/.sessiontrove-tmp/tmp"
     previous_dir = tmp_path / "archive/.previous/sessions"
     write(destination, "original content")
     write(temporary, "short")
@@ -218,4 +218,53 @@ def test_previous_version_is_rolled_back_when_replace_fails(
         )
 
     assert destination.read_text(encoding="utf-8") == "original content"
-    assert os.listdir(previous_dir) == []
+    if support_hard_links:
+        # Kept hard link is never deleted; an extra backup copy is harmless.
+        assert len(os.listdir(previous_dir)) == 1
+    else:
+        assert os.listdir(previous_dir) == []
+
+
+@pytest.mark.parametrize("support_hard_links", [True, False])
+def test_interrupted_after_replace_keeps_preserved_previous_version(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    write: Callable[..., None],
+    support_hard_links: bool,
+) -> None:
+    """A signal arriving right after ``os.replace`` never deletes the backup."""
+    destination = tmp_path / "archive/sessions/a.jsonl"
+    temporary = tmp_path / "archive/.sessiontrove-tmp/tmp"
+    previous_dir = tmp_path / "archive/.previous/sessions"
+    write(destination, "original content")
+    write(temporary, "short")
+
+    if not support_hard_links:
+
+        def refuse_link(src: Path, dst: Path) -> None:
+            raise OSError(errno.EOPNOTSUPP, "hard links unsupported")
+
+        monkeypatch.setattr("os.link", refuse_link)
+
+    real_replace = os.replace
+
+    def interrupt_after_replace(src: Path, dst: Path) -> None:
+        real_replace(src, dst)
+        raise SystemExit(143)
+
+    monkeypatch.setattr("os.replace", interrupt_after_replace)
+
+    with pytest.raises(SystemExit) as exit_info:
+        install_copy(
+            temporary,
+            destination,
+            previous_dir,
+            "file",
+            lambda directory: directory.mkdir(parents=True, exist_ok=True),
+        )
+
+    assert exit_info.value.code == 143
+    assert destination.read_text(encoding="utf-8") == "short"
+    kept = os.listdir(previous_dir)
+    assert len(kept) == 1
+    assert (previous_dir / kept[0]).read_text(encoding="utf-8") == "original content"

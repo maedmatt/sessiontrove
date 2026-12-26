@@ -378,7 +378,7 @@ def test_sqlite_comparison_uses_temporary_copy_never_source(
 
     assert len(seen_candidates) == 1
     assert seen_candidates[0] != database
-    assert seen_candidates[0].parent == destination / machine / "agent/store"
+    assert seen_candidates[0].parent == destination / machine / ".sessiontrove-tmp"
 
 
 def test_sqlite_snapshot_and_data_loss_accept_relative_paths(
@@ -395,3 +395,101 @@ def test_sqlite_snapshot_and_data_loss_accept_relative_paths(
     snapshot_sqlite(source, copy_b, copy_bytes)
 
     assert not has_sqlite_data_loss(copy_a, copy_b)
+
+
+@pytest.mark.parametrize("sidecar_suffix", ["-shm", "-wal"])
+@pytest.mark.parametrize("kind", ["hardlink", "symlink"])
+def test_sqlite_refuses_unsafe_wal_or_shm_sidecars(
+    tmp_path: Path,
+    machine: str,
+    make_harness: Callable[..., Harness],
+    sidecar_suffix: str,
+    kind: str,
+) -> None:
+    """A hard-linked or symlinked ``-shm`` or ``-wal`` fails without being modified."""
+    store = tmp_path / "store"
+    store.mkdir()
+    database = store / "conversation.db"
+    # Create a WAL database with committed data left in the WAL file.
+    with closing(sqlite3.connect(database)) as writer:
+        writer.execute("pragma journal_mode=wal")
+        writer.execute("create table steps (text)")
+        writer.execute("insert into steps values ('committed')")
+        writer.commit()
+        wal_bytes = (store / "conversation.db-wal").read_bytes()
+    assert wal_bytes
+    (store / "conversation.db-wal").write_bytes(wal_bytes)
+
+    fixture = tmp_path / "fixture.txt"
+    fixture_bytes = b"fifteen bytes!!"
+    fixture.write_bytes(fixture_bytes)
+    sidecar = store / f"conversation.db{sidecar_suffix}"
+    sidecar.unlink(missing_ok=True)
+    if kind == "hardlink":
+        os.link(fixture, sidecar)
+    else:
+        sidecar.symlink_to(fixture)
+
+    harnesses = (make_harness("agent", _sqlite_source(store)),)
+    report = archive(tmp_path / "archive", machine, harnesses)
+
+    assert report.num_copied == {"agent": 0}
+    assert len(report.failures) == 1
+    assert report.failures[0].path == database
+    assert fixture.read_bytes() == fixture_bytes
+
+
+def test_sqlite_deleted_null_primary_key_row_keeps_previous_version(
+    tmp_path: Path,
+    machine: str,
+    make_harness: Callable[..., Harness],
+) -> None:
+    """Deleting one of several rows with a NULL primary key keeps the old snapshot."""
+    store = tmp_path / "store"
+    store.mkdir()
+    database = store / "conversation.db"
+    with closing(sqlite3.connect(database)) as writer:
+        writer.execute("create table items (id text primary key, body text)")
+        writer.execute("insert into items values (null, 'first')")
+        writer.execute("insert into items values (null, 'second')")
+        writer.commit()
+    harnesses = (make_harness("agent", _sqlite_source(store)),)
+    destination = tmp_path / "archive"
+    archive(destination, machine, harnesses)
+
+    with closing(sqlite3.connect(database)) as writer:
+        writer.execute("insert into items values (null, 'third')")
+        writer.commit()
+    assert archive(destination, machine, harnesses).num_previous_kept == {"agent": 0}
+
+    with closing(sqlite3.connect(database)) as writer:
+        writer.execute("delete from items where body = 'first'")
+        writer.commit()
+    report = archive(destination, machine, harnesses)
+
+    assert report.num_copied == {"agent": 1}
+    assert report.num_previous_kept == {"agent": 1}
+
+
+def test_sqlite_composite_null_key_deletion_is_detected(tmp_path: Path) -> None:
+    """A drop in any distinct NULL-containing composite key tuple counts as loss."""
+    archived = tmp_path / "archived.db"
+    candidate = tmp_path / "candidate.db"
+    for path in (archived, candidate):
+        with closing(sqlite3.connect(path)) as connection:
+            connection.execute(
+                "create table parts (a text, b text, body text, primary key (a, b))"
+            )
+            connection.execute("insert into parts values ('s1', null, 'a')")
+            connection.execute("insert into parts values ('s1', null, 'b')")
+            connection.execute("insert into parts values ('s2', null, 'c')")
+            connection.commit()
+
+    assert not has_sqlite_data_loss(archived, candidate)
+
+    with closing(sqlite3.connect(candidate)) as connection:
+        connection.execute("delete from parts where body = 'a'")
+        connection.execute("insert into parts values ('s2', null, 'd')")
+        connection.commit()
+
+    assert has_sqlite_data_loss(archived, candidate)

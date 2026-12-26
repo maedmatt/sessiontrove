@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import stat
 import time
 from contextlib import closing
 from pathlib import Path
@@ -74,6 +75,7 @@ def snapshot_sqlite(source: Path, temporary: Path, copy_bytes: ByteCopier) -> in
         mtime_ns = copy_bytes(source, temporary, must_be_stable=True)
         _leave_write_ahead_mode(temporary)
         return mtime_ns
+    _check_sqlite_sidecars(source)
     mtime_ns = read_sqlite_mtime(source)
     deadline_s = time.monotonic() + _SQLITE_LOCK_TIMEOUT_S
 
@@ -94,6 +96,20 @@ def snapshot_sqlite(source: Path, temporary: Path, copy_bytes: ByteCopier) -> in
     return mtime_ns
 
 
+def _check_sqlite_sidecars(database: Path) -> None:
+    """Raise when a source database has an unsafe ``-wal`` or ``-shm`` sidecar."""
+    for suffix in ("-wal", "-shm"):
+        sidecar = database.with_name(database.name + suffix)
+        try:
+            status = os.lstat(sidecar)
+        except FileNotFoundError, NotADirectoryError:
+            continue
+        if not stat.S_ISREG(status.st_mode):
+            raise OSError(f"{sidecar} is not a regular file")
+        if status.st_nlink > 1:
+            raise OSError(f"{sidecar} has more than one hard link")
+
+
 def _leave_write_ahead_mode(snapshot: Path) -> None:
     """Mark an archived database copy as a plain single-file database.
 
@@ -107,11 +123,11 @@ def _leave_write_ahead_mode(snapshot: Path) -> None:
 def has_sqlite_data_loss(archived: Path, candidate: Path) -> bool:
     """Return whether ``candidate`` dropped any table or row from ``archived``.
 
-    Virtual, shadow, and internal ``sqlite_*`` tables are ignored. Duplicate
-    ``NULL`` values in a nullable primary key are matched by ``IS``, so
-    dropping one duplicate ``NULL`` key while another remains is not flagged.
-    Any error while opening or querying either database counts as data loss,
-    so the archived copy is kept when in doubt.
+    Virtual, shadow, and internal ``sqlite_*`` tables are ignored. Keys that
+    contain ``NULL`` are compared by row count per distinct key tuple, so
+    dropping one duplicate ``NULL`` key is flagged too. Any error while opening
+    or querying either database counts as data loss, so the archived copy is
+    kept when in doubt.
     """
     try:
         return _check_sqlite_data_loss(archived, candidate)
@@ -163,7 +179,31 @@ def _has_missing_rows(connection: sqlite3.Connection, table: str) -> bool:
         f"select 1 from candidate.{quoted_table} as cur where {match}"
         f") limit 1"
     )
-    return connection.execute(query).fetchone() is not None
+    if connection.execute(query).fetchone() is not None:
+        return True
+    return _has_fewer_null_keys(connection, quoted_table, archived_keys)
+
+
+def _has_fewer_null_keys(
+    connection: sqlite3.Connection,
+    quoted_table: str,
+    keys: tuple[str, ...],
+) -> bool:
+    """Return whether ``candidate`` has fewer rows for any key containing NULL."""
+    cols = ", ".join(_quote_identifier(col) for col in keys)
+    null_filter = " or ".join(f"{_quote_identifier(col)} is null" for col in keys)
+    archived_rows = connection.execute(
+        f"select {cols}, count(*) from main.{quoted_table} "
+        f"where {null_filter} group by {cols}"
+    ).fetchall()
+    if not archived_rows:
+        return False
+    candidate_rows = connection.execute(
+        f"select {cols}, count(*) from candidate.{quoted_table} "
+        f"where {null_filter} group by {cols}"
+    ).fetchall()
+    candidate_counts = {row[:-1]: row[-1] for row in candidate_rows}
+    return any(row[-1] > candidate_counts.get(row[:-1], 0) for row in archived_rows)
 
 
 def _key_columns(
@@ -184,7 +224,7 @@ def _key_columns(
 
 def _file_uri(path: Path, query: str) -> str:
     """Return a SQLite ``file://`` URI for ``path`` with ``query`` parameters."""
-    return f"{Path(os.path.abspath(path)).as_uri()}?{query}"
+    return f"{Path(os.path.realpath(path)).as_uri()}?{query}"
 
 
 def _quote_identifier(name: str) -> str:

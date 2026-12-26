@@ -58,6 +58,10 @@ _SIGNATURES = (
 )
 # Format name at bytes 8 to 12 of a RIFF file and its content type.
 _RIFF_FORMATS = {b"WEBP": "image/webp", b"WAVE": "audio/wav"}
+_EMPTY_CONTENT_VALUES: tuple[Any, ...] = (None, "", [], {})
+_RECOGNIZED_CONTENT_TYPES = frozenset(
+    {"text", "multimodal_text", "code", "execution_output"}
+)
 
 
 class ChatGpt(Harness):
@@ -125,6 +129,12 @@ class ChatGpt(Harness):
 
     def asset(self, session: Session, filename: str) -> Asset | None:
         if Path(filename).name != filename or not filename.endswith(".dat"):
+            return None
+        try:
+            conversation = _load_conversation(session)
+        except OSError:
+            return None
+        if filename not in _conversation_asset_filenames(conversation):
             return None
         export = session.path.parent
         path = export / filename
@@ -234,19 +244,27 @@ def _list_texts(content: Any) -> list[str]:
     """Return the texts in the content of one message, including transcriptions."""
     if not isinstance(content, dict):
         return []
-    texts = []
-    for part in content.get("parts") or []:
-        if isinstance(part, str):
-            texts.append(part)
-        elif (
-            isinstance(part, dict)
-            and part.get("content_type") == "audio_transcription"
-            and isinstance(part.get("text"), str)
-        ):
-            texts.append(part["text"])
-    if not texts and isinstance(content.get("content"), str):
-        texts.append(content["content"])
-    return texts
+    parts = content.get("parts")
+    texts = [
+        text
+        for part in (parts if isinstance(parts, list) else ())
+        if (text := _part_preview_text(part)) is not None
+    ]
+    if texts:
+        return texts
+    fallback = non_empty_str(content.get("text")) or non_empty_str(
+        content.get("content")
+    )
+    return [fallback] if fallback is not None else []
+
+
+def _part_preview_text(part: Any) -> str | None:
+    """Return the text of one content part for previews, or None."""
+    if isinstance(part, str):
+        return part
+    if isinstance(part, dict) and part.get("content_type") == "audio_transcription":
+        return non_empty_str(part.get("text"))
+    return None
 
 
 def _convert_message(
@@ -308,7 +326,7 @@ def _convert_content(
 ) -> tuple[list[Part], set[str]]:
     """Return the viewer parts of a message and the file ids that they show."""
     if not isinstance(content, dict):
-        return [], set()
+        return ([UnknownPart(raw=content)] if content else []), set()
     kind = content.get("content_type")
     if kind == "thoughts":
         return _convert_thoughts(content), set()
@@ -316,17 +334,50 @@ def _convert_content(
         text = content.get("content")
         return ([ThinkingPart(text=text)] if text else []), set()
 
+    parts, referenced = _convert_parts(
+        content.get("parts"), export, asset_names, attachments
+    )
+    if parts:
+        return parts, referenced
+    text = non_empty_str(content.get("text")) or non_empty_str(content.get("content"))
+    if text is not None:
+        return [TextPart(text=text)], referenced
+    if _has_unrecognized_content(content, kind):
+        return [UnknownPart(raw=content)], referenced
+    return [], referenced
+
+
+def _convert_parts(
+    raw_parts: Any,
+    export: Path,
+    asset_names: dict[str, str],
+    attachments: dict[str, JsonObject],
+) -> tuple[list[Part], set[str]]:
+    """Convert a list of content parts into viewer parts and referenced file ids."""
+    if not isinstance(raw_parts, list):
+        return [], set()
     parts: list[Part] = []
     referenced: set[str] = set()
-    for part in content.get("parts") or []:
+    for part in raw_parts:
         converted, file_id = _convert_part(part, export, asset_names, attachments)
         if file_id:
             referenced.add(file_id)
         if converted is not None:
             parts.append(converted)
-    if not parts and isinstance(content.get("content"), str):
-        parts.append(TextPart(text=content["content"]))
     return parts, referenced
+
+
+def _has_unrecognized_content(content: JsonObject, kind: Any) -> bool:
+    """Return whether ``content`` holds non-empty unrecognized data."""
+    if kind in _RECOGNIZED_CONTENT_TYPES:
+        return False
+    if kind is None and isinstance(content.get("parts"), list):
+        return False
+    return any(
+        value not in _EMPTY_CONTENT_VALUES
+        for key, value in content.items()
+        if key != "content_type"
+    )
 
 
 def _convert_thoughts(content: JsonObject) -> list[Part]:
@@ -429,10 +480,64 @@ def _convert_attachment(
     )
 
 
+def _part_file_id(part: Any) -> str | None:
+    """Return the file id referenced by a media asset pointer part, or None."""
+    if not isinstance(part, dict):
+        return None
+    kind = part.get("content_type") or part.get("type")
+    if kind in ("image_asset_pointer", "audio_asset_pointer"):
+        return _read_file_id(part.get("asset_pointer"))
+    if kind == "real_time_user_audio_video_asset_pointer":
+        audio = part.get("audio_asset_pointer")
+        return (
+            _read_file_id(audio.get("asset_pointer"))
+            if isinstance(audio, dict)
+            else None
+        )
+    return None
+
+
+def _message_file_ids(message: JsonObject) -> Iterator[str]:
+    """Yield every attachment or media pointer file id referenced by ``message``."""
+    metadata = message.get("metadata")
+    if isinstance(metadata, dict):
+        yield from _list_attachments(metadata)
+    content = message.get("content")
+    if isinstance(content, dict):
+        parts = content.get("parts")
+        for part in parts if isinstance(parts, list) else []:
+            file_id = _part_file_id(part)
+            if file_id:
+                yield file_id
+
+
+def _conversation_asset_filenames(conversation: JsonObject) -> set[str]:
+    """Return the ``.dat`` filenames referenced by ``conversation``."""
+    mapping = conversation.get("mapping")
+    if not isinstance(mapping, dict):
+        return set()
+    filenames: set[str] = set()
+    for node in mapping.values():
+        message = node.get("message") if isinstance(node, dict) else None
+        if not isinstance(message, dict):
+            continue
+        for file_id in _message_file_ids(message):
+            name = _asset_filename(file_id)
+            if name is not None:
+                filenames.add(name)
+    return filenames
+
+
+def _asset_filename(file_id: str) -> str | None:
+    """Return the safe ``.dat`` filename for ``file_id``, or None if unsafe."""
+    filename = file_id if file_id.endswith(".dat") else f"{file_id}.dat"
+    return filename if Path(filename).name == filename else None
+
+
 def _find_asset_file(export: Path, file_id: str) -> str | None:
     """Return the name of the ``.dat`` file for ``file_id`` when the export has it."""
-    filename = file_id if file_id.endswith(".dat") else f"{file_id}.dat"
-    if Path(filename).name != filename:
+    filename = _asset_filename(file_id)
+    if filename is None:
         return None
     path = export / filename
     if path.is_file() and not path.is_symlink():

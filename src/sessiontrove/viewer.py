@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import errno
 import os
+import stat
 import threading
 import time
 import webbrowser
@@ -58,6 +59,7 @@ class ViewerServer(ThreadingHTTPServer):
     def __init__(self, root: Path, port: int = 0) -> None:
         super().__init__(("127.0.0.1", port), _Handler)
         self.root = Path(root)
+        self._real_root = Path(os.path.realpath(self.root))
         self._harnesses = load_harnesses()
         self._sessions: dict[str, tuple[Harness, Session]] = {}
         self._lock = threading.Lock()
@@ -102,6 +104,19 @@ class ViewerServer(ThreadingHTTPServer):
         with self._lock:
             return self._sessions.get(session_id)
 
+    def is_inside_archive(self, path: Path) -> bool:
+        """Return whether ``path`` is a regular file whose real path lies in root."""
+        try:
+            status = os.lstat(path)
+        except OSError:
+            return False
+        if not stat.S_ISREG(status.st_mode):
+            return False
+        real_path = Path(os.path.realpath(path))
+        return real_path != self._real_root and real_path.is_relative_to(
+            self._real_root
+        )
+
 
 class _Handler(BaseHTTPRequestHandler):
     """Answer the requests of the viewer page."""
@@ -113,6 +128,9 @@ class _Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         query = parse_qs(url.query)
         try:
+            if not self._is_allowed_request():
+                self._send(403, "text/plain; charset=utf-8", b"forbidden")
+                return
             if url.path == "/":
                 self._send_static("index.html")
             elif url.path.startswith("/static/"):
@@ -138,13 +156,30 @@ class _Handler(BaseHTTPRequestHandler):
 
     # Private methods.
 
+    def _is_allowed_request(self) -> bool:
+        """Return whether the request carries an allowed Host and Origin."""
+        port = self._viewer.server_address[1]
+        allowed_hosts = (f"127.0.0.1:{port}", f"localhost:{port}")
+        hosts = self.headers.get_all("Host")
+        if hosts is None or len(hosts) != 1:
+            return False
+        if hosts[0].strip().lower() not in allowed_hosts:
+            return False
+        origins = self.headers.get_all("Origin")
+        if origins is None:
+            return True
+        if len(origins) != 1:
+            return False
+        allowed_origins = (f"http://127.0.0.1:{port}", f"http://localhost:{port}")
+        return origins[0].strip().lower() in allowed_origins
+
     def _send_session(self, session_id: str) -> None:
         entry = self._viewer.lookup(session_id)
         if entry is None:
             self._send_not_found()
             return
         harness, session = entry
-        if session.path.is_symlink() or not session.path.is_file():
+        if not self._viewer.is_inside_archive(session.path):
             self._send_not_found()
             return
         try:
@@ -164,8 +199,11 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_not_found()
             return
         harness, session = entry
+        if not self._viewer.is_inside_archive(session.path):
+            self._send_not_found()
+            return
         asset = harness.asset(session, filename)
-        if asset is None:
+        if asset is None or not self._viewer.is_inside_archive(asset.path):
             self._send_not_found()
             return
         try:

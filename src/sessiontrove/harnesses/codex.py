@@ -21,6 +21,7 @@ from typing import Any, TextIO
 from sessiontrove.authors import build_user_record, classify_text
 from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._common import (
+    READER_ERRORS,
     chain_records,
     format_preview,
     iter_head_records,
@@ -56,6 +57,11 @@ from sessiontrove.records import (
 # uncompressed file as a prefix.
 _ROLLOUT_PATTERNS = ("*.jsonl", "*.jsonl.zst")
 _ROLLOUT_SUFFIXES = (".jsonl", ".jsonl.zst")
+_OLDER_COPY_RECORD = CustomRecord(
+    header=RecordHeader(id="older-copy"),
+    custom_type="older copy",
+    raw="The newest archived copy of this session is damaged. This is the other copy.",
+)
 _ROLLOUT_DIRS = ("sessions", "archived_sessions")
 _SKIPPED_EVENTS = frozenset(
     {
@@ -102,28 +108,51 @@ class Codex(Harness):
                 target=Path("archived_sessions"),
                 patterns=_ROLLOUT_PATTERNS,
             ),
-            Source(path=codex_dir / "history.jsonl", target=Path("history.jsonl")),
+            Source(
+                path=codex_dir / "history.jsonl",
+                target=Path("history.jsonl"),
+                is_file=True,
+            ),
             Source(
                 path=codex_dir / "session_index.jsonl",
                 target=Path("session_index.jsonl"),
+                is_file=True,
             ),
         )
 
     def find_sessions(self, store_dir: Path) -> Iterator[Session]:
         titles = _read_titles(store_dir / "session_index.jsonl")
         return iter_sessions(
-            _list_session_files(store_dir), lambda path: _summarize(path, titles)
+            _list_session_groups(store_dir),
+            lambda paths: _summarize_group(paths, titles),
         )
 
     def parse(self, session: Session) -> Transcript:
+        sibling = _find_sibling(session.path)
+        is_older = sibling is not None and _rank_copy(sibling) > _rank_copy(
+            session.path
+        )
+        first_records: list[Record] = [_OLDER_COPY_RECORD] if is_older else []
+        try:
+            return self._parse_rollout(session, session.path, first_records)
+        except OSError:
+            if sibling is None or not _is_same_session(sibling, session):
+                raise
+            return self._parse_rollout(session, sibling, [_OLDER_COPY_RECORD])
+
+    # Private methods.
+
+    def _parse_rollout(
+        self, session: Session, path: Path, records: list[Record]
+    ) -> Transcript:
+        """Return the transcript in ``path``, after the given first records."""
         session_id: str | None = None
         started: str | None = None
         cwd: str | None = None
         saw_meta = False
-        records: list[Record] = []
         tool_names: dict[Any, Any] = {}
         context = _TurnContext()
-        with _open_rollout(session.path) as handle:
+        with _open_rollout(path) as handle:
             for number, line, record in iter_json_lines(handle):
                 if record is None:
                     records.append(unreadable_line_record(number, line))
@@ -166,22 +195,52 @@ class Codex(Harness):
         )
 
 
-def _list_session_files(store_dir: Path) -> list[Path]:
-    """Return the rollout files of the current and archived sessions.
+def _list_session_groups(store_dir: Path) -> list[list[Path]]:
+    """Return candidate rollout files grouped per session, preferred copy first.
 
     Codex compresses a finished rollout, and the archive keeps the plain file
-    that it copied before. Of such a pair, only the file that was modified last
-    is returned, and the compressed one when both have the same time.
+    that it copied before. Within each pair, the file modified last comes
+    first, and the compressed one comes first when both have the same time.
     """
-    newest: dict[Path, Path] = {}
+    groups: dict[Path, list[Path]] = {}
     for rollout_dir in _ROLLOUT_DIRS:
         directory = real_dir(store_dir, rollout_dir)
         for path in list_files(directory, suffixes=_ROLLOUT_SUFFIXES):
             plain = path.with_name(path.name.removesuffix(".zst"))
-            other = newest.get(plain)
-            if other is None or _read_mtime_ns(path) >= _read_mtime_ns(other):
-                newest[plain] = path
-    return list(newest.values())
+            groups.setdefault(plain, []).append(path)
+    return [sorted(paths, key=_rank_copy, reverse=True) for paths in groups.values()]
+
+
+def _rank_copy(path: Path) -> tuple[int, bool]:
+    """Return the sort key by which the preferred copy of a rollout is highest."""
+    return _read_mtime_ns(path), path.name.endswith(".zst")
+
+
+def _find_sibling(path: Path) -> Path | None:
+    """Return the other copy of a rollout, plain or compressed, if it is a file."""
+    plain_name = path.name.removesuffix(".zst")
+    name = plain_name if plain_name != path.name else f"{plain_name}.zst"
+    sibling = path.with_name(name)
+    return sibling if sibling.is_file() and not sibling.is_symlink() else None
+
+
+def _is_same_session(sibling: Path, session: Session) -> bool:
+    """Return whether the other copy is a readable rollout of the same session."""
+    try:
+        other = _summarize(sibling, {})
+    except READER_ERRORS:
+        return False
+    return other is not None and other.session_id == session.session_id
+
+
+def _summarize_group(paths: Sequence[Path], titles: dict[str, str]) -> Session | None:
+    """Return the session row of the first readable rollout in ``paths``."""
+    for path in paths:
+        try:
+            return _summarize(path, titles)
+        except READER_ERRORS:
+            continue
+    return None
 
 
 def _read_mtime_ns(path: Path) -> int:
@@ -211,16 +270,20 @@ def _open_rollout(path: Path) -> Generator[TextIO]:
 
 
 def _summarize(path: Path, titles: dict[str, str]) -> Session | None:
-    """Return the session row of one rollout, or None when it is not a chat."""
+    """Return the session row of one rollout, or None for a subagent rollout.
+
+    Raises:
+      ValueError: The file does not start with a rollout header.
+    """
     with _open_rollout(path) as handle:
         header = next(iter_head_records(handle, 1), None)
         if header is None:
-            return None
+            raise ValueError(f"{path} has no rollout header")
         if isinstance(header, dict):
-            if header.get("type") != "session_meta":
-                return None
             payload = header.get("payload")
-            if not isinstance(payload, dict) or isinstance(payload.get("source"), dict):
+            if header.get("type") != "session_meta" or not isinstance(payload, dict):
+                raise ValueError(f"{path} has no rollout header")
+            if isinstance(payload.get("source"), dict):
                 return None
         else:
             header = {}

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import tempfile
 from pathlib import Path
 
 # Steps in which filesystems store modification times: 1 ns on APFS and ext4,
@@ -22,19 +21,13 @@ _MTIME_STEPS_NS = (
 _PROBE_MTIME_NS = 1_234_567_891_234_567_891
 
 
-def measure_mtime_step(
-    directory: Path, *, temporary_prefix: str = ".sessiontrove-"
-) -> int:
-    """Return the step in which the filesystem of ``directory`` stores times."""
-    handle, name = tempfile.mkstemp(dir=directory, prefix=temporary_prefix)
-    os.close(handle)
-    probe = Path(name)
-    try:
-        os.utime(probe, ns=(_PROBE_MTIME_NS, _PROBE_MTIME_NS))
-        stored_ns = os.stat(probe).st_mtime_ns
-    finally:
-        probe.unlink(missing_ok=True)
-    return _guess_mtime_step(stored_ns)
+def measure_mtime_step(probe: Path) -> int:
+    """Return the step in which the filesystem of the file ``probe`` stores times.
+
+    The modification time of ``probe`` is overwritten.
+    """
+    os.utime(probe, ns=(_PROBE_MTIME_NS, _PROBE_MTIME_NS))
+    return _guess_mtime_step(os.stat(probe).st_mtime_ns)
 
 
 def estimate_mtime_step(machine_dir: Path) -> int:

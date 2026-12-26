@@ -74,15 +74,13 @@ def install_copy(
     prepare_dir(previous_dir)
     base_name = f"{destination.name}.{format_utc_mtime(archived_stat.st_mtime_ns)}"
     previous_path, linked = _preserve_existing(destination, previous_dir, base_name)
+    ensure_private_file_mode(previous_path)
     try:
         os.replace(temporary, destination)
     except BaseException:
-        if linked:
-            previous_path.unlink(missing_ok=True)
-        else:
+        if not linked and not os.path.lexists(destination):
             os.rename(previous_path, destination)
         raise
-    ensure_private_file_mode(previous_path)
     return True
 
 

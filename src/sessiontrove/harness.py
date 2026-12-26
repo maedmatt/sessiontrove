@@ -74,6 +74,9 @@ class Source:
     target: Path
     """Location in the archive, relative to ``<archive>/<machine>/<harness name>``."""
 
+    is_file: bool = False
+    """Whether ``path`` is a single file rather than a directory tree."""
+
     patterns: tuple[str, ...] = ("*",)
     """Globs that select the files to copy.
 

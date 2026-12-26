@@ -114,7 +114,11 @@ class ClaudeCode(Harness):
                 patterns=("*.jsonl", "agent-*.meta.json", "*/tool-results/*"),
                 exclude_patterns=TEMPORARY_PATTERNS,
             ),
-            Source(path=config_dir / "history.jsonl", target=Path("history.jsonl")),
+            Source(
+                path=config_dir / "history.jsonl",
+                target=Path("history.jsonl"),
+                is_file=True,
+            ),
         )
 
     def find_sessions(self, store_dir: Path) -> Iterator[Session]:

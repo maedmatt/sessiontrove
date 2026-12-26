@@ -1,0 +1,45 @@
+name: release
+
+# Publishes a pushed tag such as v0.3.0 to PyPI. PyPI trusts this workflow, so
+# the repository holds no password or token.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.0.1
+        with:
+          enable-cache: false
+      - name: Check that the tag matches the version
+        run: test "$GITHUB_REF_NAME" = "v$(uv version --short)"
+      - run: uv run pytest
+      - run: uv build
+      - name: Run the built command
+        run: uv tool run --from dist/*.whl sessiontrove --version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: astral-sh/setup-uv@v10.0.1
+        with:
+          enable-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - run: uv publish --trusted-publishing always

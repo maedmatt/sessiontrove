@@ -108,6 +108,26 @@ def test_archives_rollouts_history_and_thread_names_only(
     }
 
 
+def test_directory_at_history_file_path_is_refused(
+    tmp_path: Path,
+    machine: str,
+    write: Callable[..., None],
+    list_files: Callable[[Path], set[str]],
+) -> None:
+    """A directory placed at ``history.jsonl`` is reported and nothing in it copies."""
+    home = tmp_path / "home"
+    write(home / ".codex/history.jsonl/another.secret", "secret")
+    destination = tmp_path / "archive"
+
+    report = archive(destination, machine, (HARNESS,), host=Host(home=home))
+
+    assert report.num_copied == {"codex": 0}
+    assert [(failure.harness, failure.path) for failure in report.failures] == [
+        ("codex", home / ".codex/history.jsonl")
+    ]
+    assert list_files(destination) == set()
+
+
 def test_find_discovers_rollouts_in_both_stores(tmp_path: Path) -> None:
     """Rollouts are found in the current and the archived sessions."""
     root = tmp_path / "archive"
@@ -196,11 +216,11 @@ def test_find_lists_one_file_of_a_plain_and_compressed_pair(
 def test_parse_reads_a_compressed_rollout_like_a_plain_one(tmp_path: Path) -> None:
     """The same lines give the same records, compressed or not."""
     lines = [META, user_message("hello"), "not json", envelope("compacted", {})]
-    write_lines(tmp_path / "rollout.jsonl", lines)
-    write_compressed_lines(tmp_path / "rollout.jsonl.zst", lines)
+    write_lines(tmp_path / "plain/rollout.jsonl", lines)
+    write_compressed_lines(tmp_path / "compressed/rollout.jsonl.zst", lines)
 
-    plain = HARNESS.parse(Session(path=tmp_path / "rollout.jsonl"))
-    compressed = HARNESS.parse(Session(path=tmp_path / "rollout.jsonl.zst"))
+    plain = HARNESS.parse(Session(path=tmp_path / "plain/rollout.jsonl"))
+    compressed = HARNESS.parse(Session(path=tmp_path / "compressed/rollout.jsonl.zst"))
 
     assert len(plain.records) == 3
     assert compressed == plain
@@ -219,6 +239,50 @@ def test_damaged_compressed_rollout_is_skipped_and_cannot_be_parsed(
     assert scan_archive(tmp_path / "archive", (HARNESS,)) == []
     with pytest.raises(OSError, match="cannot decompress"):
         HARNESS.parse(Session(path=path))
+
+
+def test_damaged_preferred_rollout_falls_back_to_readable_sibling(
+    tmp_path: Path,
+) -> None:
+    """If the newer compressed rollout is unreadable, the plain sibling is listed."""
+    sessions = tmp_path / "archive/mac/codex/sessions"
+    plain = sessions / "x.jsonl"
+    compressed = sessions / "x.jsonl.zst"
+    write_lines(plain, [META, user_message("notes")])
+    compressed.write_bytes(b"bad")
+    os.utime(plain, (100, 100))
+    os.utime(compressed, (200, 200))
+
+    found = scan_archive(tmp_path / "archive", (HARNESS,))
+
+    assert len(found) == 1
+    assert found[0].path == plain
+    assert found[0].preview == "notes"
+
+
+def test_unreadable_plain_preferred_rollout_falls_back_to_compressed_sibling(
+    tmp_path: Path,
+) -> None:
+    """If the newer plain rollout cannot be opened, the compressed sibling is listed."""
+    if os.geteuid() == 0:
+        pytest.skip("root can read every file")
+    sessions = tmp_path / "archive/mac/codex/sessions"
+    plain = sessions / "x.jsonl"
+    compressed = sessions / "x.jsonl.zst"
+    write_lines(plain, [META, user_message("plain")])
+    write_compressed_lines(compressed, [META, user_message("compressed notes")])
+    os.utime(compressed, (100, 100))
+    os.utime(plain, (200, 200))
+    os.chmod(plain, 0o000)
+
+    try:
+        found = scan_archive(tmp_path / "archive", (HARNESS,))
+    finally:
+        os.chmod(plain, 0o600)
+
+    assert len(found) == 1
+    assert found[0].path == compressed
+    assert found[0].preview == "compressed notes"
 
 
 def test_parse_maps_and_deduplicates_the_two_streams(tmp_path: Path) -> None:
@@ -450,3 +514,68 @@ def test_parse_populates_title_from_session_index(tmp_path: Path) -> None:
 
     assert parsed_standalone.title == "Ship release"
     assert parsed_scanned.title == "Ship release"
+
+
+@pytest.mark.parametrize("damaged_lines", [[], ["{}"], [envelope("event_msg", {})]])
+def test_rollout_without_a_header_falls_back_to_its_sibling(
+    tmp_path: Path, damaged_lines: list
+) -> None:
+    """A newer copy that decompresses but holds no header is not preferred."""
+    path = tmp_path / "codex/sessions/rollout.jsonl"
+    write_lines(path, [META, user_message("readable copy")])
+    os.utime(path, (1_000, 1_000))
+    write_compressed_lines(path.with_name("rollout.jsonl.zst"), damaged_lines)
+
+    [session] = HARNESS.find_sessions(tmp_path / "codex")
+
+    assert session.path == path
+    assert session.preview == "readable copy"
+
+
+def test_rollout_with_a_truncated_tail_is_read_from_its_sibling(tmp_path: Path) -> None:
+    """The other copy is shown, and a first record says so."""
+    path = tmp_path / "codex/sessions/rollout.jsonl"
+    lines = [META, *(user_message(f"message {number}") for number in range(5_000))]
+    write_lines(path, lines)
+    os.utime(path, (1_000, 1_000))
+    compressed = path.with_name("rollout.jsonl.zst")
+    write_compressed_lines(compressed, lines)
+    compressed.write_bytes(compressed.read_bytes()[:-2])
+    [session] = HARNESS.find_sessions(tmp_path / "codex")
+    assert session.path == compressed
+
+    records = HARNESS.parse(session).records
+
+    assert len(records) == 5_001
+    assert isinstance(records[0], CustomRecord)
+    assert records[0].custom_type == "older copy"
+
+
+def test_older_copy_chosen_while_listing_says_so(tmp_path: Path) -> None:
+    """The notice also appears when the newer copy has no readable header."""
+    path = tmp_path / "codex/sessions/rollout.jsonl"
+    write_lines(path, [META, user_message("readable copy")])
+    os.utime(path, (1_000, 1_000))
+    write_compressed_lines(path.with_name("rollout.jsonl.zst"), [])
+    [session] = HARNESS.find_sessions(tmp_path / "codex")
+
+    first = HARNESS.parse(session).records[0]
+
+    assert isinstance(first, CustomRecord)
+    assert first.custom_type == "older copy"
+
+
+def test_sibling_of_another_session_is_not_shown(tmp_path: Path) -> None:
+    """A damaged rollout is an error when the other file has a different id."""
+    path = tmp_path / "codex/sessions/rollout.jsonl"
+    lines = [META, *(user_message(f"message {number}") for number in range(5_000))]
+    other = envelope("session_meta", {"id": "another-session"})
+    write_lines(path, [other, user_message("not this session")])
+    os.utime(path, (1_000, 1_000))
+    compressed = path.with_name("rollout.jsonl.zst")
+    write_compressed_lines(compressed, lines)
+    compressed.write_bytes(compressed.read_bytes()[:-2])
+    [session] = HARNESS.find_sessions(tmp_path / "codex")
+
+    with pytest.raises(OSError, match="cannot decompress"):
+        HARNESS.parse(session)

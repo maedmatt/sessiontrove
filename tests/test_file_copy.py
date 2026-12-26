@@ -136,3 +136,23 @@ def test_replaced_sqlite_snapshot_loses_the_log_files_of_the_old_one(
     )
 
     assert list_files(archived) == {"conversation.db"}
+
+
+def test_writer_refuses_to_replace_the_source_file_itself(
+    tmp_path: Path, machine: str, write: Callable[..., None]
+) -> None:
+    """``ArchiveWriter.copy`` refuses when source and destination share an inode."""
+    machine_dir = tmp_path / "archive" / machine
+    archived = machine_dir / "agent/opencode.db"
+    write(archived, "live database")
+    hardlink = tmp_path / "live/opencode.db"
+    hardlink.parent.mkdir()
+    os.link(archived, hardlink)
+    inode_before = os.stat(hardlink).st_ino
+
+    with ArchiveWriter(machine_dir) as writer:
+        with pytest.raises(ValueError, match="same file as source"):
+            writer.copy(hardlink, "agent", Path("opencode.db"))
+
+    assert os.stat(hardlink).st_ino == inode_before
+    assert hardlink.read_text(encoding="utf-8") == "live database"

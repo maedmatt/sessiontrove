@@ -63,6 +63,7 @@ class OpenCode(Harness):
             Source(
                 path=data_dir / "opencode.db",
                 target=Path("opencode.db"),
+                is_file=True,
                 kind="sqlite",
             ),
             Source(

@@ -73,7 +73,9 @@ def archive(
     for harness in harnesses:
         check_directory_name(f"harness name {harness.name!r}", harness.name)
     host = Host.current() if host is None else host
-    destination = Path(os.path.abspath(destination.expanduser()))
+    # The real path is used from here on. Removing ".." from the text of a path
+    # would name another directory when a symlink comes before it.
+    destination = Path(os.path.realpath(destination.expanduser()))
     report = ArchiveReport(machine_dir=destination / machine)
 
     sources = _collect_sources(harnesses, host, report)
@@ -124,7 +126,7 @@ def _select_present(
     present: list[tuple[str, Source]] = []
     for name, source in sources:
         try:
-            os.stat(os.path.abspath(source.path))
+            os.stat(source.path)
         except FileNotFoundError, NotADirectoryError:
             continue
         except OSError as error:
@@ -166,30 +168,39 @@ def _read_identity(path: Path) -> tuple[int, int] | None:
 def _read_ancestor_identities(path: Path) -> set[tuple[int, int]]:
     """Return the identity of ``path`` and of each directory that contains it.
 
-    Symlinks in ``path`` are resolved first. Paths that do not exist yet have
-    no identity and are left out.
+    Checks both ``path`` as given and after resolving symlinks, so a symlink
+    pointing into or out of the archive is still caught. Paths that do not
+    exist yet have no identity and are left out.
     """
     real_path = Path(os.path.realpath(path))
-    identities = (_read_identity(item) for item in (real_path, *real_path.parents))
+    candidates = (path, *path.parents, real_path, *real_path.parents)
+    identities = (_read_identity(item) for item in candidates)
     return {identity for identity in identities if identity is not None}
 
 
 def _check_destination(
     machine_dir: Path, sources: Sequence[tuple[str, Source]]
 ) -> None:
-    """Raise when the archive and a copied directory contain one another.
+    """Raise when the archive and an existing source overlap.
 
-    Directories are compared by device and inode, so a symlink or a different
+    Paths are compared by device and inode, so a symlink or a different
     spelling of a name on a case-insensitive filesystem does not hide a match.
     """
     archive_identities = _read_ancestor_identities(machine_dir)
-    machine_identity = _read_identity(machine_dir)
+    archive_roots = {
+        identity
+        for identity in (
+            _read_identity(machine_dir),
+            _read_identity(machine_dir.parent),
+        )
+        if identity is not None
+    }
     for _, source in sources:
-        root = Path(os.path.abspath(source.path))
+        root = source.path.absolute()
         root_identity = _read_identity(root)
-        if root_identity is None or not os.path.isdir(root):
+        if root_identity is None:
             continue
         if root_identity in archive_identities:
             raise ValueError(f"destination cannot be inside {root}")
-        if machine_identity in _read_ancestor_identities(root):
+        if archive_roots & _read_ancestor_identities(root):
             raise ValueError(f"destination cannot contain {root}")

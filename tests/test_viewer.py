@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import errno
 import json
+import shutil
 import socket
+import subprocess
 import threading
 from collections.abc import Generator, Iterator, Sequence
 from contextlib import contextmanager
 from http.client import HTTPConnection
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -115,15 +118,40 @@ class NotesHarness(Harness):
         return Transcript(agent=self.name, records=(record,))
 
 
-def get(server: ViewerServer, path: str) -> tuple[int, dict[str, str], bytes]:
+def get(
+    server: ViewerServer,
+    path: str,
+    *,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, dict[str, str], bytes]:
     """Return the status, headers, and body of one GET request."""
     connection = HTTPConnection("127.0.0.1", server.server_address[1])
     try:
-        connection.request("GET", path)
+        connection.request("GET", path, headers=headers or {})
         response = connection.getresponse()
         return response.status, dict(response.getheaders()), response.read()
     finally:
         connection.close()
+
+
+def raw_get(
+    server: ViewerServer, path: str, header_lines: Sequence[str]
+) -> tuple[int, bytes]:
+    """Send a raw HTTP/1.1 GET request with exact header lines."""
+    port = server.server_address[1]
+    request = (
+        f"GET {path} HTTP/1.1\r\n"
+        + "".join(f"{line}\r\n" for line in header_lines)
+        + "Connection: close\r\n\r\n"
+    )
+    with socket.create_connection(("127.0.0.1", port)) as sock:
+        sock.sendall(request.encode("ascii"))
+        chunks: list[bytes] = []
+        while chunk := sock.recv(4096):
+            chunks.append(chunk)
+    head, _, body = b"".join(chunks).partition(b"\r\n\r\n")
+    status = int(head.split(b"\r\n", 1)[0].split(b" ")[1])
+    return status, body
 
 
 def test_binds_to_localhost_and_serves_locked_down_pages(server: ViewerServer) -> None:
@@ -522,6 +550,7 @@ def test_svg_attachment_is_served_as_download(tmp_path: Path) -> None:
     export = tmp_path / "export"
     export.mkdir()
     (export / "file-svg.dat").write_bytes(b'<svg xmlns="http://www.w3.org/2000/svg"/>')
+    (export / "unrelated.dat").write_bytes(b"unrelated secret")
     (export / "conversations-000.json").write_text(
         json.dumps(
             [
@@ -533,6 +562,11 @@ def test_svg_attachment_is_served_as_download(tmp_path: Path) -> None:
                             "message": {
                                 "author": {"role": "user"},
                                 "content": {"parts": ["icon"]},
+                                "metadata": {
+                                    "attachments": [
+                                        {"id": "file-svg", "name": "icon.svg"}
+                                    ]
+                                },
                             },
                         }
                     },
@@ -556,6 +590,13 @@ def test_svg_attachment_is_served_as_download(tmp_path: Path) -> None:
         assert asset_status == 200
         assert headers["Content-Type"] == "image/svg+xml"
         assert headers["Content-Disposition"].startswith("attachment;")
+
+        unreferenced_status, _, unreferenced_body = get(
+            server,
+            f"/api/asset?session={quote(session_id, safe='')}&file=unrelated.dat",
+        )
+        assert unreferenced_status == 404
+        assert b"unrelated secret" not in unreferenced_body
     finally:
         server.shutdown()
         server.server_close()
@@ -671,3 +712,357 @@ def test_viewer_exposes_author_and_sender_on_sessions_and_records(
             ("agent", "claude"),
             ("system", None),
         ]
+
+
+def test_viewer_rejects_foreign_host_and_origin_on_every_route(tmp_path: Path) -> None:
+    """Every route requires one loopback Host and rejects any foreign Origin."""
+    export = tmp_path / "export"
+    export.mkdir()
+    image = b"\x89PNG\r\n\x1a\nimage"
+    (export / "file-image.dat").write_bytes(image)
+    (export / "conversations-000.json").write_text(
+        json.dumps(
+            [
+                {
+                    "id": "chat-1",
+                    "title": "Private Title",
+                    "mapping": {
+                        "u1": {
+                            "id": "u1",
+                            "message": {
+                                "author": {"role": "user"},
+                                "content": {
+                                    "parts": [
+                                        {
+                                            "content_type": "image_asset_pointer",
+                                            "asset_pointer": "file-service://file-image",
+                                        },
+                                        "secret prompt",
+                                    ]
+                                },
+                            },
+                        }
+                    },
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    with run_server(export) as server:
+        port = server.server_address[1]
+        _, _, list_body = get(server, "/api/sessions")
+        session_id = json.loads(list_body)[0]["id"]
+        routes = (
+            "/",
+            "/static/viewer.js",
+            "/api/sessions",
+            f"/api/session?id={quote(session_id, safe='')}",
+            f"/api/asset?session={quote(session_id, safe='')}&file=file-image.dat",
+        )
+
+        # Valid loopback Hosts and matching Origins succeed.
+        for host in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            status, body = raw_get(server, "/api/sessions", [f"Host: {host}"])
+            assert status == 200
+            assert b"Private Title" in body
+            status, body = raw_get(
+                server, "/api/sessions", [f"Host: {host}", f"Origin: http://{host}"]
+            )
+            assert status == 200
+
+        # Foreign Host, missing Host, duplicate Host, and foreign Origin are refused.
+        bad_header_sets = (
+            [],
+            [f"Host: unrecognized.invalid:{port}"],
+            [f"Host: 127.0.0.1:{port + 1}"],
+            [f"Host: 127.0.0.1:{port}", f"Host: localhost:{port}"],
+            [f"Host: 127.0.0.1:{port}", "Origin: http://evil.example"],
+            [f"Host: 127.0.0.1:{port}", "Origin: null"],
+            [f"Host: 127.0.0.1:{port}", f"Origin: https://127.0.0.1:{port}"],
+            [
+                f"Host: 127.0.0.1:{port}",
+                f"Origin: http://127.0.0.1:{port}",
+                "Origin: http://evil.example",
+            ],
+        )
+        for route in routes:
+            for header_lines in bad_header_sets:
+                status, body = raw_get(server, route, header_lines)
+                assert status == 403, (route, header_lines)
+                assert b"Private Title" not in body
+                assert b"secret prompt" not in body
+                assert image not in body
+
+
+def test_viewer_refuses_ancestor_directory_swapped_for_symlink_after_scan(
+    tmp_path: Path,
+) -> None:
+    """Swapping a cached parent directory for an outside symlink gets 404."""
+    archive_root = tmp_path / "archive"
+    inside_export = archive_root / "export"
+    outside_export = tmp_path / "outside-export"
+    for directory, marker in (
+        (inside_export, "inside-marker"),
+        (outside_export, "outside-secret"),
+    ):
+        directory.mkdir(parents=True)
+        (directory / "file-image.dat").write_bytes(
+            b"\x89PNG\r\n\x1a\n" + marker.encode()
+        )
+        (directory / "conversations-000.json").write_text(
+            json.dumps(
+                [
+                    {
+                        "id": "chat-1",
+                        "title": marker,
+                        "mapping": {
+                            "u1": {
+                                "id": "u1",
+                                "message": {
+                                    "author": {"role": "user"},
+                                    "content": {
+                                        "parts": [
+                                            {
+                                                "content_type": "image_asset_pointer",
+                                                "asset_pointer": (
+                                                    "file-service://file-image"
+                                                ),
+                                            },
+                                            marker,
+                                        ]
+                                    },
+                                },
+                            }
+                        },
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+    with run_server(archive_root) as server:
+        status, _, body = get(server, "/api/sessions")
+        assert status == 200
+        session_id = json.loads(body)[0]["id"]
+
+        inside_export.rename(archive_root / "export-old")
+        inside_export.symlink_to(outside_export, target_is_directory=True)
+
+        session_status, _, session_body = get(
+            server, f"/api/session?id={quote(session_id, safe='')}"
+        )
+        asset_status, _, asset_body = get(
+            server,
+            f"/api/asset?session={quote(session_id, safe='')}&file=file-image.dat",
+        )
+
+    assert session_status == 404
+    assert b"outside-secret" not in session_body
+    assert asset_status == 404
+    assert b"outside-secret" not in asset_body
+
+
+def test_viewer_js_markdown_and_branch_loops_terminate() -> None:
+    """``static/viewer.js`` renders edge-case Markdown and handles parent cycles."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not available")
+    viewer_js = files("sessiontrove").joinpath("static", "viewer.js").read_text("utf-8")
+    harness = r"""
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+
+let createdNodes = 0;
+let nodeLimit = 5000;
+
+function makeNode(tag) {
+  createdNodes += 1;
+  if (createdNodes > nodeLimit) throw new Error("DOM node limit exceeded");
+  const node = {
+    setAttribute() {},
+    tag: String(tag).toLowerCase(),
+    className: "",
+    textContent: "",
+    dataset: {},
+    hidden: false,
+    children: [],
+    classList: {
+      add() {},
+      toggle() {},
+    },
+    addEventListener() {},
+    append(...items) {
+      for (const item of items) {
+        if (typeof item === "string") {
+          node.children.push({ tag: "#text", textContent: item, children: [] });
+        } else if (item) {
+          node.children.push(item);
+        }
+      }
+    },
+    replaceChildren(...items) {
+      node.children = [];
+      node.append(...items);
+    },
+  };
+  return node;
+}
+
+function collectText(node) {
+  if (!node) return "";
+  if (node.textContent) return node.textContent;
+  return (node.children || []).map(collectText).join("");
+}
+
+const byId = new Map();
+const sandbox = {
+  URLSearchParams,
+  document: {
+    createElement: makeNode,
+    getElementById(id) {
+      if (!byId.has(id)) byId.set(id, makeNode("div"));
+      return byId.get(id);
+    },
+    addEventListener() {},
+    querySelectorAll() {
+      return [];
+    },
+  },
+  history: { replaceState() {} },
+  location: { hash: "" },
+  fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve([]) }),
+};
+vm.createContext(sandbox);
+const source = process.argv[1];
+vm.runInContext(source, sandbox, { timeout: 2000 });
+
+// Indented heading up to three spaces.
+createdNodes = 0;
+const windows = sandbox.renderMarkdown("# Title\r\n~~~ js\r\nx\r\n~~~\r\n");
+assert.deepEqual(windows.children.map((node) => node.tag), ["h3", "pre"]);
+
+const h = sandbox.renderMarkdown("  ## Heading");
+assert.equal(h.children.length, 1);
+assert.equal(h.children[0].tag, "h4");
+assert.equal(collectText(h.children[0]), "Heading");
+
+// Fence with multiple words in the info string.
+createdNodes = 0;
+const f = sandbox.renderMarkdown("~~~ sh example\necho hi\n~~~");
+assert.equal(f.children.length, 1);
+assert.equal(f.children[0].tag, "pre");
+assert.equal(f.children[0].dataset.lang, "sh");
+assert.equal(f.children[0].textContent, "echo hi");
+
+// Unclosed multi-word fence and 4-space indented heading become blocks/paragraphs.
+createdNodes = 0;
+const p = sandbox.renderMarkdown("    ## Not a heading\n```inline```");
+assert.equal(p.children.length, 1);
+assert.equal(p.children[0].tag, "p");
+
+// Seeded random line mixes must always finish within a tight node budget.
+const fragments = [
+  "",
+  "plain text",
+  "## Heading",
+  "  ## Indented heading",
+  "   ### Three spaces",
+  "    ## Four spaces",
+  "~~~ sh example",
+  "```python title=demo",
+  "```inline```",
+  "```",
+  "~~~",
+  "    ~~~ indented",
+  "> quote",
+  "  > nested",
+  "- item",
+  "  1. ordered",
+  "| a | b |",
+  "| --- | --- |",
+  "---",
+  "***",
+];
+let seed = 123456789;
+function nextRand() {
+  seed = (seed * 1664525 + 1013904223) >>> 0;
+  return seed;
+}
+for (let trial = 0; trial < 200; trial += 1) {
+  const count = 1 + (nextRand() % 20);
+  const lines = [];
+  for (let i = 0; i < count; i += 1) {
+    lines.push(fragments[nextRand() % fragments.length]);
+  }
+  createdNodes = 0;
+  nodeLimit = 500;
+  sandbox.renderMarkdown(lines.join("\n"));
+}
+
+// Cyclic parentId graphs and duplicate record IDs must not hang.
+const cyclicSessions = [
+  {
+    id: "self",
+    meta: {},
+    records: [{ id: "a", parentId: "a", kind: "user", parts: [] }],
+  },
+  {
+    id: "two-cycle",
+    meta: {},
+    records: [
+      { id: "a", parentId: "b", kind: "user", parts: [] },
+      { id: "b", parentId: "a", kind: "assistant", parts: [] },
+    ],
+  },
+  {
+    id: "rooted-cycle",
+    meta: {},
+    records: [
+      { id: "r", parentId: null, kind: "user", parts: [] },
+      { id: "a", parentId: "r", kind: "assistant", parts: [] },
+      { id: "b", parentId: "a", kind: "user", parts: [] },
+      { id: "c", parentId: "b", kind: "assistant", parts: [] },
+      { id: "a", parentId: "c", kind: "assistant", parts: [] },
+    ],
+  },
+];
+for (const session of cyclicSessions) {
+  createdNodes = 0;
+  nodeLimit = 500;
+  sandbox.indexRecords(session);
+  const path = sandbox.pathTo(session, session.records[0].id);
+  assert.ok(path.length <= session.records.length);
+  const tip = sandbox.tipBelow(session, session.records[0].id);
+  assert.ok(typeof tip === "string");
+  const roots = session.children.get(null) || [];
+  sandbox.segmentsFrom(session, roots);
+  sandbox.segmentsFrom(session, [session.records[0].id]);
+}
+"""
+    result = subprocess.run(
+        [node, "-e", harness, viewer_js],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_root_with_dot_dot_after_a_symlink_lists_and_opens_the_same_archive(
+    tmp_path: Path,
+) -> None:
+    """The list and the transcript come from the directory the system resolves."""
+    lines = '{"type":"session","id":"s1"}\n'
+    for name in ("live", "other"):
+        path = tmp_path / name / "archive/mac/pi/sessions" / f"{name}.jsonl"
+        path.parent.mkdir(parents=True)
+        path.write_text(lines, encoding="utf-8")
+    (tmp_path / "live/child").mkdir()
+    (tmp_path / "other/link").symlink_to(tmp_path / "live/child")
+
+    with run_server(tmp_path / "other/link/../archive") as server:
+        [session] = json.loads(get(server, "/api/sessions")[2])
+        assert session["name"] == "live"
+        assert get(server, f"/api/session?id={quote(session['id'])}")[0] == 200

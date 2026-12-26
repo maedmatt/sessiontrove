@@ -22,7 +22,7 @@ If the archive directory does not exist yet, reading commands report the missing
 Sessiontrove requires Python 3.14 or newer and [uv](https://docs.astral.sh/uv/). Install the command:
 
 ```bash
-uv tool install git+https://github.com/maedmatt/sessiontrove
+uv tool install sessiontrove
 ```
 
 Then run it:
@@ -45,26 +45,19 @@ The machine name creates a stable top-level directory, such as `agent-sessions/m
 
 ## Search and read from the shell
 
-Run `sessiontrove` with no arguments for a short command overview, or `sessiontrove <command> --help` for full options.
-
 ```bash
-sessiontrove stats --by agent
-sessiontrove stats --by sender --from agents
-sessiontrove list --limit 10 --from user
-sessiontrove search "rate limit" --project . --since 30d
-sessiontrove search --from agents
+sessiontrove list --since 7d
+sessiontrove search "rate limit" --project .
 sessiontrove show a1b2c3d4 --turns 12-15
-sessiontrove show a1b2c3d4 --turns 12 --tools --match apply_patch
+sessiontrove show a1b2c3d4 --tools --match apply_patch
+sessiontrove stats --by project
 ```
 
-- `stats` summarizes sessions, turns, messages, and first/last activity grouped by `--by agent` (default), `project`, or `sender`, using the same filters as `list`.
-- `list` shows recent sessions ordered by last activity (file modification time, or per-session update time for multi-session stores) with their short id, local activity date, agent, starter author, turn count, and working directory. `list --from WHO` filters by who started the session; use `stats --by sender` or `search --from WHO` for all messages.
-- `search [TEXT]` matches whole words case-insensitively in any order (put double quotes around a phrase), and automatically falls back to matching inside longer words with a one-line notice when whole words find nothing. By default `search` covers message text only; pass `--tools` for tool calls/output and `--reasoning` for model reasoning. When nothing matches in messages, `search` checks tool output and reasoning in the same scan and reports their counts with a suggested command. Each session prints at most 3 hits (newest activity first) followed by `+N more in this session` and a `show` command; `--limit` counts hits as printed. Each hit prints the message's own local date and time (omitted when a store has none), with the timezone named once. `TEXT` may be omitted when at least one filter is given.
-- `list`, `search`, and `stats` share the same filters: `--agent NAME` (repeatable; unknown names fail with exit 2 and list valid agents), `--project NAME` (exact folder name when one exists, naming excluded sibling folders and `--project '*NAME*'` to include them, otherwise path substring, `.`, or path), `--since` (last activity: `7d`, `24h`, or `2026-12-01`), `--from WHO` (`user`, `agents`, `system`, or a sender agent's name), and `--limit N` (`0` for no limit). Suggested `Next:` commands preserve active filters, and when filters leave zero sessions, commands report what exists just outside them.
-- `show ID` prints the conversation for a short id (the last 8 characters of the agent's session id, longer when ambiguous), full native id, or unique substring, naming the author and local timestamp (when recorded) of every message (`user`, `agent (NAME)`, `system`, or `assistant`) with the timezone named once in the header. `show --from WHO` prints only messages from `WHO` (omitting assistant replies; drop `--from` to read the full turn). Turns start at each user or agent message and are numbered from 1 in file order; system messages stay inside the current turn, and records before turn 1 are turn 0. Pass `--match TEXT` to print only matching items (whole words first, automatic substring fallback), showing ~600-character context windows around matches (nearby matches joined, omitted characters named) unless `--full` is passed. Output stops at `--max-chars` (default `20000`, `0` for all) at a turn or message boundary and prints the exact continuation command. Without `--match`, tool inputs and outputs are cut to 1000 characters unless `--full`; reasoning is omitted unless `--reasoning`, and images or attachments are named without printing binary data.
-- Message authors are derived from harness metadata and text markers such as `[from NAME]`. A text marker is plain text and proves nothing about who really wrote a message.
-- Add `--json` on `archive`, `list`, `search`, `show`, or `stats` for structured JSON using consistent field names (`total_sessions`, `matched_sessions`, `total`, `shown`, `turns`, `author`, `sender`, `next`).
-- Reading commands print a one-line note on stderr when the archive is older than a day, pointing to `sessiontrove archive`.
+`search` looks for whole words in what you and the agents wrote; `--tools` and `--reasoning` add the rest. Each hit names a session id and a turn, and `show` prints them. A turn starts with a message from you or another agent. `show --match` prints only the parts that contain the text, which keeps long sessions readable. `stats` counts sessions, turns, and messages by agent, project, or sender.
+
+`list`, `search`, and `stats` share the filters `--agent`, `--project`, `--since`, `--from`, and `--limit`. `--from user` keeps your own messages apart from those that other agents wrote into the prompt, which Sessiontrove recognizes by markers such as `[from NAME]`. A marker is plain text and proves nothing about the sender.
+
+Every result ends with a useful next command, and `--json` gives the same data for scripts. Run `sessiontrove <command> --help` for all options.
 
 ## Use it from an agent
 
@@ -144,7 +137,7 @@ one.
 | OpenCode | `opencode.db` and legacy JSON files under `storage`, in `$XDG_DATA_HOME/opencode` or `~/.local/share/opencode` |
 | Pi | `sessions` under `$PI_CODING_AGENT_DIR` or `~/.pi/agent` |
 
-Claude, Codex, and Amp history files hold long-lived user prompts; project, thread, and rollout files hold the full transcripts. Codex compresses finished rollouts to `.jsonl.zst`, and both forms are archived. Antigravity CLI, Grok, and OpenCode keep conversations in SQLite databases, which are copied as consistent snapshots even while the agent is running. Note that `opencode.db` also contains `account` and `credential` tables, so treat an archive containing OpenCode data as holding credentials as well as conversations. The OpenCode viewer reads `opencode.db` and does not read legacy JSON files under `storage`. Before replacing an archived copy, Sessiontrove moves the old copy into `<archive>/<machine>/<agent>/.previous` whenever a plain file shrinks or a SQLite snapshot drops a table or a row's primary key (skipping virtual and shadow tables). Pi and OMP read the same `PI_CODING_AGENT_DIR` and `PI_CODING_AGENT_SESSION_DIR` variables; if you set one, both tools share that directory and it is archived for both. OpenClaw archives include its session index, transcripts, reset and deleted sessions, trajectories, caches, and migration or repair artifacts. Grok skips its `session_search.sqlite` index, and Amp skips `secrets.json`. Temporary and lock files are skipped.
+Claude, Codex, and Amp history files hold long-lived user prompts; project, thread, and rollout files hold the full transcripts. Codex compresses finished rollouts to `.jsonl.zst`, and both forms are archived. Antigravity CLI, Grok, and OpenCode keep conversations in SQLite databases, which are copied as consistent snapshots even while the agent is running. When a source database has a write-ahead log, SQLite may update its `-shm` index file while taking the snapshot, so Sessiontrove refuses that when the `-wal` or `-shm` file is not a regular file or has more than one hard link. SQLite does not open an empty database file or one in write-ahead mode whose log is empty; both are copied as plain files. Note that `opencode.db` also contains `account` and `credential` tables, so treat an archive containing OpenCode data as holding credentials as well as conversations. The OpenCode viewer reads `opencode.db` and does not read legacy JSON files under `storage`. Before replacing an archived copy, Sessiontrove moves the old copy into `<archive>/<machine>/<agent>/.previous` whenever a plain file shrinks or a SQLite snapshot drops a table or a row's primary key (skipping virtual and shadow tables). Pi and OMP read the same `PI_CODING_AGENT_DIR` and `PI_CODING_AGENT_SESSION_DIR` variables; if you set one, both tools share that directory and it is archived for both. OpenClaw archives include its session index, transcripts, reset and deleted sessions, trajectories, caches, and migration or repair artifacts. Grok skips its `session_search.sqlite` index, and Amp skips `secrets.json`. Temporary and lock files are skipped.
 
 ### Keep Claude Code transcripts
 
@@ -284,7 +277,7 @@ def _convert(record: JsonObject, header: RecordHeader) -> Record:
 HARNESS = Example()
 ```
 
-`name` is the agent's directory inside `<archive>/<machine>`. `host` gives the home directory, the environment, and the platform of the computer. Each `Source` is a file or directory tree to copy: `path` on this computer, `target` inside the agent's directory, and optional `patterns` and `exclude_patterns`. A pattern without `/` is matched against the file name, and one with `/` against the path below `path`. `kind="sqlite"` marks files that are SQLite databases, so they are copied as consistent snapshots. Sources that do not exist are skipped. Modules whose names start with an underscore are not loaded, so shared code can live there. `tests/test_omp.py` is the shortest test to copy, and `harnesses/antigravity_cli.py` shows every option in use.
+`name` is the agent's directory inside `<archive>/<machine>`. `host` gives the home directory, the environment, and the platform of the computer. Each `Source` is a file or directory tree to copy: `path` on this computer, `target` inside the agent's directory, `is_file=True` when the source is one file rather than a directory, and optional `patterns` and `exclude_patterns`. A pattern without `/` is matched against the file name, and one with `/` against the path below `path`. `kind="sqlite"` marks files that are SQLite databases, so they are copied as consistent snapshots. Sources that do not exist are skipped. Modules whose names start with an underscore are not loaded, so shared code can live there. `tests/test_omp.py` is the shortest test to copy, and `harnesses/antigravity_cli.py` shows every option in use.
 
 To show the agent's sessions in the viewer, the same class implements `find_sessions(store_dir)` and `parse(session)`. `find_sessions(store_dir)` yields a `Session` for each session in one harness directory of one machine, setting `path` and any list fields (`name`, `session_id`, `title`, `preview`, `started`, `cwd`, plus `key` when one file holds several sessions). `scan_archive()` fills in `id`, `agent`, and `machine`, skips symlinked store directories and session files, and isolates failing harnesses. `parse(session)` returns a `Transcript` of typed records from `sessiontrove.records` and raises `OSError` when the session cannot be read. Linear formats link records with `chain_records()`, while tree formats set `parent_id` on each `RecordHeader` directly. `asset(session, filename)` is optional and serves attachments, and `store_dirs(root)` is optional for stores outside `<machine>/<name>`. An agent without `find_sessions` and `parse` is archived but not listed in the viewer. Shared file, JSONL, SQLite, URI, timestamp, guard, and chaining helpers live in `harnesses/_common.py`, and shared Anthropic-style content-block converters live in `harnesses/_blocks.py`. `harnesses/amp.py` is the shortest standalone reader to copy, `harnesses/pi.py` with `harnesses/_pi_format.py` shows how Pi-format harnesses share a reader, and `static/viewer.css` holds optional per-agent tag colors.
 
@@ -297,4 +290,4 @@ make test    # pytest
 
 Conversation archives can contain prompts, code, tool output, local paths, and secrets. Keep them outside this repository and do not make them public.
 
-Sessiontrove is available under the [MIT License](LICENSE).
+Sessiontrove is available under the [MIT License](https://github.com/maedmatt/sessiontrove/blob/main/LICENSE).
