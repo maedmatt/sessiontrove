@@ -22,11 +22,9 @@ _MTIME_STEPS_NS = (
 _PROBE_MTIME_NS = 1_234_567_891_234_567_891
 
 
-def measure_mtime_step(
-    directory: Path, *, temporary_prefix: str = ".sessiontrove-"
-) -> int:
+def measure_mtime_step(directory: Path) -> int:
     """Return the step in which the filesystem of ``directory`` stores times."""
-    handle, name = tempfile.mkstemp(dir=directory, prefix=temporary_prefix)
+    handle, name = tempfile.mkstemp(dir=directory)
     os.close(handle)
     probe = Path(name)
     try:

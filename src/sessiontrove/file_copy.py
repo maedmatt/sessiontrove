@@ -11,11 +11,12 @@ from typing import BinaryIO, Literal, Self
 from sessiontrove.mtime import estimate_mtime_step, is_same_mtime, measure_mtime_step
 from sessiontrove.previous_versions import existing_file_stat, install_copy
 from sessiontrove.private_files import (
-    TEMPORARY_PREFIX,
+    TEMPORARY_DIR_NAME,
+    clear_temp_dir,
     create_machine_dir,
     lock_machine_dir,
     prepare_dir,
-    remove_stale_temporaries,
+    prepare_temp_dir,
     restrict_machine_dir,
     temporary_path,
     unlock_machine_dir,
@@ -52,6 +53,7 @@ class ArchiveWriter:
         self.dry_run = dry_run
         self._prepared_dirs: set[Path] = set()
         self._lock_fd: int | None = None
+        self._temp_dir = machine_dir / TEMPORARY_DIR_NAME
         if dry_run:
             self.mtime_step_ns = estimate_mtime_step(machine_dir)
             return
@@ -59,10 +61,8 @@ class ArchiveWriter:
         self._lock_fd = lock_machine_dir(machine_dir, warnings)
         try:
             restrict_machine_dir(machine_dir, warnings)
-            remove_stale_temporaries(machine_dir)
-            self.mtime_step_ns = measure_mtime_step(
-                machine_dir, temporary_prefix=TEMPORARY_PREFIX
-            )
+            prepare_temp_dir(self._temp_dir, clear=self._lock_fd is not None)
+            self.mtime_step_ns = measure_mtime_step(self._temp_dir)
         except BaseException:
             self.close()
             raise
@@ -80,10 +80,17 @@ class ArchiveWriter:
     # Methods.
 
     def close(self) -> None:
-        """Release the machine-directory lock if this writer holds one."""
+        """Empty the temporary directory under the lock and release the lock."""
         descriptor = self._lock_fd
         self._lock_fd = None
-        unlock_machine_dir(descriptor)
+        if descriptor is None:
+            return
+        try:
+            clear_temp_dir(self._temp_dir, remove_dir=True)
+        except OSError:
+            pass
+        finally:
+            unlock_machine_dir(descriptor)
 
     def copy(
         self,
@@ -108,7 +115,7 @@ class ArchiveWriter:
             return CopyOutcome(copied=True)
         self._prepare_dir(destination.parent)
         previous_dir = harness_dir / ".previous" / relative.parent
-        with temporary_path(destination.parent) as temporary:
+        with temporary_path(self._temp_dir) as temporary:
             if kind == "sqlite":
                 mtime_ns = snapshot_sqlite(source, temporary, copy_bytes)
             else:
@@ -140,7 +147,7 @@ class ArchiveWriter:
         return is_same_mtime(mtime_ns, archived.st_mtime_ns, self.mtime_step_ns)
 
     def _prepare_dir(self, directory: Path) -> None:
-        """Ensure ``directory`` exists, holds no symlink, and has no stale temps."""
+        """Ensure ``directory`` exists and holds no symlink."""
         prepare_dir(directory, self._prepared_dirs)
 
 

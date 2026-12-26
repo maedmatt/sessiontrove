@@ -378,7 +378,7 @@ def test_sqlite_comparison_uses_temporary_copy_never_source(
 
     assert len(seen_candidates) == 1
     assert seen_candidates[0] != database
-    assert seen_candidates[0].parent == destination / machine / "agent/store"
+    assert seen_candidates[0].parent == destination / machine / ".sessiontrove-tmp"
 
 
 def test_sqlite_snapshot_and_data_loss_accept_relative_paths(

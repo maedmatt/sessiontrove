@@ -43,36 +43,88 @@ def test_archive_is_private_and_leaves_no_temporary_files(
     }
 
 
-def test_stale_temporary_files_are_removed(
+def test_archived_files_with_sessiontrove_prefix_are_never_deleted(
     tmp_path: Path, machine: str, write: Callable[..., None]
 ) -> None:
-    """A temporary file that a killed run left behind is deleted after an hour."""
-    session = tmp_path / "sessions/session.jsonl"
-    write(session)
+    """Old archived files starting with ``.sessiontrove-`` are kept untouched."""
+    session = tmp_path / "sessions/new.jsonl"
+    write(session, "new")
     machine_dir = tmp_path / "archive" / machine
     archived_dir = machine_dir / "agent/sessions"
-    write(archived_dir / ".sessiontrove-stale", "partial")
-    write(archived_dir / ".sessiontrove-fresh", "partial")
-    os.utime(archived_dir / ".sessiontrove-stale", (0, 0))
+    preserved = archived_dir / ".sessiontrove-notes.jsonl"
+    write(preserved, "keep me")
+    os.utime(preserved, (0, 0))
+    machine_file = machine_dir / ".sessiontrove-other"
+    write(machine_file, "keep me too")
+    os.utime(machine_file, (0, 0))
 
-    ArchiveWriter(machine_dir).copy(session, "agent", Path("sessions/session.jsonl"))
+    with ArchiveWriter(machine_dir) as writer:
+        writer.copy(session, "agent", Path("sessions/new.jsonl"))
 
-    assert sorted(os.listdir(archived_dir)) == [".sessiontrove-fresh", "session.jsonl"]
+    assert sorted(os.listdir(archived_dir)) == [
+        ".sessiontrove-notes.jsonl",
+        "new.jsonl",
+    ]
+    assert preserved.read_text(encoding="utf-8") == "keep me"
+    assert machine_file.read_text(encoding="utf-8") == "keep me too"
 
 
-def test_stale_probe_file_in_the_machine_directory_is_removed(
+def test_temp_dir_is_emptied_at_start_and_end_under_lock(
     tmp_path: Path, machine: str, write: Callable[..., None]
 ) -> None:
-    """A temporary file that a killed run left in the machine directory goes."""
+    """Leftover files in ``.sessiontrove-tmp`` are cleared at start and end."""
     session = tmp_path / "sessions/session.jsonl"
     write(session)
     machine_dir = tmp_path / "archive" / machine
-    write(machine_dir / ".sessiontrove-stale", "")
-    os.utime(machine_dir / ".sessiontrove-stale", (0, 0))
+    temp_dir = machine_dir / ".sessiontrove-tmp"
+    write(temp_dir / "leftover-from-crash", "partial")
 
-    ArchiveWriter(machine_dir).copy(session, "agent", Path("sessions/session.jsonl"))
+    with ArchiveWriter(machine_dir) as writer:
+        assert os.listdir(temp_dir) == []
+        write(temp_dir / "mid-run-leftover", "partial")
+        writer.copy(session, "agent", Path("sessions/session.jsonl"))
 
+    assert not temp_dir.exists()
     assert os.listdir(machine_dir) == ["agent"]
+
+
+def test_symlinked_temp_dir_is_rejected_without_touching_target(
+    tmp_path: Path, machine: str, write: Callable[..., None]
+) -> None:
+    """A symlink at ``.sessiontrove-tmp`` fails and leaves its target intact."""
+    elsewhere = tmp_path / "elsewhere"
+    write(elsewhere / "important.txt", "keep")
+    machine_dir = tmp_path / "archive" / machine
+    machine_dir.mkdir(parents=True)
+    (machine_dir / ".sessiontrove-tmp").symlink_to(elsewhere)
+
+    with pytest.raises(OSError, match="is a symbolic link"):
+        ArchiveWriter(machine_dir)
+
+    assert (elsewhere / "important.txt").read_text(encoding="utf-8") == "keep"
+
+
+def test_temp_dir_is_not_emptied_when_locking_is_unsupported(
+    tmp_path: Path,
+    machine: str,
+    monkeypatch: pytest.MonkeyPatch,
+    write: Callable[..., None],
+) -> None:
+    """Without a lock, pre-existing files in ``.sessiontrove-tmp`` are left alone."""
+    session = tmp_path / "sessions/session.jsonl"
+    write(session, "conversation")
+    machine_dir = tmp_path / "archive" / machine
+    other_run_tmp = machine_dir / ".sessiontrove-tmp/other-run"
+    write(other_run_tmp, "in use")
+
+    def refuse_flock(fd: int, op: int) -> None:
+        raise OSError(errno.ENOTSUP, "Operation not supported")
+
+    monkeypatch.setattr("sessiontrove.private_files.fcntl.flock", refuse_flock)
+    with ArchiveWriter(machine_dir, warnings=[]) as writer:
+        assert writer.copy(session, "agent", Path("sessions/session.jsonl")).copied
+
+    assert other_run_tmp.read_text(encoding="utf-8") == "in use"
 
 
 def test_symlink_inside_the_archive_is_not_followed(
