@@ -9,7 +9,7 @@ from pathlib import Path
 
 from sessiontrove.archive import archive
 from sessiontrove.harness import Host
-from sessiontrove.harnesses.antigravity import HARNESS
+from sessiontrove.harnesses.antigravity_cli import HARNESS
 
 
 def _write_database(path: Path) -> None:
@@ -47,8 +47,8 @@ def test_archives_conversations_transcripts_and_history_only(
     report = archive(destination, machine, (HARNESS,), host=Host(home=home))
 
     assert report.failures == []
-    assert report.num_copied == {"antigravity": 8}
-    assert list_files(destination / machine / "antigravity") == {
+    assert report.num_copied == {"antigravity-cli": 8}
+    assert list_files(destination / machine / "antigravity-cli") == {
         "annotations/one.pbtxt",
         "brain/one/.system_generated/logs/transcript.jsonl",
         "brain/one/.system_generated/steps/3/output.txt",
@@ -58,6 +58,6 @@ def test_archives_conversations_transcripts_and_history_only(
         "conversations/one.db",
         "history.jsonl",
     }
-    archived_db = destination / machine / "antigravity/conversations/one.db"
+    archived_db = destination / machine / "antigravity-cli/conversations/one.db"
     with closing(sqlite3.connect(archived_db)) as connection:
         assert connection.execute("select text from steps").fetchall() == [("hello",)]
