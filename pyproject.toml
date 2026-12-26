@@ -1,6 +1,6 @@
 [project]
 name = "sessiontrove"
-version = "0.3.0"
+version = "0.3.1"
 description = "Archive local coding-agent sessions in one place."
 readme = "README.md"
 requires-python = ">=3.14"
