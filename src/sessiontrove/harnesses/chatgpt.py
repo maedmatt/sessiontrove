@@ -57,6 +57,10 @@ _SIGNATURES = (
 )
 # Format name at bytes 8 to 12 of a RIFF file and its content type.
 _RIFF_FORMATS = {b"WEBP": "image/webp", b"WAVE": "audio/wav"}
+_EMPTY_CONTENT_VALUES: tuple[Any, ...] = (None, "", [], {})
+_RECOGNIZED_CONTENT_TYPES = frozenset(
+    {"text", "multimodal_text", "code", "execution_output"}
+)
 
 
 class ChatGpt(Harness):
@@ -226,19 +230,26 @@ def _list_texts(content: Any) -> list[str]:
     """Return the texts in the content of one message, including transcriptions."""
     if not isinstance(content, dict):
         return []
-    texts = []
-    for part in content.get("parts") or []:
-        if isinstance(part, str):
-            texts.append(part)
-        elif (
-            isinstance(part, dict)
-            and part.get("content_type") == "audio_transcription"
-            and isinstance(part.get("text"), str)
-        ):
-            texts.append(part["text"])
-    if not texts and isinstance(content.get("content"), str):
-        texts.append(content["content"])
-    return texts
+    texts = [
+        text
+        for part in content.get("parts") or ()
+        if (text := _part_preview_text(part)) is not None
+    ]
+    if texts:
+        return texts
+    fallback = non_empty_str(content.get("text")) or non_empty_str(
+        content.get("content")
+    )
+    return [fallback] if fallback is not None else []
+
+
+def _part_preview_text(part: Any) -> str | None:
+    """Return the text of one content part for previews, or None."""
+    if isinstance(part, str):
+        return part
+    if isinstance(part, dict) and part.get("content_type") == "audio_transcription":
+        return non_empty_str(part.get("text"))
+    return None
 
 
 def _convert_message(
@@ -300,7 +311,7 @@ def _convert_content(
 ) -> tuple[list[Part], set[str]]:
     """Return the viewer parts of a message and the file ids that they show."""
     if not isinstance(content, dict):
-        return [], set()
+        return ([UnknownPart(raw=content)] if content else []), set()
     kind = content.get("content_type")
     if kind == "thoughts":
         return _convert_thoughts(content), set()
@@ -308,17 +319,50 @@ def _convert_content(
         text = content.get("content")
         return ([ThinkingPart(text=text)] if text else []), set()
 
+    parts, referenced = _convert_parts(
+        content.get("parts"), export, asset_names, attachments
+    )
+    if parts:
+        return parts, referenced
+    text = non_empty_str(content.get("text")) or non_empty_str(content.get("content"))
+    if text is not None:
+        return [TextPart(text=text)], referenced
+    if _has_unrecognized_content(content, kind):
+        return [UnknownPart(raw=content)], referenced
+    return [], referenced
+
+
+def _convert_parts(
+    raw_parts: Any,
+    export: Path,
+    asset_names: dict[str, str],
+    attachments: dict[str, JsonObject],
+) -> tuple[list[Part], set[str]]:
+    """Convert a list of content parts into viewer parts and referenced file ids."""
+    if not isinstance(raw_parts, list):
+        return [], set()
     parts: list[Part] = []
     referenced: set[str] = set()
-    for part in content.get("parts") or []:
+    for part in raw_parts:
         converted, file_id = _convert_part(part, export, asset_names, attachments)
         if file_id:
             referenced.add(file_id)
         if converted is not None:
             parts.append(converted)
-    if not parts and isinstance(content.get("content"), str):
-        parts.append(TextPart(text=content["content"]))
     return parts, referenced
+
+
+def _has_unrecognized_content(content: JsonObject, kind: Any) -> bool:
+    """Return whether ``content`` holds non-empty unrecognized data."""
+    if kind in _RECOGNIZED_CONTENT_TYPES:
+        return False
+    if kind is None and isinstance(content.get("parts"), list):
+        return False
+    return any(
+        value not in _EMPTY_CONTENT_VALUES
+        for key, value in content.items()
+        if key != "content_type"
+    )
 
 
 def _convert_thoughts(content: JsonObject) -> list[Part]:

@@ -10,10 +10,12 @@ from sessiontrove.harnesses.chatgpt import HARNESS
 from sessiontrove.records import (
     AssistantRecord,
     AttachmentPart,
+    CustomRecord,
     ImagePart,
     Session,
     TextPart,
     ThinkingPart,
+    UnknownPart,
     UserRecord,
 )
 from sessiontrove.scan import scan_archive
@@ -252,3 +254,80 @@ def test_parse_ignores_asset_pointers_outside_the_export(tmp_path: Path) -> None
     parsed = HARNESS.parse(session)
 
     assert parsed.records == ()
+
+
+def test_parses_code_execution_output_and_unknown_content(tmp_path: Path) -> None:
+    """``content.text`` is read for code and tool output, and unknown data stays."""
+    export = tmp_path / "export"
+    export.mkdir()
+    unknown_content = {
+        "content_type": "tether_browsing_display",
+        "result": "Fetched snippet",
+    }
+    (export / "conversations-000.json").write_text(
+        json.dumps(
+            [
+                {
+                    "id": "chat-code",
+                    "current_node": "n4",
+                    "mapping": {
+                        "n1": {
+                            "id": "n1",
+                            "parent": None,
+                            "message": {
+                                "author": {"role": "user"},
+                                "content": {"content_type": "text", "parts": ["calc"]},
+                            },
+                        },
+                        "n2": {
+                            "id": "n2",
+                            "parent": "n1",
+                            "message": {
+                                "author": {"role": "assistant"},
+                                "content": {
+                                    "content_type": "code",
+                                    "language": "python",
+                                    "text": "print(1 + 1)",
+                                },
+                            },
+                        },
+                        "n3": {
+                            "id": "n3",
+                            "parent": "n2",
+                            "message": {
+                                "author": {"role": "tool", "name": "python"},
+                                "content": {
+                                    "content_type": "execution_output",
+                                    "text": "2\n",
+                                },
+                            },
+                        },
+                        "n4": {
+                            "id": "n4",
+                            "parent": "n3",
+                            "message": {
+                                "author": {"role": "assistant"},
+                                "content": unknown_content,
+                            },
+                        },
+                    },
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    session = scan_archive(export, (HARNESS,))[0]
+    parsed = HARNESS.parse(session)
+
+    assert parsed.current_node == "n4"
+    assert [record.header.id for record in parsed.records] == ["n1", "n2", "n3", "n4"]
+    user, code, output, unknown = parsed.records
+    assert isinstance(user, UserRecord)
+    assert isinstance(code, AssistantRecord)
+    assert code.parts == (TextPart(text="print(1 + 1)"),)
+    assert isinstance(output, CustomRecord)
+    assert output.custom_type == "tool"
+    assert output.raw["parts"] == [{"type": "text", "text": "2\n"}]
+    assert isinstance(unknown, AssistantRecord)
+    assert unknown.parts == (UnknownPart(raw=unknown_content),)
