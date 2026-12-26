@@ -111,7 +111,7 @@ class _Handler(BaseHTTPRequestHandler):
                 )
             else:
                 self._send_not_found()
-        except (BrokenPipeError, ConnectionResetError):
+        except BrokenPipeError, ConnectionResetError:
             pass
 
     # Properties.

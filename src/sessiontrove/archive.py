@@ -170,7 +170,7 @@ def _select_present(
     for name, source in sources:
         try:
             os.stat(_absolute(source.path))
-        except (FileNotFoundError, NotADirectoryError):
+        except FileNotFoundError, NotADirectoryError:
             continue
         except OSError as error:
             report.failures.append(_to_failure(name, error, source.path))
@@ -197,7 +197,7 @@ def _is_missing(path: Path) -> bool:
     """Return whether nothing exists at ``path``, not even a symlink."""
     try:
         os.lstat(path)
-    except (FileNotFoundError, NotADirectoryError):
+    except FileNotFoundError, NotADirectoryError:
         return True
     except OSError:
         return False
@@ -212,7 +212,7 @@ def _has_file_type(
     """Return whether ``path`` itself, not a link target, has the file type."""
     try:
         return is_type(os.lstat(path).st_mode)
-    except (FileNotFoundError, NotADirectoryError):
+    except FileNotFoundError, NotADirectoryError:
         return False
     except OSError as error:
         record_failure(error)
@@ -384,7 +384,7 @@ def _find_write_ahead_log(database: Path) -> Path | None:
     wal = database.with_name(database.name + "-wal")
     try:
         return wal if os.lstat(wal).st_size > 0 else None
-    except (FileNotFoundError, NotADirectoryError):
+    except FileNotFoundError, NotADirectoryError:
         return None
 
 
@@ -425,7 +425,7 @@ def _is_unchanged(
     """Return whether the archived copy has the stamp of the source."""
     try:
         archived = os.lstat(destination)
-    except (FileNotFoundError, NotADirectoryError):
+    except FileNotFoundError, NotADirectoryError:
         return False
     if not stat.S_ISREG(archived.st_mode):
         return False

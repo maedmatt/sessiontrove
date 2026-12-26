@@ -12,8 +12,8 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 from collections.abc import Generator, Sequence
+from compression import zstd
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, TextIO
@@ -27,13 +27,6 @@ from sessiontrove.harness import (
     list_machine_dirs,
 )
 from sessiontrove.harnesses._jsonl import list_jsonl_files, parse_json_line
-
-# The standard library reads zstd from Python 3.14 on. Older versions use the
-# backport of that module, which has the same interface.
-if sys.version_info >= (3, 14):
-    from compression import zstd
-else:
-    from backports import zstd
 
 # Codex compresses a finished rollout with zstd and keeps the name of the
 # uncompressed file as a prefix.

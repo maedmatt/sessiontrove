@@ -167,7 +167,7 @@ def _read_json(path: Path) -> Any:
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
             return json.load(handle)
-    except (OSError, json.JSONDecodeError):
+    except OSError, json.JSONDecodeError:
         return None
 
 
@@ -449,7 +449,7 @@ def _to_timestamp(value: Any) -> str | None:
     if isinstance(value, (int, float)):
         try:
             return datetime.fromtimestamp(value, UTC).isoformat()
-        except (OverflowError, OSError, ValueError):
+        except OverflowError, OSError, ValueError:
             return None
     return value if isinstance(value, str) else None
 

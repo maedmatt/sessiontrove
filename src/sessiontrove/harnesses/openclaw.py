@@ -125,7 +125,7 @@ def _has_sessions(agent_dir: Path) -> bool:
         return False
     try:
         return stat.S_ISDIR(os.lstat(sessions_dir).st_mode)
-    except (FileNotFoundError, NotADirectoryError):
+    except FileNotFoundError, NotADirectoryError:
         return False
     except OSError:
         return True
@@ -175,7 +175,7 @@ def _read_labels(path: Path) -> dict[str, str]:
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
             index = json.load(handle)
-    except (OSError, json.JSONDecodeError):
+    except OSError, json.JSONDecodeError:
         return {}
     if not isinstance(index, dict):
         return {}

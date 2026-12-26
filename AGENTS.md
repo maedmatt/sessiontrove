@@ -21,5 +21,5 @@ Sessiontrove copies the session files of coding-agent harnesses into a private a
 - The line length limit is 88 columns for code, comments, and docstrings. Code is indented with four spaces.
 - Avoid imports inside functions unless they are strictly necessary, for example to break a circular import.
 - A new harness is a new file in `src/sessiontrove/harnesses/` plus its test file. Do not add harness-specific code to `archive.py`, `registry.py`, `viewer.py`, or `cli.py`.
-- The package has one runtime dependency: `backports.zstd` on Python older than 3.14, which the Codex reader needs to read compressed rollouts. From Python 3.14 on, the standard library does that. Do not add another dependency unless the user agrees.
+- The package has no runtime dependencies. Keep it that way unless the user agrees to add one.
 - Never read, copy, or commit real conversation archives into this repository. Tests build their inputs under `tmp_path`.
