@@ -25,12 +25,12 @@ from sessiontrove.harnesses._blocks import (
 from sessiontrove.harnesses._common import (
     follow_redirects,
     format_preview,
+    iter_head_records,
     iter_json_lines,
     iter_sessions,
     list_files,
     list_subdirs,
     non_empty_str,
-    parse_json_line,
     real_dir,
     safe_convert,
     unreadable_line_record,
@@ -139,11 +139,13 @@ def _summarize(path: Path) -> Session | None:
     preview = ""
     has_transcript_record = False
     with open(path, encoding="utf-8", errors="replace") as handle:
-        for number, line in enumerate(handle, start=1):
-            if number > _SUMMARY_LINES or (preview and title):
+        for record in iter_head_records(handle, _SUMMARY_LINES):
+            if preview and title:
                 break
-            record = parse_json_line(line)
             if record is None:
+                continue
+            if not isinstance(record, dict):
+                has_transcript_record = True
                 continue
             title = _read_title(record) or title
             if not record.get("sessionId") or not record.get("uuid"):

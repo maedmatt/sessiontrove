@@ -24,16 +24,14 @@ from sessiontrove.harnesses._blocks import (
     record_tool_names,
 )
 from sessiontrove.harnesses._common import (
-    LINE_LIMIT,
-    PREVIEW_RECORDS,
     TEMPORARY_PATTERNS,
     chain_records,
     format_preview,
+    iter_head_records,
     iter_json_lines,
     iter_sessions,
     list_subdirs,
     non_empty_str,
-    parse_json_line,
     read_json_file,
     real_dir,
     safe_convert,
@@ -174,14 +172,12 @@ def _summarize(path: Path, session_id: str, meta: _SessionMeta) -> Session | Non
     has_record = False
     preview = ""
     with open(path, encoding="utf-8", errors="replace") as handle:
-        for _ in range(PREVIEW_RECORDS):
-            line = handle.readline(LINE_LIMIT)
-            if not line:
-                break
-            record = parse_json_line(line)
+        for record in iter_head_records(handle):
             if record is None:
                 continue
             has_record = True
+            if not isinstance(record, dict):
+                continue
             if not preview:
                 preview = _read_preview(record)
                 if preview:

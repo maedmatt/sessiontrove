@@ -20,15 +20,13 @@ from typing import Any, TextIO
 
 from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._common import (
-    LINE_LIMIT,
-    PREVIEW_RECORDS,
     chain_records,
     format_preview,
+    iter_head_records,
     iter_json_lines,
     iter_sessions,
     list_files,
     non_empty_str,
-    parse_json_line,
     real_dir,
     safe_convert,
     unreadable_line_record,
@@ -209,15 +207,18 @@ def _open_rollout(path: Path) -> Generator[TextIO, None, None]:
 def _summarize(path: Path, titles: dict[str, str]) -> Session | None:
     """Return the session row of one rollout, or None when it is not a chat."""
     with _open_rollout(path) as handle:
-        header = parse_json_line(handle.readline(LINE_LIMIT))
-        if header is None or header.get("type") != "session_meta":
+        header = next(iter_head_records(handle, 1), None)
+        if header is None:
             return None
-        payload = header.get("payload")
-        if not isinstance(payload, dict):
-            return None
-        # A dict as source marks a spawned subagent or an automatic review.
-        if isinstance(payload.get("source"), dict):
-            return None
+        if isinstance(header, dict):
+            if header.get("type") != "session_meta":
+                return None
+            payload = header.get("payload")
+            if not isinstance(payload, dict) or isinstance(payload.get("source"), dict):
+                return None
+        else:
+            header = {}
+            payload = {}
         preview = _read_preview(handle)
     session_id = non_empty_str(payload.get("id"))
     return Session(
@@ -234,12 +235,8 @@ def _summarize(path: Path, titles: dict[str, str]) -> Session | None:
 
 def _read_preview(handle: TextIO) -> str:
     """Return the first user message that the user typed, or ``""``."""
-    for _ in range(PREVIEW_RECORDS):
-        line = handle.readline(LINE_LIMIT)
-        if not line:
-            break
-        record = parse_json_line(line)
-        if record is None or record.get("type") != "event_msg":
+    for record in iter_head_records(handle):
+        if not isinstance(record, dict) or record.get("type") != "event_msg":
             continue
         payload = record.get("payload")
         preview = format_preview(_read_user_text(payload))

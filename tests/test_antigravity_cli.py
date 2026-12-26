@@ -415,3 +415,25 @@ def test_parse_raises_os_error_for_missing_file(tmp_path: Path) -> None:
     """Missing transcript files raise ``OSError`` from ``parse()``."""
     with pytest.raises(OSError):
         HARNESS.parse(Session(path=tmp_path / "missing.jsonl"))
+
+
+def test_find_lists_session_with_overlong_first_line(tmp_path: Path) -> None:
+    """A transcript whose first line exceeds 64 KB is still listed."""
+    store = tmp_path / "antigravity-cli"
+    transcript = store / "brain/conv-big/.system_generated/logs/transcript_full.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text(
+        json.dumps(
+            {
+                "type": "USER_INPUT",
+                "created_at": "2026-03-01T10:00:00Z",
+                "content": "<USER_REQUEST>" + "a" * 70_000 + "</USER_REQUEST>",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    found = list(HARNESS.find_sessions(store))
+
+    assert [session.session_id for session in found] == ["conv-big"]

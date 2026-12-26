@@ -37,10 +37,17 @@ LINE_LIMIT = 65536
 """Maximum bytes read per line when scanning headers and previews."""
 
 PREVIEW_RECORDS = 50
-"""Maximum lines inspected after the header when looking for a preview."""
+"""Maximum lines inspected at the start of a file when summarizing a session."""
 
 PREVIEW_CHARS = 160
 """Maximum length of a session preview string."""
+
+
+class _OversizedLine:
+    """Marker yielded when a JSONL line exceeds ``LINE_LIMIT`` characters."""
+
+
+OVERSIZED_LINE = _OversizedLine()
 
 
 def format_preview(text: str) -> str:
@@ -98,6 +105,44 @@ def parse_json_line(line: str) -> JsonObject | None:
     except json.JSONDecodeError:
         return None
     return record if isinstance(record, dict) else None
+
+
+def iter_head_records(
+    handle: TextIO,
+    max_records: int = PREVIEW_RECORDS,
+    *,
+    line_limit: int = LINE_LIMIT,
+) -> Iterator[JsonObject | _OversizedLine | None]:
+    """Yield up to ``max_records`` parsed JSONL records from ``handle``.
+
+    Blank lines are skipped. A JSON-object line longer than ``line_limit``
+    characters is discarded as a whole and yields :data:`OVERSIZED_LINE` once,
+    counting as one record. A line that is not a JSON object yields ``None``.
+    """
+    seen = 0
+    while seen < max_records:
+        chunk = handle.readline(line_limit)
+        if not chunk:
+            break
+        if not chunk.endswith("\n") and _drain_line(handle, line_limit):
+            seen += 1
+            yield OVERSIZED_LINE if chunk.lstrip().startswith("{") else None
+            continue
+        line = chunk.strip()
+        if not line:
+            continue
+        seen += 1
+        yield parse_json_line(line)
+
+
+def _drain_line(handle: TextIO, line_limit: int) -> bool:
+    """Discard the remainder of the current line and return whether any existed."""
+    drained = False
+    while rest := handle.readline(line_limit):
+        drained = True
+        if rest.endswith("\n"):
+            break
+    return drained
 
 
 def iter_json_lines(handle: TextIO) -> Iterator[tuple[int, str, JsonObject | None]]:

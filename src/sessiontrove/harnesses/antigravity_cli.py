@@ -21,17 +21,15 @@ from typing import Any
 
 from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._common import (
-    LINE_LIMIT,
-    PREVIEW_RECORDS,
     chain_records,
     file_uri_to_path,
     format_preview,
+    iter_head_records,
     iter_json_lines,
     iter_sessions,
     list_subdirs,
     non_empty_str,
     open_sqlite_readonly,
-    parse_json_line,
     real_dir,
     safe_convert,
     unreadable_line_record,
@@ -195,14 +193,12 @@ def _summarize(
     started: str | None = None
     preview = ""
     with open(path, encoding="utf-8", errors="replace") as handle:
-        for _ in range(PREVIEW_RECORDS):
-            line = handle.readline(LINE_LIMIT)
-            if not line:
-                break
-            record = parse_json_line(line)
+        for record in iter_head_records(handle):
             if record is None:
                 continue
             has_record = True
+            if not isinstance(record, dict):
+                continue
             started = started or non_empty_str(record.get("created_at"))
             if not preview and record.get("type") == "USER_INPUT":
                 content = non_empty_str(record.get("content")) or ""

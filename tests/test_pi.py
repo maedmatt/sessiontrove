@@ -289,3 +289,28 @@ def test_parse_keeps_branches_and_falls_back_to_raw_lines(tmp_path: Path) -> Non
     assert raw_line.header.parent_id == "c"
     assert isinstance(records[4], UnknownRecord)
     assert records[4].raw["message"]["role"] == "unknown-role"
+
+
+def test_find_lists_session_with_overlong_header_line(tmp_path: Path) -> None:
+    """A Pi session whose opening line exceeds 64 KB is still listed."""
+    store = tmp_path / "pi"
+    session = store / "sessions/big.jsonl"
+    session.parent.mkdir(parents=True)
+    session.write_text(
+        json.dumps({"type": "session", "id": "s-big", "extra": "x" * 70_000})
+        + "\n"
+        + json.dumps(
+            {
+                "type": "message",
+                "id": "m1",
+                "message": {"role": "user", "content": "after big header"},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    found = list(HARNESS.find_sessions(store))
+
+    assert len(found) == 1
+    assert found[0].preview == "after big header"

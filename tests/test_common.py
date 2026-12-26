@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import io
 import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 
 from sessiontrove.harnesses._common import (
+    OVERSIZED_LINE,
     PREVIEW_CHARS,
     chain_records,
     file_uri_to_path,
     follow_redirects,
     format_preview,
+    iter_head_records,
     iter_sessions,
     list_files,
     list_subdirs,
@@ -187,3 +190,14 @@ def test_unreadable_directory_returns_empty_lists(tmp_path: Path) -> None:
         assert list_files(locked, recursive=False) == []
     finally:
         os.chmod(locked, 0o700)
+
+
+def test_iter_head_records_skips_overlong_lines_as_one_record() -> None:
+    """An overlong JSON line yields ``OVERSIZED_LINE`` once and keeps reading."""
+    handle = io.StringIO(
+        '{"big": "' + "a" * 200 + '"}\n{"ok": 1}\n' + "not json " * 40 + '\n{"ok": 2}'
+    )
+
+    records = list(iter_head_records(handle, max_records=4, line_limit=50))
+
+    assert records == [OVERSIZED_LINE, {"ok": 1}, None, {"ok": 2}]

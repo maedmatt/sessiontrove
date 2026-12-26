@@ -15,14 +15,12 @@ from typing import Any, TextIO
 from sessiontrove.harness import JsonObject
 from sessiontrove.harnesses._blocks import extract_block_texts, list_content_blocks
 from sessiontrove.harnesses._common import (
-    LINE_LIMIT,
-    PREVIEW_RECORDS,
     format_preview,
+    iter_head_records,
     iter_json_lines,
     iter_sessions,
     list_files,
     non_empty_str,
-    parse_json_line,
     real_dir,
     safe_convert,
     unreadable_line_record,
@@ -128,10 +126,11 @@ def _summarize(path: Path) -> Session | None:
 def _read_header(handle: TextIO) -> tuple[JsonObject | None, str | None]:
     """Return the session header and title, allowing a ``title`` record before it."""
     title = None
-    for _ in range(4):
-        record = parse_json_line(handle.readline(LINE_LIMIT))
+    for record in iter_head_records(handle, 4):
         if record is None:
             return None, None
+        if not isinstance(record, dict):
+            return {}, title
         if record.get("type") == "title":
             title = non_empty_str(record.get("title")) or title
             continue
@@ -143,12 +142,8 @@ def _read_header(handle: TextIO) -> tuple[JsonObject | None, str | None]:
 
 def _read_preview(handle: TextIO) -> str | None:
     """Return the first user text, or None for the task session of a subagent."""
-    for _ in range(PREVIEW_RECORDS):
-        line = handle.readline(LINE_LIMIT)
-        if not line:
-            break
-        record = parse_json_line(line)
-        if record is None:
+    for record in iter_head_records(handle):
+        if not isinstance(record, dict):
             continue
         if record.get("type") == "session_init":
             return None
