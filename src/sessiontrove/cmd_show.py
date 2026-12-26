@@ -21,6 +21,7 @@ from sessiontrove.session_index import (
     IndexedSession,
     load_indexed_sessions,
     resolve_session_id,
+    session_json_fields,
 )
 from sessiontrove.show_budget import BoundedOutput, ShowConfig, fit_within_budget
 from sessiontrove.text_format import (
@@ -216,22 +217,9 @@ def _build_json_payload(
     bounded: BoundedOutput,
 ) -> dict[str, Any]:
     """Build the JSON payload for ``show --json``."""
-    session = target.session
     return {
         "archive": str(root),
-        "session": {
-            "id": target.short_id,
-            "native_id": target.native_id,
-            "agent": session.agent,
-            "machine": session.machine,
-            "started": session.started,
-            "updated": session.updated,
-            "author": session.author,
-            "sender": session.sender,
-            "cwd": session.cwd,
-            "title": session.title,
-            "total_turns": total_turns,
-        },
+        "session": session_json_fields(target, turns=total_turns),
         "turns": [
             {
                 "turn": turn.number,

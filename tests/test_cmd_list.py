@@ -134,6 +134,8 @@ def test_list_json_output_and_limit_zero(
         == 0
     )
     payload = json.loads(capsys.readouterr().out)
+    assert payload["total_sessions"] == 3
+    assert payload["matched_sessions"] == 3
     assert payload["total"] == 3
     assert payload["shown"] == 2
     assert [row["id"] for row in payload["sessions"]] == ["00000002", "00000001"]
@@ -256,3 +258,66 @@ def test_list_from_filters_by_session_starter(
     assert [s["id"] for s in agent_payload["sessions"]] == ["22222222"]
     assert agent_payload["sessions"][0]["author"] == "agent"
     assert agent_payload["sessions"][0]["sender"] == "claude"
+
+
+def test_list_from_text_announces_starter_and_points_to_stats(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``list --from`` opens with starter explanation and ``stats --by sender``."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "agent.jsonl",
+        session_id="sess-22222222",
+        started="2026-12-18T11:00:00Z",
+        cwd="/work/proj",
+        messages=[("user", "[from claude] agent task")],
+    )
+
+    assert (
+        run_list(
+            explicit_archive=archive,
+            agents=(),
+            project=None,
+            since=None,
+            from_author="agents",
+            limit=20,
+            as_json=False,
+        )
+        == 0
+    )
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("Sessions started by agents")
+    assert "stats --by sender" in lines[0]
+
+
+def test_list_zero_matches_reports_sessions_outside_since(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Zero-match ``list`` reports what exists outside ``--since`` and relaxes Next."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "old.jsonl",
+        session_id="sess-11111111",
+        started="2025-05-26T09:52:00Z",
+        cwd="/work/proj",
+        messages=[("user", "old prompt")],
+    )
+    old_ts = 1_748_253_120.0
+    os.utime(archive / "laptop/pi/sessions/proj/old.jsonl", (old_ts, old_ts))
+
+    assert (
+        run_list(
+            explicit_archive=archive,
+            agents=("pi",),
+            project=None,
+            since="14d",
+            limit=20,
+            as_json=False,
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "1 pi session exists, last used 2025-05-26." in out
+    assert f"Next: sessiontrove list --agent pi --archive {archive}" in out

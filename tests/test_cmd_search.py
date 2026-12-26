@@ -244,8 +244,10 @@ def test_search_parallel_pool_path_returns_newest_first(
         == 0
     )
     payload = json.loads(capsys.readouterr().out)
-    assert payload["searched_sessions"] == 18
-    assert payload["total_matches"] == 18
+    assert payload["total_sessions"] == 18
+    assert payload["matched_sessions"] == 18
+    assert payload["total"] == 18
+    assert payload["shown"] == 5
     assert [m["id"] for m in payload["matches"]] == [
         "00000017",
         "00000016",

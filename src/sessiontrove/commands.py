@@ -126,6 +126,12 @@ class ArchiveCommand(ArchiveOptions):
 class ListCommand(FilterOptions):
     """List recent archived sessions, newest activity first."""
 
+    from_author: Annotated[
+        str | None, arg(name="from", metavar="WHO", help_behavior_hint="")
+    ] = None
+    """Filter by who started the session: user, agents, system, or an agent name.
+    Use 'stats --by sender' for all messages."""
+
 
 @dataclass(frozen=True, kw_only=True)
 class SearchCommand(FilterOptions):

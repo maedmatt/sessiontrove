@@ -8,7 +8,12 @@ from pathlib import Path
 import pytest
 
 from sessiontrove.records import Session
-from sessiontrove.session_filters import filter_sessions, parse_since
+from sessiontrove.session_filters import (
+    SessionFilter,
+    describe_outside_filters,
+    filter_sessions,
+    parse_since,
+)
 from sessiontrove.session_index import IndexedSession
 
 
@@ -149,3 +154,55 @@ def test_since_matches_last_activity_not_start_time(tmp_path: Path) -> None:
         now=now,
     )
     assert [item.short_id for item in matched] == ["11112222"]
+
+
+def test_describe_outside_filters_reports_older_agent_sessions_and_other_agents(
+    tmp_path: Path,
+) -> None:
+    """Zero-match diagnostics name sessions just outside ``--since`` or ``--agent``."""
+    now = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
+    old_oc = _session(
+        tmp_path,
+        archive_id="m/oc.jsonl",
+        session_id="oc-11111111",
+        agent="opencode",
+        started="2026-05-26T09:52:00Z",
+        cwd="/work/holo",
+    )
+    new_pi = _session(
+        tmp_path,
+        archive_id="m/pi.jsonl",
+        session_id="pi-22222222",
+        agent="pi",
+        started="2026-12-25T10:00:00Z",
+        cwd="/work/app",
+    )
+    indexed = [
+        IndexedSession(
+            new_pi, "22222222", "pi-22222222", datetime(2026, 12, 25, 10, 0, tzinfo=UTC)
+        ),
+        IndexedSession(
+            old_oc, "11111111", "oc-11111111", datetime(2026, 5, 26, 9, 52, tzinfo=UTC)
+        ),
+    ]
+
+    hint_since = describe_outside_filters(
+        indexed,
+        SessionFilter(agents=("opencode",), since="14d"),
+        known_agents=("opencode", "pi", "codex"),
+        now=now,
+    )
+    assert hint_since is not None
+    assert hint_since.message == "1 opencode session exists, last used 2026-05-26."
+    assert hint_since.relaxed_args == ("--agent", "opencode")
+
+    hint_agent = describe_outside_filters(
+        indexed,
+        SessionFilter(agents=("codex",)),
+        known_agents=("opencode", "pi", "codex"),
+        now=now,
+    )
+    assert hint_agent is not None
+    assert "for other agents" in hint_agent.message
+    assert "pi" in hint_agent.message
+    assert "2026-12-25" in hint_agent.message

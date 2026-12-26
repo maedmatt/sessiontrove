@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 from sessiontrove.archive_query import (
     check_non_negative,
@@ -13,8 +14,13 @@ from sessiontrove.archive_query import (
 )
 from sessiontrove.authors import format_author_label
 from sessiontrove.harness import Harness
-from sessiontrove.session_filters import load_filtered_archive
-from sessiontrove.session_index import IndexedSession
+from sessiontrove.session_filters import (
+    OutsideHint,
+    SessionFilter,
+    describe_outside_filters,
+    load_filtered_archive,
+)
+from sessiontrove.session_index import IndexedSession, session_json_fields
 from sessiontrove.text_format import (
     encode_json,
     format_cli_command,
@@ -50,15 +56,36 @@ def run_list(
     except (OSError, ValueError) as error:
         return error_exit_code(error)
 
+    sess_filter = SessionFilter(
+        agents=tuple(agents),
+        project=project,
+        since=since,
+        from_author=from_author,
+    )
     shown = loaded.filtered[:limit] if limit > 0 else loaded.filtered
     turn_counts = _count_turns_many(shown, loaded.harnesses)
-    has_filters = bool(agents or project or since or from_author)
+    outside = (
+        describe_outside_filters(
+            loaded.indexed, sess_filter, known_agents=tuple(loaded.harnesses)
+        )
+        if not shown
+        else None
+    )
     next_cmd = _next_command(
-        shown, has_filters=has_filters, explicit_archive=explicit_archive
+        shown,
+        sess_filter=sess_filter,
+        outside=outside,
+        explicit_archive=explicit_archive,
     )
     if as_json:
         _print_json(
-            loaded.root, loaded.indexed, loaded.filtered, shown, turn_counts, next_cmd
+            loaded.root,
+            loaded.indexed,
+            loaded.filtered,
+            shown,
+            turn_counts,
+            outside=outside,
+            next_cmd=next_cmd,
         )
     else:
         _print_text(
@@ -67,8 +94,10 @@ def run_list(
             loaded.filtered,
             shown,
             turn_counts,
-            next_cmd,
-            has_filters=has_filters,
+            sess_filter=sess_filter,
+            outside=outside,
+            next_cmd=next_cmd,
+            explicit_archive=explicit_archive,
         )
     emit_freshness_warning(
         loaded.root,
@@ -112,7 +141,8 @@ def _count_one(item: IndexedSession, harnesses: Mapping[str, Harness]) -> int | 
 def _next_command(
     shown: Sequence[IndexedSession],
     *,
-    has_filters: bool,
+    sess_filter: SessionFilter,
+    outside: OutsideHint | None,
     explicit_archive: Path | None,
 ) -> str:
     """Return the exact next command to suggest after ``list``."""
@@ -120,7 +150,11 @@ def _next_command(
         return format_cli_command(
             ["show", shown[0].short_id], explicit_archive=explicit_archive
         )
-    if has_filters:
+    if outside is not None:
+        return format_cli_command(
+            ["list", *outside.relaxed_args], explicit_archive=explicit_archive
+        )
+    if sess_filter.has_any:
         return format_cli_command(["list"], explicit_archive=explicit_archive)
     return format_cli_command(["archive"], explicit_archive=explicit_archive)
 
@@ -131,17 +165,31 @@ def _print_text(
     filtered: Sequence[IndexedSession],
     shown: Sequence[IndexedSession],
     turn_counts: Sequence[int | None],
-    next_cmd: str,
     *,
-    has_filters: bool,
+    sess_filter: SessionFilter,
+    outside: OutsideHint | None,
+    next_cmd: str,
+    explicit_archive: Path | None,
 ) -> None:
     """Print compact plain-text session lines and the next-step command."""
+    if sess_filter.from_author is not None:
+        stats_cmd = format_cli_command(
+            ["stats", "--by", "sender"], explicit_archive=explicit_archive
+        )
+        who = sanitize_line(sess_filter.from_author)
+        print(f"Sessions started by {who} (use '{stats_cmd}' for all messages):")
+
     if not shown:
-        if has_filters:
+        if sess_filter.has_any:
             print(
                 f"No sessions matched filters ({len(all_indexed)} sessions in archive)."
             )
-            print("Try removing or broadening --agent, --project, --since, or --from.")
+            if outside is not None:
+                print(outside.message)
+            else:
+                print(
+                    "Try removing or broadening --agent, --project, --since, or --from."
+                )
         else:
             print(f"No sessions found in {root}.")
         print(f"Next: {next_cmd}")
@@ -180,31 +228,23 @@ def _print_json(
     filtered: Sequence[IndexedSession],
     shown: Sequence[IndexedSession],
     turn_counts: Sequence[int | None],
+    *,
+    outside: OutsideHint | None,
     next_cmd: str,
 ) -> None:
     """Print the ``list`` payload as JSON."""
-    payload = {
+    payload: dict[str, Any] = {
         "archive": str(root),
-        "total": len(all_indexed),
-        "matched": len(filtered),
+        "total_sessions": len(all_indexed),
+        "matched_sessions": len(filtered),
+        "total": len(filtered),
         "shown": len(shown),
         "sessions": [
-            {
-                "id": item.short_id,
-                "native_id": item.native_id,
-                "agent": item.session.agent,
-                "machine": item.session.machine,
-                "started": item.session.started,
-                "updated": item.session.updated,
-                "author": item.session.author,
-                "sender": item.session.sender,
-                "cwd": item.session.cwd,
-                "title": item.session.title,
-                "preview": item.session.preview,
-                "turns": num_turns,
-            }
+            session_json_fields(item, turns=num_turns, include_preview=True)
             for item, num_turns in zip(shown, turn_counts, strict=True)
         ],
         "next": next_cmd,
     }
+    if outside is not None:
+        payload["note"] = outside.message
     print(encode_json(payload))

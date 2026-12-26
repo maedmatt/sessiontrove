@@ -186,6 +186,5 @@ def session_json_fields(
     }
     if include_preview:
         data["preview"] = session.preview
-    if turns is not None:
-        data["turns"] = turns
+    data["turns"] = turns
     return data

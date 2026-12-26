@@ -212,6 +212,7 @@ def test_show_bounds_output_at_turn_boundary_with_continuation_command(
     raw = capsys.readouterr().out.strip()
     assert len(raw) <= 2500
     payload = json.loads(raw)
+    assert payload["session"]["turns"] == 5
     assert payload["truncated"] is True
     shown_turns = [t["turn"] for t in payload["turns"]]
     assert shown_turns[0] == 1

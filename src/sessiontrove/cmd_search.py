@@ -13,7 +13,13 @@ from sessiontrove.archive_query import (
     error_exit_code,
 )
 from sessiontrove.search_engine import SearchHit, parse_search_query, search_sessions
-from sessiontrove.session_filters import load_filtered_archive, parse_from_option
+from sessiontrove.session_filters import (
+    OutsideHint,
+    SessionFilter,
+    describe_outside_filters,
+    load_filtered_archive,
+    parse_from_option,
+)
 from sessiontrove.text_format import (
     encode_json,
     format_cli_command,
@@ -45,6 +51,13 @@ def run_search(
     except (OSError, ValueError) as error:
         return error_exit_code(error)
 
+    session_filter = SessionFilter(agents=tuple(agents), project=project, since=since)
+    full_filter = SessionFilter(
+        agents=tuple(agents),
+        project=project,
+        since=since,
+        from_author=from_author,
+    )
     hits = search_sessions(
         loaded.filtered,
         loaded.harnesses,
@@ -53,10 +66,16 @@ def run_search(
         from_filter=from_filter,
     )
     shown = hits[:limit] if limit > 0 else hits
-    active_filters = _active_filter_flags(agents, project, since, from_author)
+    outside = (
+        describe_outside_filters(
+            loaded.indexed, session_filter, known_agents=tuple(loaded.harnesses)
+        )
+        if not loaded.filtered
+        else None
+    )
     suggestions = _no_match_suggestions(
         terms=terms,
-        active_filters=active_filters,
+        active_filters=full_filter.active_flags(),
         include_tools=include_tools,
         has_from_filter=from_filter is not None,
         num_total=len(loaded.indexed),
@@ -66,8 +85,9 @@ def run_search(
         shown,
         text=text,
         from_author=from_author,
-        has_filters=bool(active_filters),
+        has_filters=full_filter.has_any,
         include_tools=include_tools,
+        outside=outside,
         num_total=len(loaded.indexed),
         explicit_archive=explicit_archive,
     )
@@ -76,20 +96,23 @@ def run_search(
             loaded.root,
             text=text,
             include_tools=include_tools,
-            num_searched=len(loaded.filtered),
+            total_sessions=len(loaded.indexed),
+            matched_sessions=len(loaded.filtered),
             hits=hits,
             shown=shown,
+            outside=outside,
             suggestions=suggestions,
             next_cmd=next_cmd,
         )
     else:
         _print_text(
             text=text,
-            filter_desc=_format_filter_summary(agents, project, since, from_author),
+            filter_desc=full_filter.format_summary(),
             include_tools=include_tools,
             num_searched=len(loaded.filtered),
             hits=hits,
             shown=shown,
+            outside=outside,
             suggestions=suggestions,
             next_cmd=next_cmd,
         )
@@ -131,25 +154,6 @@ def _no_match_suggestions(
     return suggestions
 
 
-def _active_filter_flags(
-    agents: Sequence[str],
-    project: str | None,
-    since: str | None,
-    from_author: str | None,
-) -> list[str]:
-    """Return the names of filters that the caller set."""
-    flags: list[str] = []
-    if agents:
-        flags.append("--agent")
-    if project is not None:
-        flags.append("--project")
-    if since is not None:
-        flags.append("--since")
-    if from_author is not None:
-        flags.append("--from")
-    return flags
-
-
 def _next_command(
     shown: Sequence[SearchHit],
     *,
@@ -157,6 +161,7 @@ def _next_command(
     from_author: str | None,
     has_filters: bool,
     include_tools: bool,
+    outside: OutsideHint | None,
     num_total: int,
     explicit_archive: Path | None,
 ) -> str | None:
@@ -171,6 +176,11 @@ def _next_command(
         return format_cli_command(parts, explicit_archive=explicit_archive)
     if num_total == 0:
         return format_cli_command(["archive"], explicit_archive=explicit_archive)
+    if outside is not None:
+        return format_cli_command(
+            ["search", text, *outside.relaxed_args],
+            explicit_archive=explicit_archive,
+        )
     if not include_tools and from_author is None:
         return format_cli_command(
             ["search", text, "--tools"], explicit_archive=explicit_archive
@@ -188,6 +198,7 @@ def _print_text(
     num_searched: int,
     hits: Sequence[SearchHit],
     shown: Sequence[SearchHit],
+    outside: OutsideHint | None,
     suggestions: Sequence[str],
     next_cmd: str | None,
 ) -> None:
@@ -198,7 +209,9 @@ def _print_text(
             f"No matches for {sanitize_line(text)!r} in {scope} "
             f"across {num_searched} sessions{filter_desc}."
         )
-        if suggestions:
+        if outside is not None:
+            print(outside.message)
+        elif suggestions:
             print(f"Try: {'; '.join(suggestions)}.")
         if next_cmd is not None:
             print(f"Next: {next_cmd}")
@@ -226,33 +239,16 @@ def _print_text(
         print(f"Next: {next_cmd}")
 
 
-def _format_filter_summary(
-    agents: Sequence[str],
-    project: str | None,
-    since: str | None,
-    from_author: str | None,
-) -> str:
-    """Format active filters for a no-match message, or ``""`` if none."""
-    parts: list[str] = []
-    if agents:
-        parts.append(f"--agent {','.join(agents)}")
-    if project is not None:
-        parts.append(f"--project {project}")
-    if since is not None:
-        parts.append(f"--since {since}")
-    if from_author is not None:
-        parts.append(f"--from {from_author}")
-    return f" ({', '.join(parts)})" if parts else ""
-
-
 def _print_json(
     root: Path,
     *,
     text: str,
     include_tools: bool,
-    num_searched: int,
+    total_sessions: int,
+    matched_sessions: int,
     hits: Sequence[SearchHit],
     shown: Sequence[SearchHit],
+    outside: OutsideHint | None,
     suggestions: Sequence[str],
     next_cmd: str | None,
 ) -> None:
@@ -260,9 +256,10 @@ def _print_json(
     payload: dict[str, Any] = {
         "archive": str(root),
         "query": text,
-        "include_tools": include_tools,
-        "searched_sessions": num_searched,
-        "total_matches": len(hits),
+        "tools": include_tools,
+        "total_sessions": total_sessions,
+        "matched_sessions": matched_sessions,
+        "total": len(hits),
         "shown": len(shown),
         "matches": [
             {
@@ -283,6 +280,8 @@ def _print_json(
         ],
         "next": next_cmd,
     }
+    if outside is not None:
+        payload["note"] = outside.message
     if not shown and suggestions:
         payload["suggestions"] = list(suggestions)
     print(encode_json(payload))
