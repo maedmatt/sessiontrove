@@ -16,12 +16,11 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from sessiontrove.authors import build_user_record, classify_text
+from sessiontrove.authors import build_user_record
 from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._blocks import (
     convert_content_block,
     convert_user_blocks,
-    extract_block_texts,
     list_content_blocks,
     record_tool_names,
 )
@@ -44,9 +43,11 @@ from sessiontrove.records import (
     Author,
     CompactionRecord,
     CustomRecord,
+    Part,
     Record,
     RecordHeader,
     Session,
+    TextPart,
     Transcript,
     UnknownRecord,
     UserRecord,
@@ -74,14 +75,25 @@ _STATE_RECORD_TYPES = frozenset(
 )
 
 
+type _Origin = tuple[str | None, str | None]
+
+
 @dataclass(slots=True)
 class _QueuedEntry:
     """Tracking data for an emitted ``queued_command`` record used to deduplicate."""
 
     record_id: str
     parent_id: str | None
-    source_uuid: str | None
-    norm_text: str
+    ids: frozenset[str]
+    origin: _Origin
+
+
+@dataclass(slots=True)
+class _UserEntry:
+    """Tracking data for a kept ``user`` record so later duplicates preserve origin."""
+
+    record_ids: tuple[str, ...]
+    origin: _Origin
 
 
 @dataclass(slots=True)
@@ -92,9 +104,8 @@ class _ParseState:
     redirects: dict[str, str | None] = field(default_factory=dict)
     tool_names: dict[Any, Any] = field(default_factory=dict)
     last_id: str | None = None
-    user_ids: set[str] = field(default_factory=set)
-    user_parent_texts: set[tuple[str | None, str]] = field(default_factory=set)
-    seen_source_uuids: set[str] = field(default_factory=set)
+    users_by_id: dict[str, _UserEntry] = field(default_factory=dict)
+    queued_by_id: dict[str, _QueuedEntry] = field(default_factory=dict)
     queued_entries: list[_QueuedEntry] = field(default_factory=list)
 
 
@@ -166,14 +177,12 @@ def _list_session_files(store_dir: Path) -> list[Path]:
 def _summarize(path: Path) -> Session | None:
     """Return the session row of one file, or None when it is not a transcript."""
     session_id = cwd = started = title = None
-    preview = ""
-    author: Author | None = None
-    sender: str | None = None
     has_transcript_record = False
+    state = _ParseState()
     with open(path, encoding="utf-8", errors="replace") as handle:
-        for record in iter_head_records(handle, _SUMMARY_LINES):
-            if preview and title:
-                break
+        for number, record in enumerate(
+            iter_head_records(handle, _SUMMARY_LINES), start=1
+        ):
             if record is None:
                 continue
             if not isinstance(record, dict):
@@ -186,12 +195,10 @@ def _summarize(path: Path) -> Session | None:
             session_id = session_id or non_empty_str(record.get("sessionId"))
             cwd = cwd or non_empty_str(record.get("cwd"))
             started = started or non_empty_str(record.get("timestamp"))
-            if not preview:
-                preview, author, sender = _update_preview(
-                    record, preview, author, sender
-                )
+            _append_record(record, number, state)
     if not has_transcript_record:
         return None
+    author, sender, preview = _starter_and_preview(state.records)
     return Session(
         path=path,
         name=path.stem,
@@ -205,55 +212,33 @@ def _summarize(path: Path) -> Session | None:
     )
 
 
-def _update_preview(
-    record: JsonObject,
-    preview: str,
-    author: Author | None,
-    sender: str | None,
-) -> tuple[str, Author | None, str | None]:
-    """Update ``(preview, author, sender)`` from ``record`` when non-system."""
-    if _is_skipped(record):
-        return preview, author, sender
-    found = _read_preview_and_author(record)
-    if found is None:
-        return preview, author, sender
-    msg_preview, msg_author, msg_sender = found
-    if author is None:
-        author, sender = msg_author, msg_sender
-    if msg_preview:
-        preview = msg_preview
-    return preview, author, sender
+def _starter_and_preview(
+    records: Sequence[Record],
+) -> tuple[Author | None, str | None, str]:
+    """Return ``(author, sender, preview)`` from kept non-system user records."""
+    author: Author | None = None
+    sender: str | None = None
+    preview = ""
+    for entry in records:
+        if not isinstance(entry, UserRecord) or entry.author == "system":
+            continue
+        if author is None:
+            author, sender = entry.author, entry.sender
+        if not preview:
+            preview = _preview_from_parts(entry.parts)
+        if author is not None and preview:
+            break
+    return author, sender, preview
 
 
-def _read_preview_and_author(
-    record: JsonObject,
-) -> tuple[str, Author, str | None] | None:
-    """Return ``(preview, author, sender)`` for a non-system user message, else None."""
-    if record.get("type") == "user":
-        message = record.get("message")
-        if not isinstance(message, dict):
-            return None
-        texts = extract_block_texts(message.get("content"))
-        origin_kind, origin_sender = _read_origin(record.get("origin"))
-    elif _is_queued_command(record):
-        attachment = record["attachment"]
-        texts = extract_block_texts(attachment.get("prompt"))
-        origin_kind, origin_sender = _read_queued_origin(record, attachment)
-    else:
-        return None
-    joined = "\n".join(texts)
-    if not joined.strip():
-        return None
-    author, sender = classify_text(
-        joined, origin_kind=origin_kind, origin_sender=origin_sender
-    )
-    if author == "system":
-        return None
-    for text in texts:
-        preview = format_preview(text)
-        if preview and not preview.startswith("<"):
-            return preview, author, sender
-    return "", author, sender
+def _preview_from_parts(parts: Sequence[Part]) -> str:
+    """Return the first non-tag text preview from ``parts``, or ``""``."""
+    for part in parts:
+        if isinstance(part, TextPart) and part.text:
+            candidate = format_preview(part.text)
+            if candidate and not candidate.startswith("<"):
+                return candidate
+    return ""
 
 
 def _read_title(record: JsonObject) -> str | None:
@@ -284,16 +269,28 @@ def _append_record(record: JsonObject, number: int, state: _ParseState) -> None:
         timestamp=non_empty_str(record.get("timestamp")),
     )
     parent_id = header.parent_id
+    merged_origin: _Origin | None = None
+    user_ids: frozenset[str] = frozenset()
     if record.get("type") == "user":
-        _deduplicate_against_user(record, parent_id, state)
+        user_ids = _user_explicit_ids(record)
+        merged_origin = _deduplicate_against_user(record, user_ids, state)
         parent_id = follow_redirects(parent_id, state.redirects)
+    emitted_ids: list[str] = []
     for entry in safe_convert(
-        lambda: _convert_record(record, state.tool_names, header), header, record
+        lambda: _convert_record(record, state.tool_names, header, merged_origin),
+        header,
+        record,
     ):
         linked = replace(entry, header=replace(entry.header, parent_id=parent_id))
         state.records.append(linked)
+        emitted_ids.append(linked.header.id)
         parent_id = linked.header.id
         state.last_id = parent_id
+    if record.get("type") == "user" and user_ids:
+        origin = merged_origin or _read_origin(record.get("origin"))
+        user_entry = _UserEntry(record_ids=tuple(emitted_ids), origin=origin)
+        for uid in user_ids:
+            state.users_by_id[uid] = user_entry
     if parent_id != header.id and record.get("uuid"):
         state.redirects[str(record["uuid"])] = parent_id
 
@@ -301,21 +298,16 @@ def _append_record(record: JsonObject, number: int, state: _ParseState) -> None:
 def _append_queued_command(
     record: JsonObject, number: int, parent: str | None, state: _ParseState
 ) -> None:
-    """Emit a ``queued_command`` attachment as a :class:`UserRecord` once."""
+    """Emit a ``queued_command`` attachment once, merging origin on id match."""
     attachment = record["attachment"]
-    source_uuid = non_empty_str(attachment.get("source_uuid"))
-    blocks = list_content_blocks(attachment.get("prompt"))
-    norm_text = _normalize_blocks_text(blocks)
-    parent_id = parent if "parentUuid" in record else state.last_id
-    is_duplicate = (
-        (source_uuid is not None and source_uuid in state.user_ids)
-        or (source_uuid is not None and source_uuid in state.seen_source_uuids)
-        or (bool(norm_text) and (parent_id, norm_text) in state.user_parent_texts)
-    )
-    if is_duplicate:
+    queued_ids = _queued_explicit_ids(record, attachment)
+    origin = _read_queued_origin(record, attachment)
+    if _merge_duplicate_queued(queued_ids, origin, state):
         if record.get("uuid"):
             state.redirects[str(record["uuid"])] = parent
         return
+    blocks = list_content_blocks(attachment.get("prompt"))
+    parent_id = parent if "parentUuid" in record else state.last_id
     timestamp = non_empty_str(attachment.get("timestamp")) or non_empty_str(
         record.get("timestamp")
     )
@@ -324,62 +316,80 @@ def _append_queued_command(
         parent_id=parent_id,
         timestamp=timestamp,
     )
-    origin_kind, origin_sender = _read_queued_origin(record, attachment)
     parts = tuple(convert_content_block(block) for block in blocks)
     entry: UserRecord = build_user_record(
-        header, parts, origin_kind=origin_kind, origin_sender=origin_sender
+        header, parts, origin_kind=origin[0], origin_sender=origin[1]
     )
     state.records.append(entry)
     state.last_id = entry.header.id
-    if source_uuid is not None:
-        state.seen_source_uuids.add(source_uuid)
-    state.queued_entries.append(
-        _QueuedEntry(
-            record_id=entry.header.id,
-            parent_id=entry.header.parent_id,
-            source_uuid=source_uuid,
-            norm_text=norm_text,
-        )
+    queued = _QueuedEntry(
+        record_id=entry.header.id,
+        parent_id=entry.header.parent_id,
+        ids=queued_ids,
+        origin=origin,
     )
+    state.queued_entries.append(queued)
+    for qid in queued_ids:
+        state.queued_by_id[qid] = queued
+
+
+def _merge_duplicate_queued(
+    queued_ids: frozenset[str], origin: _Origin, state: _ParseState
+) -> bool:
+    """Merge ``origin`` into an existing matching record and return whether matched."""
+    for qid in queued_ids:
+        if (existing_user := state.users_by_id.get(qid)) is not None:
+            merged = _merge_origin(existing_user.origin, origin)
+            if merged != existing_user.origin:
+                existing_user.origin = merged
+                _reclassify_user_records(existing_user.record_ids, merged, state)
+            return True
+        if (existing_queued := state.queued_by_id.get(qid)) is not None:
+            merged = _merge_origin(existing_queued.origin, origin)
+            if merged != existing_queued.origin:
+                existing_queued.origin = merged
+                _reclassify_user_records((existing_queued.record_id,), merged, state)
+            return True
+    return False
+
+
+def _reclassify_user_records(
+    record_ids: Sequence[str], origin: _Origin, state: _ParseState
+) -> None:
+    """Re-classify kept :class:`UserRecord` instances in ``state`` with ``origin``."""
+    target_ids = frozenset(record_ids)
+    for index, existing in enumerate(state.records):
+        if isinstance(existing, UserRecord) and existing.header.id in target_ids:
+            state.records[index] = build_user_record(
+                existing.header,
+                existing.parts,
+                origin_kind=origin[0],
+                origin_sender=origin[1],
+            )
 
 
 def _deduplicate_against_user(
-    record: JsonObject, parent_id: str | None, state: _ParseState
-) -> None:
-    """Record user identifiers and drop any earlier duplicate ``queued_command``."""
-    ids = {
-        value
-        for value in (
-            non_empty_str(record.get("uuid")),
-            non_empty_str(record.get("promptId")),
-        )
-        if value is not None
-    }
-    state.user_ids.update(ids)
-    message = record.get("message")
-    blocks = (
-        list_content_blocks(message.get("content")) if isinstance(message, dict) else []
-    )
-    norm_text = _normalize_blocks_text(blocks)
-    if norm_text:
-        state.user_parent_texts.add((parent_id, norm_text))
-    if not state.queued_entries:
-        return
+    record: JsonObject, ids: frozenset[str], state: _ParseState
+) -> _Origin:
+    """Drop earlier queued duplicates matching ``ids`` and return the merged origin."""
+    origin = _read_origin(record.get("origin"))
+    if not ids or not state.queued_entries:
+        return origin
     remaining: list[_QueuedEntry] = []
     for queued in state.queued_entries:
-        matches_id = queued.source_uuid is not None and queued.source_uuid in ids
-        matches_same = bool(norm_text) and (
-            queued.norm_text == norm_text and queued.parent_id == parent_id
-        )
-        if matches_id or matches_same:
+        if queued.ids & ids:
+            origin = _merge_origin(origin, queued.origin)
             _drop_queued_record(queued, state)
         else:
             remaining.append(queued)
     state.queued_entries = remaining
+    return origin
 
 
 def _drop_queued_record(queued: _QueuedEntry, state: _ParseState) -> None:
     """Remove an earlier duplicate queued record and re-link its children."""
+    for qid in queued.ids:
+        state.queued_by_id.pop(qid, None)
     state.redirects[queued.record_id] = queued.parent_id
     rebuilt: list[Record] = []
     for existing in state.records:
@@ -393,16 +403,40 @@ def _drop_queued_record(queued: _QueuedEntry, state: _ParseState) -> None:
     state.records = rebuilt
 
 
-def _normalize_blocks_text(blocks: Sequence[Any]) -> str:
-    """Return normalized whitespace-collapsed text across text blocks."""
-    texts = [
-        block["text"]
-        for block in blocks
-        if isinstance(block, dict)
-        and block.get("type") == "text"
-        and isinstance(block.get("text"), str)
-    ]
-    return " ".join(" ".join(texts).split())
+def _user_explicit_ids(record: JsonObject) -> frozenset[str]:
+    """Return explicit deduplication identifiers on a ``user`` record."""
+    return frozenset(
+        value
+        for value in (
+            non_empty_str(record.get("uuid")),
+            non_empty_str(record.get("promptId")),
+        )
+        if value is not None
+    )
+
+
+def _queued_explicit_ids(record: JsonObject, attachment: JsonObject) -> frozenset[str]:
+    """Return explicit deduplication identifiers on a ``queued_command`` record."""
+    return frozenset(
+        value
+        for value in (
+            non_empty_str(attachment.get("source_uuid")),
+            non_empty_str(attachment.get("promptId")),
+            non_empty_str(record.get("promptId")),
+        )
+        if value is not None
+    )
+
+
+def _merge_origin(kept: _Origin, dropped: _Origin) -> _Origin:
+    """Preserve a known origin when two records with the same id merge."""
+    kept_kind, kept_sender = kept
+    dropped_kind, dropped_sender = dropped
+    if kept_kind is None:
+        return dropped_kind, dropped_sender
+    if kept_kind == dropped_kind:
+        return kept_kind, kept_sender or dropped_sender
+    return kept_kind, kept_sender
 
 
 def _is_queued_command(record: JsonObject) -> bool:
@@ -447,12 +481,15 @@ def _read_queued_origin(
 
 
 def _convert_record(
-    record: JsonObject, tool_names: dict[Any, Any], header: RecordHeader
+    record: JsonObject,
+    tool_names: dict[Any, Any],
+    header: RecordHeader,
+    origin_override: _Origin | None = None,
 ) -> list[Record]:
     """Return the typed records for one transcript line."""
     kind = record.get("type")
     if kind in ("user", "assistant"):
-        return _convert_message(record, tool_names, header)
+        return _convert_message(record, tool_names, header, origin_override)
     if kind == "system":
         if record.get("subtype") == "compact_boundary":
             compact = record.get("compactMetadata")
@@ -473,7 +510,10 @@ def _convert_record(
 
 
 def _convert_message(
-    record: JsonObject, tool_names: dict[Any, Any], header: RecordHeader
+    record: JsonObject,
+    tool_names: dict[Any, Any],
+    header: RecordHeader,
+    origin_override: _Origin | None = None,
 ) -> list[Record]:
     """Return user, assistant, or tool result records for a message record."""
     message = record.get("message")
@@ -489,7 +529,11 @@ def _convert_message(
                 parts=tuple(convert_content_block(block) for block in blocks),
             )
         ]
-    origin_kind, origin_sender = _read_origin(record.get("origin"))
+    origin_kind, origin_sender = (
+        origin_override
+        if origin_override is not None
+        else _read_origin(record.get("origin"))
+    )
     return convert_user_blocks(
         blocks,
         tool_names,

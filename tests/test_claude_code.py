@@ -474,3 +474,148 @@ def test_parse_recovers_queued_command_attachments_without_duplicates(
     assert users[1].header.parent_id == "u1"
     assert users[1].header.timestamp == "2026-08-20T10:02:00.000Z"
     assert users[4].header.parent_id == "q-task"
+
+
+def test_equal_text_with_different_ids_is_not_merged(tmp_path: Path) -> None:
+    """A queued peer message and human message sharing parent and text stay distinct."""
+    session = tmp_path / "mac/claude-code/projects/proj/distinct.jsonl"
+    write_lines(
+        session,
+        [
+            record(
+                "attachment",
+                "q-peer",
+                None,
+                attachment={
+                    "type": "queued_command",
+                    "prompt": "run the checks",
+                    "origin": {"kind": "peer", "name": "worker"},
+                    "source_uuid": "src-peer",
+                },
+            ),
+            record(
+                "user",
+                "u-human",
+                None,
+                origin={"kind": "human"},
+                message={"role": "user", "content": "run the checks"},
+            ),
+        ],
+    )
+
+    [listed] = scan_archive(tmp_path, (HARNESS,))
+    parsed = HARNESS.parse(listed)
+    users = [entry for entry in parsed.records if isinstance(entry, UserRecord)]
+
+    assert [u.header.id for u in users] == ["q-peer", "u-human"]
+    assert [(u.author, u.sender) for u in users] == [
+        ("agent", "worker"),
+        ("user", None),
+    ]
+    assert listed.author == "agent"
+    assert listed.sender == "worker"
+
+
+def test_matching_id_merge_preserves_known_origin_and_starter_matches_kept_record(
+    tmp_path: Path,
+) -> None:
+    """Known origin survives merge in either order and listing agrees with parse."""
+    first = tmp_path / "mac/claude-code/projects/proj/queued_first.jsonl"
+    write_lines(
+        first,
+        [
+            record(
+                "attachment",
+                "q1",
+                None,
+                attachment={
+                    "type": "queued_command",
+                    "prompt": "please check",
+                    "origin": {"kind": "peer", "name": "worker"},
+                    "source_uuid": "u1",
+                },
+            ),
+            record(
+                "user",
+                "u1",
+                "q1",
+                message={"role": "user", "content": "please check"},
+            ),
+        ],
+    )
+    second = tmp_path / "mac/claude-code/projects/proj/user_first.jsonl"
+    write_lines(
+        second,
+        [
+            record(
+                "user",
+                "u2",
+                None,
+                message={"role": "user", "content": "please check"},
+            ),
+            record(
+                "attachment",
+                "q2",
+                "u2",
+                attachment={
+                    "type": "queued_command",
+                    "prompt": "please check",
+                    "origin": {"kind": "peer", "name": "worker"},
+                    "source_uuid": "u2",
+                },
+            ),
+        ],
+    )
+
+    by_name = {s.name: s for s in scan_archive(tmp_path, (HARNESS,))}
+    for name, expected_id in (("queued_first", "u1"), ("user_first", "u2")):
+        session = by_name[name]
+        parsed = HARNESS.parse(session)
+        users = [entry for entry in parsed.records if isinstance(entry, UserRecord)]
+        assert [u.header.id for u in users] == [expected_id]
+        assert (users[0].author, users[0].sender) == ("agent", "worker")
+        assert (session.author, session.sender) == ("agent", "worker")
+
+
+def test_starter_from_image_only_first_turn_ignores_later_peer_message(
+    tmp_path: Path,
+) -> None:
+    """Starter author comes from the first user turn even when preview comes later."""
+    session = tmp_path / "mac/claude-code/projects/proj/img_first.jsonl"
+    write_lines(
+        session,
+        [
+            record(
+                "user",
+                "u1",
+                None,
+                message={
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": "image/png",
+                                "data": "aGk=",
+                            },
+                        }
+                    ],
+                },
+            ),
+            record(
+                "user",
+                "u2",
+                "u1",
+                message={"role": "user", "content": "[from peer] follow up"},
+            ),
+        ],
+    )
+
+    [listed] = scan_archive(tmp_path, (HARNESS,))
+    parsed = HARNESS.parse(listed)
+    users = [entry for entry in parsed.records if isinstance(entry, UserRecord)]
+
+    assert (users[0].author, users[0].sender) == ("user", None)
+    assert (listed.author, listed.sender) == ("user", None)
+    assert listed.preview == "[from peer] follow up"
