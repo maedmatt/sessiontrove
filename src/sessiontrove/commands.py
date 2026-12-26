@@ -44,7 +44,7 @@ SUBCOMMAND_DESCRIPTIONS: dict[str, str] = {
     "search": (
         f"{SUBCOMMAND_SUMMARIES['search']}\n\n"
         "Examples:\n"
-        '  sessiontrove search "rate limit" --since 30d\n'
+        "  sessiontrove search rate limit --since 30d\n"
         '  sessiontrove search "pytest failed" --tools --reasoning --project .\n'
         "  sessiontrove search --from agents"
     ),
@@ -146,7 +146,7 @@ class ListCommand(FilterOptions):
 class SearchCommand(FilterOptions):
     """Search archived sessions by words or quoted phrases."""
 
-    text: Annotated[Positional[str | None], arg(help_behavior_hint="")] = None
+    text: Annotated[Positional[tuple[str, ...]], arg(help_behavior_hint="")] = ()
     """Whole words to match in any order (quotes for a phrase); optional if filtered."""
 
     tools: Annotated[bool, arg(help_behavior_hint="")] = False

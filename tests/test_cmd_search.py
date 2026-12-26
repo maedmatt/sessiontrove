@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from sessiontrove.cli import main
 from sessiontrove.cmd_search import run_search
 from sessiontrove.search_engine import parse_search_query
 from sessiontrove.text_format import format_optional_timestamp
@@ -966,3 +967,51 @@ def test_search_next_preserves_filters_and_prefers_whole_word_hit(
     )
     hit_payload = json.loads(capsys.readouterr().out)
     assert "--turns 2" in (hit_payload["next"] or "")
+
+
+def test_search_cli_accepts_multiple_unquoted_words(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``search DDS import`` without quotes joins words into one all-words query."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "s1.jsonl",
+        session_id="sess-7777cccc",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/repo",
+        records=[
+            _msg("m1", None, "user", [{"type": "text", "text": "only DDS here"}]),
+            _msg(
+                "m2",
+                "m1",
+                "user",
+                [{"type": "text", "text": "future import breaks DDS layout"}],
+            ),
+        ],
+    )
+
+    assert main(["search", "DDS", "import", "--archive", str(archive), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["query"] == "DDS import"
+    assert [(m["id"], m["turn"]) for m in payload["matches"]] == [("7777cccc", 2)]
+
+    assert (
+        main(
+            [
+                "search",
+                "--from",
+                "user",
+                "DDS",
+                "import",
+                "--archive",
+                str(archive),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    filtered_payload = json.loads(capsys.readouterr().out)
+    assert [(m["id"], m["turn"]) for m in filtered_payload["matches"]] == [
+        ("7777cccc", 2)
+    ]

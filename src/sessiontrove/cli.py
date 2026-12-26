@@ -101,10 +101,11 @@ def _dispatch(command: Any) -> int:
         )
     if kind == "SearchCommand":
         mod = importlib.import_module("sessiontrove.cmd_search")
+        query_text = " ".join(command.text) if command.text else None
         return int(
             mod.run_search(
                 explicit_archive=command.archive,
-                text=command.text,
+                text=query_text,
                 agents=command.agent,
                 project=command.project,
                 since=command.since,
