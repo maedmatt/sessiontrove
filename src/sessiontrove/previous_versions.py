@@ -13,8 +13,17 @@ from typing import Literal
 from sessiontrove.private_files import ensure_private_file_mode
 from sessiontrove.sqlite_snapshot import has_sqlite_data_loss
 
+# ENOTSUP and EOPNOTSUPP are one number on Linux and two on macOS, where exFAT
+# answers with ENOTSUP.
 _HARDLINK_UNSUPPORTED_ERRNOS = frozenset(
-    {errno.EPERM, errno.EOPNOTSUPP, errno.EXDEV, errno.EMLINK, errno.ENOSYS}
+    {
+        errno.EPERM,
+        errno.ENOTSUP,
+        errno.EOPNOTSUPP,
+        errno.EXDEV,
+        errno.EMLINK,
+        errno.ENOSYS,
+    }
 )
 
 

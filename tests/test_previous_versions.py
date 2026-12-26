@@ -141,17 +141,19 @@ def test_dry_run_on_shrunk_file_writes_nothing(
     ) == "long original content"
 
 
+@pytest.mark.parametrize("link_errno", [errno.ENOTSUP, errno.EOPNOTSUPP, errno.EPERM])
 def test_rename_fallback_keeps_previous_versions_without_hard_links(
     tmp_path: Path,
     machine: str,
     monkeypatch: pytest.MonkeyPatch,
     write: Callable[..., None],
     list_files: Callable[[Path], set[str]],
+    link_errno: int,
 ) -> None:
     """When hard links are unsupported, previous versions are kept by renaming."""
 
     def refuse_link(src: Path, dst: Path) -> None:
-        raise OSError(errno.EOPNOTSUPP, "hard links unsupported")
+        raise OSError(link_errno, "hard links unsupported")
 
     monkeypatch.setattr("os.link", refuse_link)
     session = tmp_path / "sessions/a.jsonl"
