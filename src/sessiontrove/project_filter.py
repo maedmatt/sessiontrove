@@ -31,7 +31,21 @@ class ProjectMatchNote:
 def resolve_project_matcher(
     project: str, indexed: Sequence[IndexedSession]
 ) -> tuple[Callable[[str | None], bool], str | None]:
-    """Return ``(matcher, exact_folder_name)`` for ``--project``."""
+    """Return ``(matcher, exact_folder_name)`` for ``--project``.
+
+    No real directory contains a null character, so one that does never matches.
+    """
+    folders = [item.session.cwd for item in indexed]
+    matcher, exact_name = _choose_matcher(
+        project, [cwd for cwd in folders if cwd and "\0" not in cwd]
+    )
+    return (lambda cwd: bool(cwd) and "\0" not in cwd and matcher(cwd)), exact_name
+
+
+def _choose_matcher(
+    project: str, folders: Sequence[str]
+) -> tuple[Callable[[str | None], bool], str | None]:
+    """Choose how ``project`` is matched, given the archived ``folders``."""
     cleaned = project.strip()
     if not cleaned:
         raise UsageError("--project must not be empty.")
@@ -54,7 +68,7 @@ def resolve_project_matcher(
         return (lambda cwd: _matches_wildcard(cwd, pattern)), None
 
     exact_matcher = _build_exact_folder_matcher(cleaned)
-    if any(exact_matcher(item.session.cwd) for item in indexed):
+    if any(exact_matcher(cwd) for cwd in folders):
         return exact_matcher, cleaned
     needle = cleaned.lower()
     return (lambda cwd: cwd is not None and needle in cwd.lower()), None
@@ -167,8 +181,7 @@ def _normalize_dir(path: str) -> str:
 
 def _matches_path_prefix(cwd: str | None, targets: frozenset[str]) -> bool:
     """Return whether ``cwd`` equals or lies inside any directory in ``targets``."""
-    # No real path contains a null character, but an archived one can.
-    if not cwd or "\0" in cwd:
+    if not cwd:
         return False
     candidates = [_normalize_dir(cwd)]
     with contextlib.suppress(OSError):
