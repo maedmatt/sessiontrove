@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from sessiontrove.harness import Harness
+from sessiontrove.harnesses._common import timestamp_from_epoch
 from sessiontrove.records import Session
 
 
@@ -48,29 +49,52 @@ def scan_archive(root: Path, harnesses: Sequence[Harness]) -> list[Session]:
     found: list[Session] = []
     for harness in harnesses:
         try:
-            for machine, store_dir in _harness_store_dirs(harness, root, machine_dirs):
-                for session in harness.find_sessions(store_dir):
-                    if session.path.is_symlink() or not session.path.is_file():
-                        continue
-                    relative = session.path.relative_to(root).as_posix()
-                    session_id = (
-                        f"{harness.name}:{relative}#{session.key}"
-                        if session.key
-                        else relative
-                    )
-                    found.append(
-                        replace(
-                            session,
-                            id=session_id,
-                            agent=harness.name,
-                            machine=machine,
-                        )
-                    )
+            stores = list(_harness_store_dirs(harness, root, machine_dirs))
         except Exception as error:
-            # One failing harness must not hide the sessions of the others.
             message = f"cannot list the sessions of {harness.name}: {error!r}"
             warnings.warn(message, UserWarning, stacklevel=2)
+            continue
+        for machine, store_dir in stores:
+            try:
+                _collect_store_sessions(harness, root, machine, store_dir, found)
+            except Exception as error:
+                # One failing store must not hide other stores or harnesses.
+                message = f"cannot list the sessions of {harness.name}: {error!r}"
+                warnings.warn(message, UserWarning, stacklevel=2)
     return found
+
+
+def _collect_store_sessions(
+    harness: Harness,
+    root: Path,
+    machine: str,
+    store_dir: Path,
+    found: list[Session],
+) -> None:
+    """Append stamped sessions from one harness store directory to ``found``."""
+    known_ids: set[str] = set()
+    for session in harness.find_sessions(store_dir):
+        if session.path.is_symlink() or not session.path.is_file():
+            continue
+        relative = session.path.relative_to(root).as_posix()
+        session_id = (
+            f"{harness.name}:{relative}#{session.key}" if session.key else relative
+        )
+        if session_id in known_ids:
+            message = f"skipped a second session with the id {session_id!r}"
+            warnings.warn(message, UserWarning, stacklevel=2)
+            continue
+        known_ids.add(session_id)
+        updated = session.updated or _file_updated(session.path)
+        found.append(
+            replace(
+                session,
+                id=session_id,
+                agent=harness.name,
+                machine=machine,
+                updated=updated,
+            )
+        )
 
 
 def _harness_store_dirs(
@@ -85,3 +109,12 @@ def _harness_store_dirs(
         store_dir = base / harness.name
         if not store_dir.is_symlink() and store_dir.is_dir():
             yield machine, store_dir
+
+
+def _file_updated(path: Path) -> str | None:
+    """Return the ISO 8601 UTC modification time of ``path``, or None."""
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return None
+    return timestamp_from_epoch(mtime)

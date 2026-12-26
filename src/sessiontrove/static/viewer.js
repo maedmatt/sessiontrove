@@ -2,9 +2,36 @@
 
 /* All transcript content is rendered with textContent, never innerHTML. */
 
+const AUTHOR_FILTER_KEY = "sessiontrove.authorFilter";
+const AUTHOR_CHOICES = [
+  ["all", "All"],
+  ["user", "User"],
+  ["agents", "Agents"],
+  ["system", "System"],
+];
+
+function loadAuthorFilter() {
+  try {
+    const saved = localStorage.getItem(AUTHOR_FILTER_KEY);
+    if (AUTHOR_CHOICES.some(([value]) => value === saved)) return saved;
+  } catch {
+    /* Storage may be unavailable in restricted contexts. */
+  }
+  return "all";
+}
+
+function saveAuthorFilter(value) {
+  try {
+    localStorage.setItem(AUTHOR_FILTER_KEY, value);
+  } catch {
+    /* Ignore storage errors. */
+  }
+}
+
 const state = {
   sessions: [],
   filter: "",
+  authorFilter: loadAuthorFilter(),
   agentFilter: null,
   machineFilter: "",
   session: null,
@@ -56,8 +83,29 @@ function fmtAge(value) {
 
 function sessionTitle(summary) {
   if (summary.title) return summary.title;
+  if (summary.preview) return summary.preview;
   const cwd = summary.cwd || summary.name || summary.id;
   return cwd.split("/").filter(Boolean).pop() || cwd;
+}
+
+function renderAuthorFilter() {
+  const box = $("author-filter");
+  box.replaceChildren();
+  for (const [value, label] of AUTHOR_CHOICES) {
+    const button = el("button", "author-chip", label);
+    button.dataset.authorFilter = value;
+    button.setAttribute("aria-pressed", String(state.authorFilter === value));
+    if (state.authorFilter === value) button.classList.add("active");
+    button.addEventListener("click", () => {
+      if (state.authorFilter === value) return;
+      state.authorFilter = value;
+      saveAuthorFilter(value);
+      renderAuthorFilter();
+      renderSessionList();
+      if (state.session) renderConversation(state.session);
+    });
+    box.append(button);
+  }
 }
 
 function renderFilters() {
@@ -106,6 +154,8 @@ function renderSessionList() {
   list.replaceChildren();
   const needle = state.filter.trim().toLowerCase();
   for (const summary of state.sessions) {
+    if (state.authorFilter === "user" && summary.author === "agent") continue;
+    if (state.authorFilter === "agents" && summary.author !== "agent") continue;
     if (state.agentFilter && summary.agent !== state.agentFilter) continue;
     if (state.machineFilter && summary.machine !== state.machineFilter) continue;
     const haystack = [
@@ -115,6 +165,8 @@ function renderSessionList() {
       summary.machine,
       summary.name,
       summary.agent,
+      summary.author,
+      summary.sender,
     ]
       .join(" ")
       .toLowerCase();
@@ -128,11 +180,12 @@ function renderSessionList() {
     const tag = el("span", "session-agent", summary.agent);
     tag.dataset.agent = summary.agent;
     line.append(tag);
-    const age = el("span", "session-age", fmtAge(summary.started));
-    age.title = fmtDate(summary.started);
+    const activityTime = summary.updated || summary.started;
+    const age = el("span", "session-age", fmtAge(activityTime));
+    age.title = fmtDate(activityTime);
     line.append(age);
     item.append(line);
-    if (summary.preview) {
+    if (summary.preview && summary.title) {
       item.append(el("div", "session-preview", summary.preview));
     }
     item.addEventListener("click", () => openSession(summary.id));
@@ -257,10 +310,32 @@ function firstText(record) {
   return "";
 }
 
+function userAuthorLabel(record) {
+  const author = record.author || "user";
+  if (author === "agent") return record.sender || "agent";
+  return author;
+}
+
+function userAuthorClass(record) {
+  const author = record.author || "user";
+  if (author === "agent") return "from-agent";
+  if (author === "system") return "from-system";
+  return "user";
+}
+
+function shouldFoldUserRecord(record) {
+  const author = record.author || "user";
+  if (state.authorFilter === "all") return false;
+  if (state.authorFilter === "user") return author !== "user";
+  if (state.authorFilter === "agents") return author !== "agent";
+  if (state.authorFilter === "system") return author !== "system";
+  return false;
+}
+
 function segmentLabel(segment) {
   for (const record of segment.records) {
-    if (record.kind === "user" && firstText(record)) {
-      return `you: ${firstText(record)}`;
+    if (record.kind === "user" && record.author !== "system" && firstText(record)) {
+      return `${userAuthorLabel(record)}: ${firstText(record)}`;
     }
   }
   for (const record of segment.records) {
@@ -324,6 +399,7 @@ function renderMeta(session) {
   const title =
     session.meta.title ||
     (summaryInfo && summaryInfo.title) ||
+    (summaryInfo && summaryInfo.preview) ||
     cwd.split("/").filter(Boolean).pop() ||
     cwd;
   meta.append(el("h2", "", title));
@@ -339,21 +415,25 @@ function renderMeta(session) {
   };
   const models = new Set();
   let cost = 0;
-  let users = 0;
+  let turns = 0;
   for (const record of session.records) {
-    if (record.kind === "user") users += 1;
+    if (record.kind === "user" && record.author !== "system") turns += 1;
     if (record.kind !== "assistant") continue;
     if (record.model) models.add(record.model);
     const total = record.usage && record.usage.cost && record.usage.cost.total;
     if (typeof total === "number") cost += total;
   }
   add("started", fmtDate(session.meta.started));
+  if (summaryInfo && summaryInfo.updated) {
+    add("updated", fmtDate(summaryInfo.updated));
+  }
   add("model", [...models].join(", "));
-  add("user messages", users);
+  add("turns", turns);
   add("records", session.records.length);
   if (cost) add("cost", "$" + cost.toFixed(2));
   if (summaryInfo && summaryInfo.machine) add("machine", summaryInfo.machine);
   add("session", session.meta.session_id, session.id);
+  add("note", session.meta.note);
 }
 
 /* Conversation */
@@ -363,10 +443,10 @@ function renderConversation(session) {
   container.replaceChildren();
   if (state.expanded) setExpanded(false);
   let pending = [];
-  let sawUser = false;
+  let sawTurnStart = false;
   const flush = () => {
     if (!pending.length) return;
-    if (sawUser) {
+    if (sawTurnStart) {
       renderTurn(container, pending);
     } else {
       for (const record of pending) container.append(renderRecord(record));
@@ -376,8 +456,8 @@ function renderConversation(session) {
   for (const record of pathTo(session, state.activeLeaf)) {
     if (record.kind === "user") {
       flush();
-      sawUser = true;
-      container.append(renderRecord(record));
+      if ((record.author || "user") !== "system") sawTurnStart = true;
+      container.append(renderUserRecord(record));
     } else {
       pending.push(record);
     }
@@ -386,6 +466,19 @@ function renderConversation(session) {
   if (!container.children.length) {
     container.append(el("p", "session-empty", "No records."));
   }
+}
+
+function renderUserRecord(record) {
+  const cls = userAuthorClass(record);
+  const label = userAuthorLabel(record);
+  const card = renderMessage(record, cls, label);
+  if (!shouldFoldUserRecord(record)) return card;
+  const preview = firstText(record);
+  const summary = preview ? `${label} · ${preview}` : label;
+  const details = el("details", `collapsible folded-message ${cls}`);
+  details.append(el("summary", "", summary));
+  details.append(card);
+  return details;
 }
 
 /* One turn: everything the agent did stays collapsed, the final answer
@@ -457,7 +550,7 @@ function spanDuration(records) {
 function renderRecord(record) {
   switch (record.kind) {
     case "user":
-      return renderMessage(record, "user", "you");
+      return renderUserRecord(record);
     case "assistant":
       return renderMessage(record, "assistant", record.model || "assistant");
     case "tool_result":
@@ -497,7 +590,7 @@ function renderMessage(record, cls, label) {
     head.append(time);
   }
   card.append(head);
-  appendParts(card, record.parts || [], cls !== "user");
+  appendParts(card, record.parts || [], cls === "agent" || cls === "assistant");
   return card;
 }
 
@@ -638,7 +731,8 @@ function _isQuote(line) {
 }
 
 function _isTable(line) {
-  return /^\s*\|.*\|\s*$/.test(line);
+  const trimmed = line.trim();
+  return trimmed.length >= 2 && trimmed.startsWith("|") && trimmed.endsWith("|");
 }
 
 function _startsBlock(line) {
@@ -761,7 +855,7 @@ function appendList(root, lines, index) {
 
 function appendTable(root, lines, index) {
   const rows = [];
-  while (index < lines.length && /^\s*\|.*\|\s*$/.test(lines[index])) {
+  while (index < lines.length && _isTable(lines[index])) {
     rows.push(
       lines[index]
         .trim()
@@ -789,7 +883,7 @@ function appendTable(root, lines, index) {
 
 function inline(target, text) {
   const pattern =
-    /(`+)([\s\S]*?)\1|\*\*([^*]+)\*\*|(?<![\w*])\*([^*\n]+)\*|(?<!\w)_([^_\n]+)_|\[([^\]]+)\]\(([^)\s]+)\)/g;
+    /(?<!`)(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)|\*\*([^*]+)\*\*|(?<![\w*])\*([^*\n]+)\*|(?<!\w)_([^_\n]+)_|\[([^\[\]\n]+)\]\(([^)\s\[\]]+)\)/g;
   let last = 0;
   let match;
   while ((match = pattern.exec(text))) {
@@ -931,6 +1025,7 @@ async function init() {
     );
     return;
   }
+  renderAuthorFilter();
   renderFilters();
   renderMachines();
   renderSessionList();

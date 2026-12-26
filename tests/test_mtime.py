@@ -36,10 +36,12 @@ def test_archived_time_is_compared_in_the_step_of_the_archive(
 
 def test_measures_the_time_step_of_the_archive_filesystem(tmp_path: Path) -> None:
     """The probe finds a step that the filesystem of the tests can store."""
-    step_ns = measure_mtime_step(tmp_path)
+    probe = tmp_path / "probe"
+    probe.touch()
+
+    step_ns = measure_mtime_step(probe)
 
     assert step_ns in (1, 100, 1_000, 1_000_000, 10_000_000, 10**9, 2 * 10**9)
-    assert os.listdir(tmp_path) == []
 
 
 def test_estimates_the_time_step_without_writing(

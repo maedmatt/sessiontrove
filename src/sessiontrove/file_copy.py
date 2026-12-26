@@ -54,6 +54,7 @@ class ArchiveWriter:
         self._prepared_dirs: set[Path] = set()
         self._lock_fd: int | None = None
         self._temp_dir = machine_dir / TEMPORARY_DIR_NAME
+        self._is_temp_dir_ready = False
         if dry_run:
             self.mtime_step_ns = estimate_mtime_step(machine_dir)
             return
@@ -62,7 +63,9 @@ class ArchiveWriter:
         try:
             restrict_machine_dir(machine_dir, warnings)
             prepare_temp_dir(self._temp_dir, clear=self._lock_fd is not None)
-            self.mtime_step_ns = measure_mtime_step(self._temp_dir)
+            self._is_temp_dir_ready = True
+            with temporary_path(self._temp_dir) as probe:
+                self.mtime_step_ns = measure_mtime_step(probe)
         except BaseException:
             self.close()
             raise
@@ -80,14 +83,18 @@ class ArchiveWriter:
     # Methods.
 
     def close(self) -> None:
-        """Empty the temporary directory under the lock and release the lock."""
+        """Empty the temporary directory under the lock and release the lock.
+
+        A directory that this run refused to use is left as it is.
+        """
         descriptor = self._lock_fd
         self._lock_fd = None
         if descriptor is None:
             return
         try:
-            clear_temp_dir(self._temp_dir)
-            self._temp_dir.rmdir()
+            if self._is_temp_dir_ready:
+                clear_temp_dir(self._temp_dir)
+                self._temp_dir.rmdir()
         except OSError:
             pass
         finally:

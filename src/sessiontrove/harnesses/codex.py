@@ -18,6 +18,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, TextIO
 
+from sessiontrove.authors import build_user_record, classify_text
 from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._common import (
     READER_ERRORS,
@@ -34,6 +35,7 @@ from sessiontrove.harnesses._common import (
 )
 from sessiontrove.records import (
     AssistantRecord,
+    Author,
     CompactionRecord,
     CustomRecord,
     ModelChangeRecord,
@@ -49,17 +51,14 @@ from sessiontrove.records import (
     Transcript,
     UnknownPart,
     UnknownRecord,
-    UserRecord,
 )
 
 # Codex compresses a finished rollout with zstd and keeps the name of the
 # uncompressed file as a prefix.
 _ROLLOUT_PATTERNS = ("*.jsonl", "*.jsonl.zst")
 _ROLLOUT_SUFFIXES = (".jsonl", ".jsonl.zst")
-_OLDER_COPY_RECORD = CustomRecord(
-    header=RecordHeader(id="older-copy"),
-    custom_type="older copy",
-    raw="The newest archived copy of this session is damaged. This is the other copy.",
+_OLDER_COPY_NOTE = (
+    "The newest archived copy of this session is damaged. This is the other copy."
 )
 _ROLLOUT_DIRS = ("sessions", "archived_sessions")
 _SKIPPED_EVENTS = frozenset(
@@ -127,20 +126,25 @@ class Codex(Harness):
         )
 
     def parse(self, session: Session) -> Transcript:
+        sibling = _find_sibling(session.path)
+        is_older = sibling is not None and _rank_copy(sibling) > _rank_copy(
+            session.path
+        )
+        note = session.note or (_OLDER_COPY_NOTE if is_older else None)
         try:
-            return self._parse_rollout(session, session.path, [])
+            return self._parse_rollout(session, session.path, note)
         except OSError:
-            sibling = _find_sibling(session.path)
-            if sibling is None:
+            if sibling is None or not _is_same_session(sibling, session):
                 raise
-            return self._parse_rollout(session, sibling, [_OLDER_COPY_RECORD])
+            return self._parse_rollout(session, sibling, _OLDER_COPY_NOTE)
 
     # Private methods.
 
     def _parse_rollout(
-        self, session: Session, path: Path, records: list[Record]
+        self, session: Session, path: Path, note: str | None
     ) -> Transcript:
-        """Return the transcript in ``path``, after the given first records."""
+        """Return the transcript in ``path``, carrying any reader ``note``."""
+        records: list[Record] = []
         session_id: str | None = None
         started: str | None = None
         cwd: str | None = None
@@ -187,6 +191,7 @@ class Codex(Harness):
             title=session.title or _title_for_session(session, session_id),
             started=started,
             cwd=cwd,
+            note=note,
         )
 
 
@@ -203,14 +208,12 @@ def _list_session_groups(store_dir: Path) -> list[list[Path]]:
         for path in list_files(directory, suffixes=_ROLLOUT_SUFFIXES):
             plain = path.with_name(path.name.removesuffix(".zst"))
             groups.setdefault(plain, []).append(path)
-    return [
-        sorted(
-            paths,
-            key=lambda path: (_read_mtime_ns(path), path.name.endswith(".zst")),
-            reverse=True,
-        )
-        for paths in groups.values()
-    ]
+    return [sorted(paths, key=_rank_copy, reverse=True) for paths in groups.values()]
+
+
+def _rank_copy(path: Path) -> tuple[int, bool]:
+    """Return the sort key by which the preferred copy of a rollout is highest."""
+    return _read_mtime_ns(path), path.name.endswith(".zst")
 
 
 def _find_sibling(path: Path) -> Path | None:
@@ -221,13 +224,25 @@ def _find_sibling(path: Path) -> Path | None:
     return sibling if sibling.is_file() and not sibling.is_symlink() else None
 
 
+def _is_same_session(sibling: Path, session: Session) -> bool:
+    """Return whether the other copy is a readable rollout of the same session."""
+    try:
+        other = _summarize(sibling, {})
+    except READER_ERRORS:
+        return False
+    return other is not None and other.session_id == session.session_id
+
+
 def _summarize_group(paths: Sequence[Path], titles: dict[str, str]) -> Session | None:
     """Return the session row of the first readable rollout in ``paths``."""
-    for path in paths:
+    for index, path in enumerate(paths):
         try:
-            return _summarize(path, titles)
+            session = _summarize(path, titles)
         except READER_ERRORS:
             continue
+        if session is None:
+            return None
+        return replace(session, note=_OLDER_COPY_NOTE) if index > 0 else session
     return None
 
 
@@ -276,7 +291,7 @@ def _summarize(path: Path, titles: dict[str, str]) -> Session | None:
         else:
             header = {}
             payload = {}
-        preview = _read_preview(handle)
+        preview, author, sender = _read_preview(handle)
     session_id = non_empty_str(payload.get("id"))
     return Session(
         path=path,
@@ -286,35 +301,50 @@ def _summarize(path: Path, titles: dict[str, str]) -> Session | None:
         cwd=non_empty_str(payload.get("cwd")),
         started=non_empty_str(payload.get("timestamp"))
         or non_empty_str(header.get("timestamp")),
+        author=author,
+        sender=sender,
         preview=preview,
     )
 
 
-def _read_preview(handle: TextIO) -> str:
-    """Return the first user message that the user typed, or ``""``."""
+def _read_preview(handle: TextIO) -> tuple[str, Author | None, str | None]:
+    """Return ``(preview, author, sender)`` from the first non-system user turns."""
+    author: Author | None = None
+    sender: str | None = None
+    preview = ""
     for record in iter_head_records(handle):
         if not isinstance(record, dict) or record.get("type") != "event_msg":
             continue
-        payload = record.get("payload")
-        preview = format_preview(_read_user_text(payload))
-        if preview and not preview.startswith("<"):
-            return preview
-    return ""
+        texts = _read_user_texts(record.get("payload"))
+        if texts is None:
+            continue
+        non_empty = [text for text in texts if text]
+        msg_author, msg_sender = classify_text("\n".join(non_empty))
+        if msg_author == "system":
+            continue
+        if author is None:
+            author, sender = msg_author, msg_sender
+        if not preview:
+            preview = format_preview(" ".join(non_empty))
+        if author is not None and preview:
+            break
+    return preview, author, sender
 
 
-def _read_user_text(payload: Any) -> str:
-    """Return the text of a user message event in either format, or ``""``."""
+def _read_user_texts(payload: Any) -> list[str] | None:
+    """Return text parts of a user message event, or None for other events."""
     if not isinstance(payload, dict):
-        return ""
+        return None
     if payload.get("type") == "user_message":
-        return str(payload.get("message") or "")
+        text = payload.get("message")
+        return [text] if isinstance(text, str) else []
     item = payload.get("item")
     if payload.get("type") != "item_completed" or not isinstance(item, dict):
-        return ""
+        return None
     if item.get("type") != "UserMessage":
-        return ""
+        return None
     parts = [_convert_part(part) for part in item.get("content") or []]
-    return " ".join(part.text or "" for part in parts if isinstance(part, TextPart))
+    return [part.text for part in parts if isinstance(part, TextPart) and part.text]
 
 
 def _title_for_session(session: Session, session_id: str | None) -> str | None:
@@ -392,9 +422,7 @@ def _convert_event(
     """Return the viewer records for the payload of an ``event_msg`` envelope."""
     kind = payload.get("type")
     if kind == "user_message":
-        return [
-            UserRecord(header=header, parts=(TextPart(text=payload.get("message")),))
-        ]
+        return [build_user_record(header, (TextPart(text=payload.get("message")),))]
     if kind == "agent_message":
         return [
             AssistantRecord(
@@ -423,7 +451,7 @@ def _convert_completed_item(
         return []
     parts = tuple(_convert_part(part) for part in item.get("content") or [])
     if item.get("type") == "UserMessage":
-        return [UserRecord(header=header, parts=parts)]
+        return [build_user_record(header, parts)]
     if item.get("type") == "AgentMessage":
         return [AssistantRecord(header=header, model=context.model, parts=parts)]
     return []

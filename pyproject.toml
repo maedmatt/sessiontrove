@@ -1,15 +1,28 @@
 [project]
 name = "sessiontrove"
-version = "0.2.0"
+version = "0.3.0"
 description = "Archive local coding-agent sessions in one place."
 readme = "README.md"
 requires-python = ">=3.14"
 license = "MIT"
 license-files = ["LICENSE"]
-dependencies = []
+keywords = ["ai-agents", "archive", "backup", "claude-code", "codex", "sessions"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: System :: Archiving :: Backup",
+]
+dependencies = [
+    "tyro>=1.0.17,<2",
+]
 
 [project.urls]
 Repository = "https://github.com/maedmatt/sessiontrove"
+Issues = "https://github.com/maedmatt/sessiontrove/issues"
 
 [project.scripts]
 sessiontrove = "sessiontrove.cli:main"

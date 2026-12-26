@@ -18,6 +18,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from sessiontrove.authors import classify_text
 from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._blocks import (
     convert_content_block,
@@ -40,6 +41,7 @@ from sessiontrove.harnesses._common import (
 )
 from sessiontrove.records import (
     AssistantRecord,
+    Author,
     Part,
     Record,
     RecordHeader,
@@ -118,27 +120,50 @@ def _summarize(path: Path) -> Session | None:
     messages = thread.get("messages")
     if not isinstance(messages, list) or not messages:
         return None
+    preview, author, sender = _read_preview(messages)
     return Session(
         path=path,
         name=path.stem,
         session_id=non_empty_str(thread.get("id")) or path.stem,
         title=non_empty_str(thread.get("title")),
-        preview=_read_preview(messages),
+        preview=preview,
         started=timestamp_from_epoch(thread.get("created"), milliseconds=True),
+        author=author,
+        sender=sender,
         cwd=_read_cwd(thread),
     )
 
 
-def _read_preview(messages: list[Any]) -> str:
-    """Return the first text that the user typed, or ``""``."""
+def _read_preview(messages: list[Any]) -> tuple[str, Author | None, str | None]:
+    """Return ``(preview, author, sender)`` from the first non-system user turns."""
+    author: Author | None = None
+    sender: str | None = None
+    preview = ""
     for message in messages:
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
-        for text in extract_block_texts(message.get("content")):
-            preview = format_preview(text)
-            if preview:
-                return preview
-    return ""
+        blocks = list_content_blocks(message.get("content"))
+        non_results = [
+            block
+            for block in blocks
+            if not (isinstance(block, dict) and block.get("type") == "tool_result")
+        ]
+        if blocks and not non_results:
+            continue
+        texts = extract_block_texts(non_results)
+        msg_author, msg_sender = classify_text("\n".join(filter(None, texts)))
+        if msg_author == "system":
+            continue
+        if author is None:
+            author, sender = msg_author, msg_sender
+        if not preview:
+            preview = next(
+                (p for text in texts if (p := format_preview(text))),
+                "",
+            )
+        if author is not None and preview:
+            break
+    return preview, author, sender
 
 
 def _read_cwd(thread: JsonObject) -> str | None:

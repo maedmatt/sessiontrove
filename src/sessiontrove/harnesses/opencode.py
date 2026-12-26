@@ -15,6 +15,7 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
+from sessiontrove.authors import build_user_record, classify_text
 from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._common import (
     chain_records,
@@ -28,6 +29,7 @@ from sessiontrove.harnesses._common import (
 from sessiontrove.records import (
     AssistantRecord,
     AttachmentPart,
+    Author,
     CustomRecord,
     ImagePart,
     Part,
@@ -41,7 +43,6 @@ from sessiontrove.records import (
     Transcript,
     UnknownPart,
     UnknownRecord,
-    UserRecord,
 )
 
 # Bookkeeping part types for step boundaries and workspace snapshots.
@@ -78,12 +79,16 @@ class OpenCode(Harness):
             return iter(())
         try:
             with open_sqlite_readonly(db_path) as connection:
-                rows = connection.execute(
-                    "SELECT id, parent_id, directory, title, time_created FROM session"
-                ).fetchall()
+                columns = _select_columns(
+                    connection,
+                    "session",
+                    "id",
+                    ("parent_id", "directory", "title", "time_created", "time_updated"),
+                )
+                rows = connection.execute(f"SELECT {columns} FROM session").fetchall()
                 previews = _read_previews(connection)
-        except OSError, sqlite3.Error:
-            return iter(())
+        except sqlite3.Error as error:
+            raise OSError(f"cannot read {db_path}: {error}") from error
         return iter_sessions(rows, lambda row: _summarize_row(db_path, row, previews))
 
     def parse(self, session: Session) -> Transcript:
@@ -91,9 +96,14 @@ class OpenCode(Harness):
             raise OSError(f"cannot read {session.path}")
         try:
             with open_sqlite_readonly(session.path) as connection:
+                columns = _select_columns(
+                    connection,
+                    "session",
+                    "id",
+                    ("directory", "title", "time_created"),
+                )
                 row = connection.execute(
-                    "SELECT id, directory, title, time_created "
-                    "FROM session WHERE id = ?",
+                    f"SELECT {columns} FROM session WHERE id = ?",
                     (session.key,),
                 ).fetchone()
                 if row is None:
@@ -144,46 +154,102 @@ class OpenCode(Harness):
         )
 
 
+def _select_columns(
+    connection: sqlite3.Connection,
+    table: str,
+    required: str,
+    optional: Sequence[str],
+) -> str:
+    """Return a SELECT column list using NULL for optional columns absent in table."""
+    existing = {
+        str(row[1])
+        for row in connection.execute(f"PRAGMA table_info({table})").fetchall()
+        if len(row) > 1
+    }
+    if not existing:
+        return ", ".join((required, *optional))
+    return ", ".join(
+        (required, *(column if column in existing else "NULL" for column in optional))
+    )
+
+
 def _summarize_row(
-    db_path: Path, row: tuple[Any, ...], previews: dict[str, str]
+    db_path: Path,
+    row: tuple[Any, ...],
+    previews: dict[str, tuple[str, Author | None, str | None]],
 ) -> Session | None:
     """Return the session row for one ``session`` table record, or None."""
-    session_id, parent_id, directory, title, time_created = row
+    session_id, parent_id, directory, title, time_created, time_updated = row
     if not isinstance(session_id, str) or not session_id or parent_id:
         return None
+    preview, author, sender = previews.get(session_id, ("", None, None))
     return Session(
         path=db_path,
         key=session_id,
         name=session_id,
         session_id=session_id,
         title=non_empty_str(title),
-        preview=previews.get(session_id, ""),
+        preview=preview,
         started=timestamp_from_epoch(time_created, milliseconds=True),
+        updated=timestamp_from_epoch(time_updated, milliseconds=True),
+        author=author,
+        sender=sender,
         cwd=non_empty_str(directory),
     )
 
 
-def _read_previews(connection: sqlite3.Connection) -> dict[str, str]:
-    """Return the first typed user text of each session in ``opencode.db``."""
+def _read_previews(
+    connection: sqlite3.Connection,
+) -> dict[str, tuple[str, Author | None, str | None]]:
+    """Return ``(preview, author, sender)`` from each session's user messages."""
     rows = connection.execute(
-        "SELECT p.session_id, p.data "
-        "FROM part p JOIN message m ON m.id = p.message_id "
+        "SELECT m.session_id, m.id, p.data "
+        "FROM message m LEFT JOIN part p ON p.message_id = m.id "
         "WHERE json_valid(m.data) AND json_extract(m.data, '$.role') = 'user' "
-        "AND json_valid(p.data) AND json_extract(p.data, '$.type') = 'text' "
         "ORDER BY m.time_created, m.id, p.time_created, p.id"
     ).fetchall()
-    previews: dict[str, str] = {}
-    for session_id, raw_part in rows:
-        if not isinstance(session_id, str) or session_id in previews:
+    messages_by_session: dict[str, dict[str, list[str]]] = {}
+    for session_id, msg_id, raw_part in rows:
+        if not isinstance(session_id, str) or not session_id:
             continue
+        texts = messages_by_session.setdefault(session_id, {}).setdefault(
+            str(msg_id), []
+        )
         part = _decode_json(raw_part) if raw_part else None
-        if not isinstance(part, dict) or part.get("synthetic") is True:
+        if (
+            isinstance(part, dict)
+            and part.get("type") == "text"
+            and part.get("synthetic") is not True
+            and isinstance(part.get("text"), str)
+        ):
+            texts.append(part["text"])
+    return {
+        sid: _starter_and_preview(msg_map.values())
+        for sid, msg_map in messages_by_session.items()
+    }
+
+
+def _starter_and_preview(
+    message_texts: Any,
+) -> tuple[str, Author | None, str | None]:
+    """Derive starter ``(author, sender)`` separately from ``preview`` text."""
+    author: Author | None = None
+    sender: str | None = None
+    preview = ""
+    for texts in message_texts:
+        non_empty = [text for text in texts if text]
+        msg_author, msg_sender = classify_text("\n".join(non_empty))
+        if msg_author == "system":
             continue
-        text = part.get("text")
-        preview = format_preview(text) if isinstance(text, str) else ""
-        if preview:
-            previews[session_id] = preview
-    return previews
+        if author is None:
+            author, sender = msg_author, msg_sender
+        if not preview:
+            candidate = format_preview(" ".join(non_empty))
+            if candidate:
+                preview = candidate
+        if author is not None and preview:
+            break
+    return preview, author, sender
 
 
 def _convert_message(
@@ -200,12 +266,22 @@ def _convert_message(
         return [UnknownRecord(header=header, raw=message)]
     role = message.get("role")
     if role == "user":
-        converted = tuple(
-            _convert_part(part)
-            for _, part in parts
-            if not (isinstance(part, dict) and part.get("type") in _SKIPPED_PART_TYPES)
-        )
-        return [UserRecord(header=header, parts=converted)]
+        converted: list[Part] = []
+        non_synthetic: list[Part] = []
+        for _, part in parts:
+            if isinstance(part, dict) and part.get("type") in _SKIPPED_PART_TYPES:
+                continue
+            item = _convert_part(part)
+            converted.append(item)
+            if not (isinstance(part, dict) and part.get("synthetic") is True):
+                non_synthetic.append(item)
+        return [
+            build_user_record(
+                header,
+                tuple(converted),
+                classification_parts=non_synthetic,
+            )
+        ]
     if role == "assistant":
         return _convert_assistant(msg_id, message, parts, header)
     return [UnknownRecord(header=header, raw=message)]

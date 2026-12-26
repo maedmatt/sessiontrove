@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from sessiontrove.authors import classify_text
 from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._blocks import (
     convert_content_block,
@@ -41,6 +42,7 @@ from sessiontrove.harnesses._common import (
 )
 from sessiontrove.records import (
     AssistantRecord,
+    Author,
     CustomRecord,
     Record,
     RecordHeader,
@@ -171,6 +173,8 @@ def _summarize(path: Path, session_id: str, meta: _SessionMeta) -> Session | Non
     """Return the session row of one transcript file, or None when empty."""
     has_record = False
     preview = ""
+    author: Author | None = None
+    sender: str | None = None
     started = meta.started
     with open(path, encoding="utf-8", errors="replace") as handle:
         for record in iter_head_records(handle):
@@ -180,9 +184,15 @@ def _summarize(path: Path, session_id: str, meta: _SessionMeta) -> Session | Non
             if not isinstance(record, dict):
                 continue
             started = started or non_empty_str(record.get("timestamp"))
-            if not preview:
-                preview = _read_preview(record)
-            if preview and started:
+            if author is None or not preview:
+                found = _read_user_start(record)
+                if found is not None:
+                    msg_preview, msg_author, msg_sender = found
+                    if author is None:
+                        author, sender = msg_author, msg_sender
+                    if not preview and msg_preview:
+                        preview = msg_preview
+            if preview and author is not None and started:
                 break
     if not has_record:
         return None
@@ -193,23 +203,41 @@ def _summarize(path: Path, session_id: str, meta: _SessionMeta) -> Session | Non
         title=meta.title,
         preview=preview,
         started=started,
+        author=author,
+        sender=sender,
         cwd=meta.cwd,
     )
 
 
-def _read_preview(record: JsonObject) -> str:
-    """Return the first typed user text from ``record``, or ``""``."""
+def _read_user_start(record: JsonObject) -> tuple[str, Author, str | None] | None:
+    """Return ``(preview, author, sender)`` from a non-system user record, else None."""
     if record.get("role") == "user" and isinstance(record.get("message"), dict):
         content = record["message"].get("content")
     elif record.get("type") == "user" and not record.get("synthetic_reason"):
         content = record.get("content")
     else:
-        return ""
-    for text in extract_block_texts(content):
-        preview = format_preview(unwrap_prompt(text, "user_query"))
-        if preview and not preview.startswith("<"):
-            return preview
-    return ""
+        return None
+    blocks = list_content_blocks(content)
+    non_results = [
+        block
+        for block in blocks
+        if not (isinstance(block, dict) and block.get("type") == "tool_result")
+    ]
+    if blocks and not non_results:
+        return None
+    texts = extract_block_texts(non_results)
+    author, sender = classify_text("\n".join(filter(None, texts)))
+    if author == "system":
+        return None
+    preview = next(
+        (
+            candidate
+            for text in texts
+            if (candidate := format_preview(unwrap_prompt(text, "user_query")))
+        ),
+        "",
+    )
+    return preview, author, sender
 
 
 def _read_meta(path: Path, store_dir: Path | None = None) -> _SessionMeta:

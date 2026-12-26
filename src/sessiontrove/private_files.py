@@ -25,7 +25,7 @@ else:
 TEMPORARY_DIR_NAME = ".sessiontrove-tmp"
 _TEMPORARY_PREFIX = "copy-"
 _TEMPORARY_NAME = re.compile(
-    rf"{_TEMPORARY_PREFIX}\w{{8}}(?:{'|'.join(SQLITE_COMPANION_SUFFIXES)})?"
+    rf"{_TEMPORARY_PREFIX}[a-z0-9_]{{8}}(?:{'|'.join(SQLITE_COMPANION_SUFFIXES)})?"
 )
 # Errnos returned when a filesystem or platform cannot lock a directory fd.
 _LOCK_UNSUPPORTED_ERRNOS = frozenset(

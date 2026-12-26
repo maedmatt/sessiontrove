@@ -1,46 +1,99 @@
 # Sessiontrove
 
-Sessiontrove copies local coding-agent conversations into one private archive. It keeps each agent's raw format, updates changed files, never deletes an archived file when the original disappears, and keeps the previous archived copy under `.previous` whenever a replacement file is shorter or a SQLite snapshot loses a table or row.
+Sessiontrove copies local coding-agent conversations into one private archive. It keeps each agent's raw format, updates changed files, never deletes an archived file when the original disappears, and keeps the previous archived copy under `.previous` whenever a `.jsonl` replacement does not begin with the previous bytes, another file is shorter, or a SQLite snapshot loses a table or row.
 
-It does not upload or normalize conversations. A built-in viewer lets you read the archive in the browser.
+It does not upload or normalize conversations. You can search and read the archive from the shell, or browse it locally in the built-in web viewer.
 
 >[!IMPORTANT] 
 >**For now, its purpose is simple**: preserve your own conversations as source data you could later use to fine-tune future agents on how you work.
+
+## Archive location
+
+Every command reads or writes the same archive location, resolved in order:
+
+1. `--archive PATH` on the command line
+2. `SESSIONTROVE_ARCHIVE` in the environment
+3. `~/.sessiontrove` by default
+
+If the archive directory does not exist yet, reading commands report the missing path and tell you to run `sessiontrove archive`.
 
 ## Archive
 
 Sessiontrove requires Python 3.14 or newer and [uv](https://docs.astral.sh/uv/). Install the command:
 
 ```bash
-uv tool install git+https://github.com/maedmatt/sessiontrove
+uv tool install sessiontrove
 ```
 
 Then run it:
 
 ```bash
-sessiontrove archive ~/Backups/agent-sessions --machine macbookpro-m4
+sessiontrove archive --archive ~/Backups/agent-sessions --machine macbookpro-m4
+```
+
+Or use the default `~/.sessiontrove` archive directly:
+
+```bash
+sessiontrove archive
 ```
 
 The machine name creates a stable top-level directory, such as `agent-sessions/macbookpro-m4`, so several computers can share one archive. Use the same name on every run; without `--machine`, the hostname is used. Missing agents are skipped automatically. Archive directories use mode `0700`, and copied files use `0600`.
 
-`--dry-run` counts the files a run would copy and writes nothing. `--harness codex` archives one agent only and can be repeated. A file that cannot be read is reported on stderr and the run continues with the rest; the exit code is then `1`.
+`--dry-run` counts the files a run would copy and writes nothing. `--agent codex` archives one agent only and can be repeated. `--json` prints the report as JSON. A file that cannot be read is reported on stderr and the run continues with the rest; the exit code is then `1`.
 
 `uv tool upgrade sessiontrove` updates an installed copy. From a clone of this repository, `uv run sessiontrove ...` runs it without installing, and `uv tool install --reinstall .` installs your local changes.
+
+## Search and read from the shell
+
+```bash
+sessiontrove list --since 7d
+sessiontrove search "rate limit" --project .
+sessiontrove show a1b2c3d4 --turns 12-15
+sessiontrove show a1b2c3d4 --tools --match apply_patch
+sessiontrove stats --by project
+```
+
+`search` looks for whole words in what you and the agents wrote; `--tools` and `--reasoning` add the rest. Each hit names a session id and a turn, and `show` prints them. A turn starts with a message from you or another agent. `show --match` prints only the parts that contain the text, which keeps long sessions readable. `stats` counts sessions, turns, and messages by agent, project, or sender.
+
+`list`, `search`, and `stats` share the filters `--agent`, `--project`, `--since`, `--from`, and `--limit`. `--from user` keeps your own messages apart from those that other agents wrote into the prompt, which Sessiontrove recognizes by markers such as `[from NAME]`. A marker is plain text and proves nothing about the sender.
+
+When there is a clear follow-up, the output ends with a next command, and `--json` gives the same data for scripts. Run `sessiontrove <command> --help` for all options.
+
+## Use it from an agent
+
+Sessiontrove ships its agent skill inside the CLI so instructions always match the installed version:
+
+```bash
+sessiontrove --skill
+```
+
+To expose the skill to coding agents that discover skills from disk, copy or symlink [`skills/sessiontrove/SKILL.md`](skills/sessiontrove/SKILL.md) into your skills directory:
+
+```bash
+mkdir -p ~/.agents/skills/sessiontrove
+cp skills/sessiontrove/SKILL.md ~/.agents/skills/sessiontrove/SKILL.md
+```
+
+For Claude Code, place the same file at `~/.claude/skills/sessiontrove/SKILL.md`. The pointer file checks that `sessiontrove` is installed and tells the agent to run `sessiontrove --skill`.
 
 ## View
 
 ```bash
-sessiontrove view ~/Backups/agent-sessions
+sessiontrove view --archive ~/Backups/agent-sessions
 ```
 
 This starts a read-only server on `127.0.0.1` with an automatic port and opens
 the browser. Use `--port` to pick a port and `--no-browser` to only print the
-URL. The viewer shows a searchable session list and, per session, the
-conversation, reasoning, tool calls and results, the branch tree, and basic
-metadata such as model and cost. What the agent did within a turn starts
-collapsed behind a one-line summary; open blocks one at a time, or everything
-at once with the expand-all button or the `e` key. Records the viewer does
-not recognize fall back to their raw JSON. It follows the system
+URL. The viewer shows a searchable session list sorted by last activity and,
+per session, the conversation, reasoning, tool calls and results, the branch
+tree, and basic metadata such as model and cost. Message cards label and color
+`user`, peer agent senders, and `system` messages distinctly in both themes,
+and an author filter (`All`, `User`, `Agents`, `System`) is remembered in the
+browser: `User` hides agent-started sessions and folds other messages into one
+expandable line so nothing disappears silently. What the agent did within a
+turn starts collapsed behind a one-line summary; open blocks one at a time, or
+everything at once with the expand-all button or the `e` key. Records the
+viewer does not recognize fall back to their raw JSON. It follows the system
 light or dark preference and ships the [Fira Code](https://github.com/tonsky/FiraCode)
 font, which is redistributed under the SIL Open Font License.
 
@@ -54,7 +107,7 @@ at the directory containing `conversations-000.json`, its parent, or an archive
 root containing `chatGPT/<export-date>`:
 
 ```bash
-sessiontrove view ~/Downloads/chatgpt-export
+sessiontrove view --archive ~/Downloads/chatgpt-export
 ```
 
 Images present in the export are shown in the conversation. Audio files get a
@@ -84,7 +137,7 @@ one.
 | OpenCode | `opencode.db` and legacy JSON files under `storage`, in `$XDG_DATA_HOME/opencode` or `~/.local/share/opencode` |
 | Pi | `sessions` under `$PI_CODING_AGENT_DIR` or `~/.pi/agent` |
 
-Claude, Codex, and Amp history files hold long-lived user prompts; project, thread, and rollout files hold the full transcripts. Codex compresses finished rollouts to `.jsonl.zst`, and both forms are archived. Antigravity CLI, Grok, and OpenCode keep conversations in SQLite databases, which are copied as consistent snapshots even while the agent is running. When a source database has a write-ahead log, SQLite may update its `-shm` index file while taking the snapshot, so Sessiontrove refuses that when the `-wal` or `-shm` file is not a regular file or has more than one hard link. A database without pending changes is copied as a plain file, and SQLite does not open it. Note that `opencode.db` also contains `account` and `credential` tables, so treat an archive containing OpenCode data as holding credentials as well as conversations. The OpenCode viewer reads `opencode.db` and does not read legacy JSON files under `storage`. Before replacing an archived copy, Sessiontrove moves the old copy into `<archive>/<machine>/<agent>/.previous` whenever a plain file shrinks or a SQLite snapshot drops a table or a row's primary key (skipping virtual and shadow tables). Pi and OMP read the same `PI_CODING_AGENT_DIR` and `PI_CODING_AGENT_SESSION_DIR` variables; if you set one, both tools share that directory and it is archived for both. OpenClaw archives include its session index, transcripts, reset and deleted sessions, trajectories, caches, and migration or repair artifacts. Grok skips its `session_search.sqlite` index, and Amp skips `secrets.json`. Temporary and lock files are skipped.
+Claude, Codex, and Amp history files hold long-lived user prompts; project, thread, and rollout files hold the full transcripts. Codex compresses finished rollouts to `.jsonl.zst`, and both forms are archived. Antigravity CLI, Grok, and OpenCode keep conversations in SQLite databases, which are copied as consistent snapshots even while the agent is running. When a source database has a write-ahead log, SQLite may update its `-shm` index file while taking the snapshot, so Sessiontrove refuses that when the `-wal` or `-shm` file is not a regular file or has more than one hard link. SQLite does not open an empty database file or one in write-ahead mode whose log is empty; both are copied as plain files. Note that `opencode.db` also contains `account` and `credential` tables, so treat an archive containing OpenCode data as holding credentials as well as conversations. The OpenCode viewer reads `opencode.db` and does not read legacy JSON files under `storage`. Before replacing an archived copy, Sessiontrove moves the old copy into `<archive>/<machine>/<agent>/.previous` whenever a `.jsonl` replacement does not begin with the existing bytes, another plain file shrinks, or a SQLite snapshot drops a table or a row's primary key (skipping virtual and shadow tables). Pi and OMP read the same `PI_CODING_AGENT_DIR` and `PI_CODING_AGENT_SESSION_DIR` variables; if you set one, both tools share that directory and it is archived for both. OpenClaw archives include its session index, transcripts, reset and deleted sessions, trajectories, caches, and migration or repair artifacts. Grok skips its `session_search.sqlite` index, and Amp skips `secrets.json`. Temporary and lock files are skipped.
 
 ### Keep Claude Code transcripts
 
@@ -237,4 +290,4 @@ make test    # pytest
 
 Conversation archives can contain prompts, code, tool output, local paths, and secrets. Keep them outside this repository and do not make them public.
 
-Sessiontrove is available under the [MIT License](LICENSE).
+Sessiontrove is available under the [MIT License](https://github.com/maedmatt/sessiontrove/blob/main/LICENSE).

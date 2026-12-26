@@ -12,8 +12,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
+from sessiontrove.authors import build_user_record, classify_parts
 from sessiontrove.harness import JsonObject
-from sessiontrove.harnesses._blocks import extract_block_texts, list_content_blocks
+from sessiontrove.harnesses._blocks import list_content_blocks
 from sessiontrove.harnesses._common import (
     format_preview,
     iter_head_records,
@@ -27,6 +28,7 @@ from sessiontrove.harnesses._common import (
 )
 from sessiontrove.records import (
     AssistantRecord,
+    Author,
     CompactionRecord,
     CustomRecord,
     ImagePart,
@@ -43,7 +45,6 @@ from sessiontrove.records import (
     Transcript,
     UnknownPart,
     UnknownRecord,
-    UserRecord,
 )
 
 
@@ -109,18 +110,32 @@ def _summarize(path: Path) -> Session | None:
         header, title = _read_header(handle)
         if header is None:
             return None
-        preview = _read_preview(handle)
-    if preview is None:
+        preview_info = _read_preview(handle)
+    if preview_info is None:
         return None
+    preview, author, sender = preview_info
     return Session(
         path=path,
         name=path.stem,
         session_id=non_empty_str(header.get("id")),
         cwd=non_empty_str(header.get("cwd")),
         started=non_empty_str(header.get("timestamp")),
+        author=author,
+        sender=sender,
         title=title,
         preview=preview,
+        parent_session=_extract_parent_session(header.get("parentSession")),
     )
+
+
+def _extract_parent_session(value: Any) -> str | None:
+    """Return the parent session id or file stem without any directory path."""
+    raw = non_empty_str(value)
+    if raw is None:
+        return None
+    base = raw.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+    stem = base.removesuffix(".jsonl") if base.endswith(".jsonl") else base
+    return stem or None
 
 
 def _read_header(handle: TextIO) -> tuple[JsonObject | None, str | None]:
@@ -140,8 +155,11 @@ def _read_header(handle: TextIO) -> tuple[JsonObject | None, str | None]:
     return None, None
 
 
-def _read_preview(handle: TextIO) -> str | None:
-    """Return the first user text, or None for the task session of a subagent."""
+def _read_preview(handle: TextIO) -> tuple[str, Author | None, str | None] | None:
+    """Return ``(preview, author, sender)`` from the first non-system user turns."""
+    author: Author | None = None
+    sender: str | None = None
+    preview = ""
     for record in iter_head_records(handle):
         if not isinstance(record, dict):
             continue
@@ -152,11 +170,20 @@ def _read_preview(handle: TextIO) -> str | None:
         message = record.get("message")
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
-        texts = extract_block_texts(message.get("content"))
-        preview = format_preview(" ".join(filter(None, texts)))
-        if preview:
-            return preview
-    return ""
+        parts = tuple(
+            _convert_part(part) for part in list_content_blocks(message.get("content"))
+        )
+        msg_author, msg_sender = classify_parts(parts)
+        if msg_author == "system":
+            continue
+        if author is None:
+            author, sender = msg_author, msg_sender
+        if not preview:
+            texts = [p.text for p in parts if isinstance(p, TextPart) and p.text]
+            preview = format_preview(" ".join(texts))
+        if author is not None and preview:
+            break
+    return preview, author, sender
 
 
 def _read_header_record(record: JsonObject, header: _Header) -> bool:
@@ -235,7 +262,7 @@ def _convert_message(record: JsonObject, header: RecordHeader) -> Record:
         _convert_part(part) for part in list_content_blocks(message.get("content"))
     )
     if role == "user":
-        return UserRecord(header=header, parts=parts)
+        return build_user_record(header, parts)
     if role == "assistant":
         return AssistantRecord(
             header=header,

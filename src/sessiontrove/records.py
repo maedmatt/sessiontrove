@@ -7,9 +7,131 @@ objects read by ``static/viewer.js`` from the dataclass fields.
 
 from __future__ import annotations
 
+import math
+import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, fields
+from datetime import MAXYEAR, MINYEAR, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+
+type Author = Literal["user", "agent", "system"]
+
+# One year inside the range of datetime, so no timezone conversion can overflow.
+_FIRST_YEAR = MINYEAR + 1
+_LAST_YEAR = MAXYEAR - 1
+_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def _replace_surrogates(value: str) -> str:
+    """Replace unpaired UTF-16 surrogates in ``value`` with U+FFFD."""
+    if value.isascii():
+        return value
+    return _SURROGATE_RE.sub("\ufffd", value)
+
+
+def _clean_str(value: Any) -> str:
+    """Return ``value`` as a valid UTF-8 string, or ``""`` when not a string."""
+    return _replace_surrogates(value) if isinstance(value, str) else ""
+
+
+def _clean_opt_str(value: Any) -> str | None:
+    """Return ``value`` as a valid UTF-8 string, or None when not a string."""
+    return _replace_surrogates(value) if isinstance(value, str) else None
+
+
+def _clean_timestamp(value: Any) -> str | None:
+    """Return ``value`` when it is an ISO timestamp showable in any timezone."""
+    if not isinstance(value, str):
+        return None
+    try:
+        year = datetime.fromisoformat(value).year
+    except ValueError:
+        return None
+    return value if _FIRST_YEAR <= year <= _LAST_YEAR else None
+
+
+def _clean_opt_int(value: Any) -> int | None:
+    """Return ``value`` when it is an int (excluding bool), else None."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _clean_opt_float(value: Any) -> float | None:
+    """Return ``value`` when it is a finite real number (excluding bool), else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value):
+        return None
+    return value if isinstance(value, float) else float(value)
+
+
+def _set_normalized(
+    instance: Any, normalizers: Sequence[tuple[str, Callable[[Any], Any]]]
+) -> None:
+    """Normalize selected fields on a frozen dataclass during ``__post_init__``."""
+    for name, clean in normalizers:
+        current = getattr(instance, name)
+        cleaned = clean(current)
+        if cleaned is not current:
+            object.__setattr__(instance, name, cleaned)
+
+
+_SESSION_FIELDS = (
+    ("key", _clean_str),
+    ("id", _clean_opt_str),
+    ("agent", _clean_opt_str),
+    ("machine", _clean_opt_str),
+    ("name", _clean_opt_str),
+    ("session_id", _clean_opt_str),
+    ("title", _clean_opt_str),
+    ("preview", _clean_str),
+    ("started", _clean_timestamp),
+    ("updated", _clean_timestamp),
+    ("sender", _clean_opt_str),
+    ("cwd", _clean_opt_str),
+    ("parent_session", _clean_opt_str),
+    ("note", _clean_opt_str),
+)
+_TEXT_FIELDS = (("text", _clean_opt_str),)
+_TOOL_CALL_FIELDS = (("name", _clean_opt_str),)
+_IMAGE_FIELDS = (
+    ("mime_type", _clean_opt_str),
+    ("data", _clean_opt_str),
+    ("file", _clean_opt_str),
+    ("name", _clean_opt_str),
+)
+_ATTACHMENT_FIELDS = (
+    ("name", _clean_opt_str),
+    ("mime_type", _clean_opt_str),
+    ("file", _clean_opt_str),
+    ("size", _clean_opt_int),
+)
+_HEADER_FIELDS = (
+    ("id", _clean_str),
+    ("parent_id", _clean_opt_str),
+    ("timestamp", _clean_timestamp),
+    ("parent_turn", _clean_opt_int),
+)
+_USER_FIELDS = (("sender", _clean_opt_str),)
+_ASSISTANT_FIELDS = (("model", _clean_opt_str), ("cost", _clean_opt_float))
+_TOOL_RESULT_FIELDS = (("tool_name", _clean_opt_str),)
+_MODEL_CHANGE_FIELDS = (("provider", _clean_opt_str), ("model", _clean_opt_str))
+_THINKING_LEVEL_FIELDS = (("level", _clean_opt_str),)
+_COMPACTION_FIELDS = (
+    ("summary", _clean_opt_str),
+    ("tokens_before", _clean_opt_int),
+)
+_CUSTOM_FIELDS = (("custom_type", _clean_opt_str),)
+_TRANSCRIPT_FIELDS = (
+    ("agent", _clean_str),
+    ("id", _clean_opt_str),
+    ("session_id", _clean_opt_str),
+    ("title", _clean_opt_str),
+    ("started", _clean_timestamp),
+    ("cwd", _clean_opt_str),
+    ("current_node", _clean_opt_str),
+    ("note", _clean_opt_str),
+)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -45,8 +167,26 @@ class Session:
     started: str | None = None
     """ISO 8601 timestamp of when the session started."""
 
+    updated: str | None = None
+    """ISO 8601 timestamp of the session's last activity."""
+
+    author: Author | None = None
+    """Author of the session's first non-system user-side message."""
+
+    sender: str | None = None
+    """Sender name when the session was started by another agent."""
+
     cwd: str | None = None
     """Working directory recorded for the session."""
+
+    parent_session: str | None = None
+    """Parent session id or file stem when forked from another session."""
+
+    note: str | None = None
+    """Reader warning about this session, such as falling back to an older copy."""
+
+    def __post_init__(self) -> None:
+        _set_normalized(self, _SESSION_FIELDS)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -55,12 +195,18 @@ class TextPart:
 
     text: str | None = None
 
+    def __post_init__(self) -> None:
+        _set_normalized(self, _TEXT_FIELDS)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ThinkingPart:
     """Model reasoning text inside an assistant message."""
 
     text: str | None = None
+
+    def __post_init__(self) -> None:
+        _set_normalized(self, _TEXT_FIELDS)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -69,6 +215,9 @@ class ToolCallPart:
 
     name: str | None = None
     arguments: Any = None
+
+    def __post_init__(self) -> None:
+        _set_normalized(self, _TOOL_CALL_FIELDS)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -80,6 +229,9 @@ class ImagePart:
     file: str | None = None
     name: str | None = None
 
+    def __post_init__(self) -> None:
+        _set_normalized(self, _IMAGE_FIELDS)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AttachmentPart:
@@ -89,6 +241,9 @@ class AttachmentPart:
     mime_type: str | None = None
     file: str | None = None
     size: int | None = None
+
+    def __post_init__(self) -> None:
+        _set_normalized(self, _ATTACHMENT_FIELDS)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -110,14 +265,23 @@ class RecordHeader:
     id: str
     parent_id: str | None = None
     timestamp: str | None = None
+    parent_turn: int | None = None
+
+    def __post_init__(self) -> None:
+        _set_normalized(self, _HEADER_FIELDS)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class UserRecord:
-    """One user message in a transcript."""
+    """One user-side message in a transcript."""
 
     header: RecordHeader
     parts: tuple[Part, ...] = ()
+    author: Author = "user"
+    sender: str | None = None
+
+    def __post_init__(self) -> None:
+        _set_normalized(self, _USER_FIELDS)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -129,6 +293,9 @@ class AssistantRecord:
     model: str | None = None
     cost: float | None = None
 
+    def __post_init__(self) -> None:
+        _set_normalized(self, _ASSISTANT_FIELDS)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ToolResultRecord:
@@ -139,6 +306,9 @@ class ToolResultRecord:
     tool_name: str | None = None
     is_error: bool = False
 
+    def __post_init__(self) -> None:
+        _set_normalized(self, _TOOL_RESULT_FIELDS)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ModelChangeRecord:
@@ -148,6 +318,9 @@ class ModelChangeRecord:
     provider: str | None = None
     model: str | None = None
 
+    def __post_init__(self) -> None:
+        _set_normalized(self, _MODEL_CHANGE_FIELDS)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ThinkingLevelRecord:
@@ -155,6 +328,9 @@ class ThinkingLevelRecord:
 
     header: RecordHeader
     level: str | None = None
+
+    def __post_init__(self) -> None:
+        _set_normalized(self, _THINKING_LEVEL_FIELDS)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -165,6 +341,9 @@ class CompactionRecord:
     summary: str | None = None
     tokens_before: int | None = None
 
+    def __post_init__(self) -> None:
+        _set_normalized(self, _COMPACTION_FIELDS)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CustomRecord:
@@ -173,6 +352,9 @@ class CustomRecord:
     header: RecordHeader
     custom_type: str | None = None
     raw: Any = None
+
+    def __post_init__(self) -> None:
+        _set_normalized(self, _CUSTOM_FIELDS)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -221,6 +403,12 @@ class Transcript:
     current_node: str | None = None
     """Record id of the active branch tip, when the format tracks one."""
 
+    note: str | None = None
+    """Reader warning or notice about this transcript, if any."""
+
+    def __post_init__(self) -> None:
+        _set_normalized(self, _TRANSCRIPT_FIELDS)
+
 
 _WIRE_TAGS: dict[type, tuple[str, str]] = {
     UserRecord: ("kind", "user"),
@@ -239,6 +427,7 @@ _WIRE_TAGS: dict[type, tuple[str, str]] = {
     UnknownPart: ("type", "unknown"),
 }
 _SESSION_INTERNAL = frozenset({"path", "key"})
+_HEADER_INTERNAL = frozenset({"parent_turn"})
 _TRANSCRIPT_TOP = frozenset({"id", "agent", "records"})
 
 
@@ -287,7 +476,9 @@ def _fields_to_json(
         if field_value is None:
             continue
         if isinstance(field_value, RecordHeader):
-            result.update(_fields_to_json(field_value, camel=camel))
+            result.update(
+                _fields_to_json(field_value, exclude=_HEADER_INTERNAL, camel=camel)
+            )
             continue
         if item.name == "cost":
             result["usage"] = {"cost": {"total": field_value}}

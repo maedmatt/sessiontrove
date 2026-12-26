@@ -401,3 +401,41 @@ def test_find_falls_back_to_jsonl_timestamp_without_sidecar_meta(
     [session] = list(HARNESS.find_sessions(store))
 
     assert session.started == "2026-04-01T12:00:00Z"
+
+
+def test_image_only_first_user_turn_keeps_user_starter(tmp_path: Path) -> None:
+    """An image-only first user turn keeps starter ``user`` before a peer turn."""
+    store = tmp_path / "grok"
+    history = store / "sessions/proj/s-img/chat_history.jsonl"
+    _write_lines(
+        history,
+        [
+            {
+                "type": "user",
+                "timestamp": "2026-04-01T12:00:00Z",
+                "content": [
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": "image/png",
+                            "data": "aGk=",
+                        },
+                    }
+                ],
+            },
+            {
+                "type": "user",
+                "timestamp": "2026-04-01T12:01:00Z",
+                "content": [{"type": "text", "text": "[from peer] follow up"}],
+            },
+        ],
+    )
+
+    [session] = list(HARNESS.find_sessions(store))
+    first_user = HARNESS.parse(session).records[0]
+
+    assert isinstance(first_user, UserRecord)
+    assert (first_user.author, first_user.sender) == ("user", None)
+    assert (session.author, session.sender) == ("user", None)
+    assert session.preview == "[from peer] follow up"

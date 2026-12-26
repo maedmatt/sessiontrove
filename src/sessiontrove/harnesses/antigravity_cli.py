@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from sessiontrove.authors import build_user_record, classify_text
 from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._common import (
     TEMPORARY_PATTERNS,
@@ -39,6 +40,7 @@ from sessiontrove.harnesses._common import (
 from sessiontrove.records import (
     AssistantRecord,
     AttachmentPart,
+    Author,
     CompactionRecord,
     CustomRecord,
     Part,
@@ -52,7 +54,6 @@ from sessiontrove.records import (
     Transcript,
     UnknownPart,
     UnknownRecord,
-    UserRecord,
 )
 
 _SUMMARY_QUERY = (
@@ -195,9 +196,36 @@ def _summarize(
     """Return the session row of one transcript file, or None when empty."""
     if summary is not None and summary.is_subagent:
         return None
+    head = _read_head_summary(path)
+    if head is None:
+        return None
+    started, preview, author, sender = head
+    if not preview and summary is not None and summary.preview:
+        preview, summary_author, summary_sender = _preview_from_summary(summary.preview)
+        if author is None:
+            author, sender = summary_author, summary_sender
+    return Session(
+        path=path,
+        name=conversation_id,
+        session_id=conversation_id,
+        title=summary.title if summary else None,
+        preview=preview,
+        started=started,
+        author=author,
+        sender=sender,
+        cwd=summary.cwd if summary else None,
+    )
+
+
+def _read_head_summary(
+    path: Path,
+) -> tuple[str | None, str, Author | None, str | None] | None:
+    """Return ``(started, preview, author, sender)`` from head records, or None."""
     has_record = False
     started: str | None = None
     preview = ""
+    author: Author | None = None
+    sender: str | None = None
     with open(path, encoding="utf-8", errors="replace") as handle:
         for record in iter_head_records(handle):
             if record is None:
@@ -206,24 +234,39 @@ def _summarize(
             if not isinstance(record, dict):
                 continue
             started = started or non_empty_str(record.get("created_at"))
-            if not preview and record.get("type") == "USER_INPUT":
-                content = non_empty_str(record.get("content")) or ""
-                preview = format_preview(unwrap_prompt(content, "USER_REQUEST"))
-            if started and preview:
+            if (author is None or not preview) and record.get("type") == "USER_INPUT":
+                author, sender, preview = _update_user_start(
+                    non_empty_str(record.get("content")) or "", author, sender, preview
+                )
+            if started and preview and author is not None:
                 break
-    if not has_record:
-        return None
-    if not preview and summary and summary.preview:
-        preview = format_preview(summary.preview)
-    return Session(
-        path=path,
-        name=conversation_id,
-        session_id=conversation_id,
-        title=summary.title if summary else None,
-        preview=preview,
-        started=started,
-        cwd=summary.cwd if summary else None,
-    )
+    return (started, preview, author, sender) if has_record else None
+
+
+def _update_user_start(
+    content: str,
+    author: Author | None,
+    sender: str | None,
+    preview: str,
+) -> tuple[Author | None, str | None, str]:
+    """Update starter ``(author, sender)`` and ``preview`` from one USER_INPUT."""
+    msg_author, msg_sender = classify_text(content)
+    if msg_author == "system":
+        return author, sender, preview
+    if author is None:
+        author, sender = msg_author, msg_sender
+    if not preview:
+        preview = format_preview(unwrap_prompt(content, "USER_REQUEST"))
+    return author, sender, preview
+
+
+def _preview_from_summary(text: str) -> tuple[str, Author | None, str | None]:
+    """Return preview and optional non-system author from a DB summary preview."""
+    msg_author, msg_sender = classify_text(text)
+    preview = format_preview(unwrap_prompt(text, "USER_REQUEST"))
+    if msg_author != "system" and preview:
+        return preview, msg_author, msg_sender
+    return format_preview(text), None, None
 
 
 def _read_summaries(
@@ -318,11 +361,9 @@ def _convert_record(
     kind = record.get("type")
     if kind == "USER_INPUT":
         pending_tools.clear()
-        return UserRecord(
-            header=header,
-            parts=tuple(
-                _text_and_media_parts(record.get("content"), record.get("media"))
-            ),
+        return build_user_record(
+            header,
+            tuple(_text_and_media_parts(record.get("content"), record.get("media"))),
         )
     if kind == "PLANNER_RESPONSE":
         return _convert_planner(record, pending_tools, header)

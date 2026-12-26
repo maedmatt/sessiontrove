@@ -315,3 +315,114 @@ def test_find_lists_session_with_overlong_header_line(tmp_path: Path) -> None:
 
     assert len(found) == 1
     assert found[0].preview == "after big header"
+
+
+def test_find_reads_parent_session_without_exposing_disk_path(tmp_path: Path) -> None:
+    """``parentSession`` keeps only the file stem or id, never a full path."""
+    store = tmp_path / "pi"
+    write_session(
+        store / "sessions/proj/forked.jsonl",
+        [message("m1", None, "user", [{"type": "text", "text": "hello"}])],
+        header={
+            **HEADER,
+            "id": "sess-fork",
+            "parentSession": (
+                "/Users/alice/.pi/agent/sessions/proj/"
+                "2026-08-20T10-00-00Z_019f69a4-6fab-70ac-a91b-ca362073c0e8.jsonl"
+            ),
+        },
+    )
+
+    found = list(HARNESS.find_sessions(store))
+
+    assert len(found) == 1
+    assert (
+        found[0].parent_session
+        == "2026-08-20T10-00-00Z_019f69a4-6fab-70ac-a91b-ca362073c0e8"
+    )
+    assert "/" not in (found[0].parent_session or "")
+
+
+def test_parse_and_find_normalize_overflowing_dates_numeric_fields_and_surrogates(
+    tmp_path: Path,
+) -> None:
+    """Overflowing dates, numeric text/timestamps, and lone surrogates are cleaned."""
+    store = tmp_path / "pi"
+    session_path = store / "sessions/damaged.jsonl"
+    session_path.parent.mkdir(parents=True)
+    # Write raw JSON containing a lone UTF-16 high surrogate (\ud800), overflowing
+    # header date, numeric message timestamp, and numeric assistant text.
+    lines = [
+        json.dumps(
+            {
+                "type": "session",
+                "id": "sess-damaged",
+                "timestamp": "0001-01-01T00:00:00+01:00",
+                "cwd": "/work/proj",
+            }
+        ),
+        '{"type":"message","id":"m1","parentId":null,"timestamp":12345,'
+        '"message":{"role":"user","content":[{"type":"text",'
+        '"text":"bad \\ud800 ok"}]}}',
+        json.dumps(
+            {
+                "type": "message",
+                "id": "m2",
+                "parentId": "m1",
+                "timestamp": "9999-12-31T23:59:59Z",
+                "message": {
+                    "role": "assistant",
+                    "model": 99,
+                    "content": [{"type": "text", "text": 42}],
+                },
+            }
+        ),
+    ]
+    session_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    [session] = list(HARNESS.find_sessions(store))
+    assert session.started is None
+    assert session.preview == "bad \ufffd ok"
+    session.preview.encode("utf-8")
+
+    parsed = HARNESS.parse(session)
+    assert parsed.started is None
+    user, assistant = parsed.records
+    assert isinstance(user, UserRecord)
+    assert user.header.timestamp is None
+    assert user.parts == (TextPart(text="bad \ufffd ok"),)
+    assert isinstance(assistant, AssistantRecord)
+    assert assistant.header.timestamp is None
+    assert assistant.model is None
+    assert assistant.parts == (TextPart(text=None),)
+
+
+def test_image_only_first_user_turn_keeps_user_starter(tmp_path: Path) -> None:
+    """An image-only first user turn keeps starter ``user`` before a peer turn."""
+    store = tmp_path / "pi"
+    write_session(
+        store / "sessions/img_first.jsonl",
+        [
+            message(
+                "m1",
+                None,
+                "user",
+                [{"type": "image", "mimeType": "image/png", "data": "aGk="}],
+            ),
+            message(
+                "m2",
+                "m1",
+                "user",
+                [{"type": "text", "text": "[from peer] follow up"}],
+            ),
+        ],
+    )
+
+    [session] = list(HARNESS.find_sessions(store))
+    parsed = HARNESS.parse(session)
+    first_user = parsed.records[0]
+
+    assert isinstance(first_user, UserRecord)
+    assert (first_user.author, first_user.sender) == ("user", None)
+    assert (session.author, session.sender) == ("user", None)
+    assert session.preview == "[from peer] follow up"

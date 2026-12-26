@@ -652,6 +652,68 @@ def test_viewer_refuses_session_swapped_for_symlink_after_scan(tmp_path: Path) -
         assert status2 == 404
 
 
+def test_viewer_exposes_author_and_sender_on_sessions_and_records(
+    tmp_path: Path,
+) -> None:
+    """``/api/sessions`` and ``/api/session`` carry ``author`` and ``sender``."""
+    root = tmp_path / "archive"
+    path = root / "mac/pi/sessions/agent_task.jsonl"
+    path.parent.mkdir(parents=True)
+    lines = [
+        {
+            "type": "session",
+            "version": 3,
+            "id": "sess-agent",
+            "timestamp": "2026-08-20T10:00:00.000Z",
+            "cwd": "/work/proj",
+        },
+        {
+            "type": "message",
+            "id": "m1",
+            "parentId": None,
+            "timestamp": "2026-08-20T10:01:00.000Z",
+            "message": {
+                "role": "user",
+                "content": [{"type": "text", "text": "[from claude] run checks"}],
+            },
+        },
+        {
+            "type": "message",
+            "id": "m2",
+            "parentId": "m1",
+            "timestamp": "2026-08-20T10:02:00.000Z",
+            "message": {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "<task-notification>done</task-notification>",
+                    }
+                ],
+            },
+        },
+    ]
+    path.write_text(
+        "".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8"
+    )
+
+    with run_server(root) as server:
+        status, _, body = get(server, "/api/sessions")
+        assert status == 200
+        [summary] = json.loads(body)
+        assert summary["author"] == "agent"
+        assert summary["sender"] == "claude"
+        assert summary["updated"]
+
+        status2, _, body2 = get(server, f"/api/session?id={quote(summary['id'])}")
+        assert status2 == 200
+        records = json.loads(body2)["records"]
+        assert [(r["author"], r.get("sender")) for r in records] == [
+            ("agent", "claude"),
+            ("system", None),
+        ]
+
+
 def test_viewer_rejects_foreign_host_and_origin_on_every_route(tmp_path: Path) -> None:
     """Every route requires one loopback Host and rejects any foreign Origin."""
     export = tmp_path / "export"
@@ -818,6 +880,7 @@ function makeNode(tag) {
   createdNodes += 1;
   if (createdNodes > nodeLimit) throw new Error("DOM node limit exceeded");
   const node = {
+    setAttribute() {},
     tag: String(tag).toLowerCase(),
     className: "",
     textContent: "",
@@ -936,6 +999,41 @@ for (let trial = 0; trial < 200; trial += 1) {
   nodeLimit = 500;
   sandbox.renderMarkdown(lines.join("\n"));
 }
+
+// 100,000-character adversarial inputs must not cause regex backtracking.
+const longInputs = [
+  "[".repeat(100000),
+  "[a](".repeat(25000),
+  "[x](y".repeat(20000),
+  "`".repeat(100000) + "a",
+  "``" + "a".repeat(100000),
+  "**".repeat(50000),
+  "*".repeat(100000),
+  "_".repeat(100000),
+  "-".repeat(100000) + "x",
+  " ".repeat(50000) + "- " + " ".repeat(50000),
+  "|" + " ".repeat(100000) + "x",
+  "```" + " ".repeat(100000),
+];
+for (const text of longInputs) {
+  createdNodes = 0;
+  nodeLimit = 5000;
+  const started = performance.now();
+  sandbox.renderMarkdown(text);
+  const elapsedMs = performance.now() - started;
+  assert.ok(elapsedMs < 500, `renderMarkdown took ${elapsedMs}ms`);
+}
+
+// Inline code spans and links still render normally after backtracking fixes.
+createdNodes = 0;
+nodeLimit = 500;
+const rendered = sandbox.renderMarkdown("`code` and `` `nested` `` [ok](https://example.com)");
+assert.equal(rendered.children.length, 1);
+assert.equal(rendered.children[0].children[0].tag, "code");
+assert.equal(rendered.children[0].children[0].textContent, "code");
+assert.equal(rendered.children[0].children[2].tag, "code");
+assert.equal(rendered.children[0].children[2].textContent, " `nested` ");
+assert.equal(rendered.children[0].children[4].tag, "a");
 
 // Cyclic parentId graphs and duplicate record IDs must not hang.
 const cyclicSessions = [
