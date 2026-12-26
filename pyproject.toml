@@ -3,7 +3,7 @@ name = "sessiontrove"
 version = "0.2.0"
 description = "Archive local coding-agent sessions in one place."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.14"
 license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [
@@ -39,7 +39,7 @@ ignore = ["B011"]
 max-complexity = 10
 
 [tool.pyright]
-pythonVersion = "3.11"
+pythonVersion = "3.14"
 venvPath = "."
 venv = ".venv"
 include = ["src"]
