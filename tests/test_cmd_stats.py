@@ -478,3 +478,41 @@ def test_stats_separates_human_from_agent_named_user_and_ignores_tool_records(
     ]
     assert ("user", "user", None, 1) in groups
     assert ("agent (user)", "agent", "user", 1) in groups
+
+
+def test_stats_from_peer_suggests_search_instead_of_starter_only_list(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``stats --by project --from peer`` suggests ``search``, not starter-only list."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "joined.jsonl",
+        session_id="sess-bbbb2222",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/alpha",
+        messages=[
+            ("user", "human starts the session"),
+            ("assistant", "ok"),
+            ("user", "[from helper] peer joins later"),
+        ],
+    )
+
+    assert (
+        run_stats(
+            explicit_archive=archive,
+            by="project",
+            agents=(),
+            project=None,
+            since=None,
+            from_author="helper",
+            limit=20,
+            as_json=True,
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    expected = (
+        f"sessiontrove search --project /work/alpha --from helper --archive {archive}"
+    )
+    assert payload["next"] == expected

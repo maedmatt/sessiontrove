@@ -57,7 +57,7 @@ sessiontrove stats --by project
 
 `list`, `search`, and `stats` share the filters `--agent`, `--project`, `--since`, `--from`, and `--limit`. `--from user` keeps your own messages apart from those that other agents wrote into the prompt, which Sessiontrove recognizes by markers such as `[from NAME]`. A marker is plain text and proves nothing about the sender.
 
-Every result ends with a useful next command, and `--json` gives the same data for scripts. Run `sessiontrove <command> --help` for all options.
+When there is a clear follow-up, the output ends with a next command, and `--json` gives the same data for scripts. Run `sessiontrove <command> --help` for all options.
 
 ## Use it from an agent
 

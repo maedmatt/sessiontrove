@@ -185,6 +185,9 @@ class SearchCommand(FilterOptions):
     text: Annotated[Positional[tuple[str, ...]], arg(help_behavior_hint="")] = ()
     """Whole words to match in any order (quotes for a phrase); optional if filtered."""
 
+    limit: Annotated[int, arg(metavar="N")] = 20
+    """Maximum printed hits (0 for no total limit; each session still caps at 3)."""
+
     tools: Annotated[bool, arg(help_behavior_hint="")] = False
     """Also search tool calls and tool output."""
 

@@ -220,14 +220,13 @@ def _next_command(
     if num_total == 0:
         return format_cli_command(["archive"], explicit_archive=explicit_archive)
     if outside is not None:
-        base = ["search", *outside.relaxed_args]
-        if include_tools:
-            base.append("--tools")
-        if include_reasoning:
-            base.append("--reasoning")
-        pos = (text,) if text is not None else ()
-        return format_cli_command(
-            base, explicit_archive=explicit_archive, positionals=pos
+        return _outside_search_command(
+            text=text,
+            full_filter=full_filter,
+            outside=outside,
+            include_tools=include_tools,
+            include_reasoning=include_reasoning,
+            explicit_archive=explicit_archive,
         )
     if text is None:
         return None
@@ -246,6 +245,29 @@ def _next_command(
             ["search"], explicit_archive=explicit_archive, positionals=(text,)
         )
     return None
+
+
+def _outside_search_command(
+    *,
+    text: str | None,
+    full_filter: SessionFilter,
+    outside: OutsideHint,
+    include_tools: bool,
+    include_reasoning: bool,
+    explicit_archive: Path | None,
+) -> str | None:
+    """Build a valid relaxed ``search`` suggestion, preserving ``--from`` if set."""
+    base = ["search", *outside.relaxed_args]
+    if full_filter.from_author is not None and "--from" not in outside.relaxed_args:
+        base.extend(["--from", full_filter.from_author])
+    if include_tools:
+        base.append("--tools")
+    if include_reasoning:
+        base.append("--reasoning")
+    pos = (text,) if text is not None else ()
+    if not pos and len(base) == 1:
+        return None
+    return format_cli_command(base, explicit_archive=explicit_archive, positionals=pos)
 
 
 def _next_other_scope_command(

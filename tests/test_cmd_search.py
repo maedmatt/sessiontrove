@@ -1367,3 +1367,37 @@ def test_search_matches_ansi_cleaned_text_and_ignores_words_inside_escapes(
     )
     esc_payload = json.loads(capsys.readouterr().out)
     assert esc_payload["total"] == 0
+
+
+def test_search_author_only_with_missing_project_preserves_from_in_next(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Missing ``--project`` on author-only ``search`` keeps ``--from`` in Next."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "s1.jsonl",
+        session_id="sess-11112222",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/alpha",
+        records=[_msg("m1", None, "user", [{"type": "text", "text": "hello"}])],
+    )
+
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text=None,
+            agents=(),
+            project="missing-folder",
+            since=None,
+            from_author="user",
+            limit=20,
+            include_tools=False,
+            as_json=True,
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["next"] is not None
+    assert "--from user" in payload["next"]
+    parse_command(shlex.split(payload["next"])[1:])

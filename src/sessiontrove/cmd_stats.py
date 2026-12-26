@@ -162,6 +162,7 @@ def _next_group_command(
     explicit_archive: Path | None,
 ) -> str | None:
     """Build the drill-down ``list`` or ``search`` command for the top group row."""
+    subcmd = "search" if full_filter.from_author is not None else "list"
     if by == "agent" and top.key != "-":
         refined = SessionFilter(
             agents=(top.key,),
@@ -170,7 +171,7 @@ def _next_group_command(
             from_author=full_filter.from_author,
         )
         return format_cli_command(
-            ["list", *refined.to_cli_args()], explicit_archive=explicit_archive
+            [subcmd, *refined.to_cli_args()], explicit_archive=explicit_archive
         )
     if by == "project" and top.key != "-":
         refined = SessionFilter(
@@ -180,7 +181,7 @@ def _next_group_command(
             from_author=full_filter.from_author,
         )
         return format_cli_command(
-            ["list", *refined.to_cli_args()], explicit_archive=explicit_archive
+            [subcmd, *refined.to_cli_args()], explicit_archive=explicit_archive
         )
     if by == "sender":
         who = _sender_filter_value(top)
@@ -194,7 +195,7 @@ def _next_group_command(
             ["search", *refined.to_cli_args()], explicit_archive=explicit_archive
         )
     return format_cli_command(
-        ["list", *full_filter.to_cli_args()], explicit_archive=explicit_archive
+        [subcmd, *full_filter.to_cli_args()], explicit_archive=explicit_archive
     )
 
 

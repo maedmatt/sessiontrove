@@ -29,7 +29,7 @@ Use `sessiontrove` when the user asks about a past conversation, an earlier desi
    ```
 4. Check for later changes: a decision in one session may be reversed in a later one, so before answering "what did I decide" or "did it matter", search the key term again and read the newest hits.
 
-`show` stops at `--max-chars` (default 20000, 0 for all) and prints a continuation command. Under `--match`, long items print ~600-char windows around matches (close matches joined, omitted chars named); pass `--full` for complete items. Without `--match`, tool text cuts to 1000 chars unless `--full`. Reasoning is hidden unless `--reasoning`.
+`show` stops at `--max-chars` (default 20000, 0 for all) and prints a continuation command when more turns remain. Under `--match`, long items print ~600-char windows around matches (close matches joined, omitted chars named); pass `--full` for complete items. Without `--match`, tool text cuts to 1000 chars unless `--full`. Reasoning is hidden unless `--reasoning`.
 
 ## Commands
 
@@ -47,7 +47,7 @@ Add `--json` on `archive`, `list`, `search`, `show`, or `stats` for structured J
 ## Filters, matching, authors, dates, turns, and IDs
 
 - Agents (`--agent NAME`, repeatable; unknown names exit 2): `amp`, `antigravity-cli`, `chatgpt`, `claude-code`, `codex`, `grok`, `omp`, `openclaw`, `opencode`, `pi`.
-- Filters (`list`, `search`, `stats`): `--agent NAME`, `--project NAME` (exact folder name when one exists, else path substring; use `--project '*NAME*'` for all matching folders, or `.` / path), `--since` (last activity: `7d`, `24h`, or `2026-12-01`), `--from WHO` (`user`, `agents`, `system`, or an agent name), `--limit N` (0 for all).
+- Filters (`list`, `search`, `stats`): `--agent NAME`, `--project NAME` (exact folder name when one exists, else path substring; use `--project '*NAME*'` for all matching folders, or `.` / path), `--since` (last activity: `7d`, `24h`, or local date `2026-12-01`), `--from WHO` (`user`, `agents`, `system`, or an agent name), `--limit N` (0 removes the total limit; `search` still caps each session at its 3 newest hits in turn order).
 - `--from WHO`: on `list` filters by who started the session; on `search`, `stats`, and `show` selects only messages from `WHO` (on `show`, omit `--from` to include assistant replies).
 - Matching (`search` and `show --match`): case-insensitive whole words in any order (quotes for a phrase). When whole words find nothing, matches at the start of longer words automatically and prints one notice line. `search` checks messages only by default (`--tools` and `--reasoning` widen scope).
 - Dates: `search` hits and `show` messages print each message's local date and time (omitted if a store has none), with the local timezone named once.
