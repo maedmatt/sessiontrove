@@ -742,3 +742,94 @@ def test_search_project_prints_exact_folder_note(
     assert "Matched folder 'locosonic' only" in out
     assert "locosonic-video" in out
     assert "--project '*locosonic*'" in out
+
+
+def test_search_no_match_in_messages_reports_tool_and_reasoning_counts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Zero-match search reports tool output and reasoning counts in one scan."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "s1.jsonl",
+        session_id="sess-1111aaaa",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/repo",
+        records=[
+            _msg("m1", None, "user", [{"type": "text", "text": "deploy portfolio"}]),
+            _msg(
+                "m2",
+                "m1",
+                "assistant",
+                [
+                    {"type": "thinking", "thinking": "checked cloudflare config"},
+                    {"type": "text", "text": "Deployed to Vercel."},
+                ],
+            ),
+            _msg(
+                "m3",
+                "m2",
+                "toolResult",
+                [{"type": "text", "text": "docs mention Netlify headers"}],
+                toolName="bash",
+            ),
+        ],
+    )
+
+    # Netlify appears in 1 tool output and 0 reasoning -> reports both and Next --tools.
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="Netlify",
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            include_tools=False,
+            include_reasoning=False,
+            as_json=False,
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "1 in tool output, 0 in reasoning." in out
+    assert f"Next: sessiontrove search Netlify --tools --archive {archive}" in out
+
+    # Nonexistent term -> 0 in tool output, 0 in reasoning, no --tools/--reasoning hint.
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="never_happened_xyz",
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            include_tools=False,
+            include_reasoning=False,
+            as_json=False,
+        )
+        == 0
+    )
+    absent_out = capsys.readouterr().out
+    assert "0 in tool output, 0 in reasoning." in absent_out
+    assert "--tools" not in absent_out
+    assert "--reasoning" not in absent_out
+    assert "Next:" not in absent_out
+
+    # JSON includes other_scopes counts.
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="Netlify",
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            include_tools=False,
+            include_reasoning=False,
+            as_json=True,
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["other_scopes"] == {"tools": 1, "reasoning": 0}

@@ -41,6 +41,7 @@ MAX_HITS_PER_SESSION = 3
 __all__ = [
     "HitSource",
     "MAX_HITS_PER_SESSION",
+    "OtherScopeCounts",
     "SearchHit",
     "SearchResult",
     "SessionHitGroup",
@@ -52,6 +53,14 @@ __all__ = [
     "tool_call_text",
     "tool_result_text",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class OtherScopeCounts:
+    """Turn-level match counts found in scopes excluded from the main search."""
+
+    tools: int | None = None
+    reasoning: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,10 +80,22 @@ class SearchHit:
 
 @dataclass(frozen=True, slots=True)
 class SearchResult:
-    """Search hits paired with whether substring fallback was needed."""
+    """Search hits, fallback flag, and zero-match counts in other scopes."""
 
     hits: tuple[SearchHit, ...]
     matched_substring_fallback: bool = False
+    other_scopes: OtherScopeCounts | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _BatchOutcome:
+    """Hits and unrequested-scope turn counts from one worker batch."""
+
+    hits: tuple[SearchHit, ...]
+    tools_whole: int = 0
+    tools_sub: int = 0
+    reasoning_whole: int = 0
+    reasoning_sub: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,13 +169,14 @@ def search_sessions(
         include_reasoning=include_reasoning,
         from_filter=from_filter,
     )
-    raw_hits = map_session_batches(
+    outcomes = map_session_batches(
         items,
         harnesses,
         worker,
         parallel_threshold=_PARALLEL_THRESHOLD,
         chunks_per_worker=4,
     )
+    raw_hits = [hit for outcome in outcomes for hit in outcome.hits]
     if query.is_empty:
         return SearchResult(hits=tuple(raw_hits), matched_substring_fallback=False)
     whole_hits = tuple(hit for hit in raw_hits if hit.whole_word)
@@ -162,7 +184,36 @@ def search_sessions(
         return SearchResult(hits=whole_hits, matched_substring_fallback=False)
     if raw_hits:
         return SearchResult(hits=tuple(raw_hits), matched_substring_fallback=True)
-    return SearchResult(hits=(), matched_substring_fallback=False)
+    other = _merge_other_scopes(
+        outcomes,
+        include_tools=include_tools,
+        include_reasoning=include_reasoning,
+        from_filter=from_filter,
+    )
+    return SearchResult(hits=(), matched_substring_fallback=False, other_scopes=other)
+
+
+def _merge_other_scopes(
+    outcomes: Sequence[_BatchOutcome],
+    *,
+    include_tools: bool,
+    include_reasoning: bool,
+    from_filter: tuple[Author, str | None] | None,
+) -> OtherScopeCounts | None:
+    """Combine unrequested-scope counts across batches when primary hits are empty."""
+    if from_filter is not None or (include_tools and include_reasoning):
+        return None
+    tools_count: int | None = None
+    if not include_tools:
+        tools_whole = sum(outcome.tools_whole for outcome in outcomes)
+        tools_sub = sum(outcome.tools_sub for outcome in outcomes)
+        tools_count = tools_whole if tools_whole > 0 else tools_sub
+    reasoning_count: int | None = None
+    if not include_reasoning:
+        reasoning_whole = sum(outcome.reasoning_whole for outcome in outcomes)
+        reasoning_sub = sum(outcome.reasoning_sub for outcome in outcomes)
+        reasoning_count = reasoning_whole if reasoning_whole > 0 else reasoning_sub
+    return OtherScopeCounts(tools=tools_count, reasoning=reasoning_count)
 
 
 def _search_batch(
@@ -173,10 +224,15 @@ def _search_batch(
     include_tools: bool,
     include_reasoning: bool,
     from_filter: tuple[Author, str | None] | None,
-) -> list[SearchHit]:
-    """Search a batch, keeping substring hits only until whole-word hits appear."""
+) -> list[_BatchOutcome]:
+    """Search a batch, counting excluded scopes while primary hits remain empty."""
     hits: list[SearchHit] = []
     need_fallback = not query.is_empty
+    check_tools = (not include_tools) and need_fallback and (from_filter is None)
+    check_reasoning = (
+        (not include_reasoning) and need_fallback and (from_filter is None)
+    )
+    tools_whole = tools_sub = reasoning_whole = reasoning_sub = 0
     for item in items:
         harness = harnesses.get(item.session.agent or "")
         if harness is None:
@@ -185,26 +241,46 @@ def _search_batch(
             transcript = harness.parse(item.session)
         except Exception:
             continue
-        session_hits = _search_records(
+        turns = group_turns(transcript.records)
+        session_hits = _search_turns(
             item,
-            transcript.records,
+            turns,
             query,
             include_tools,
             include_reasoning,
             from_filter,
             collect_fallback=need_fallback,
         )
-        if need_fallback and any(hit.whole_word for hit in session_hits):
-            need_fallback = False
-            hits = [hit for hit in hits if hit.whole_word]
-            session_hits = [hit for hit in session_hits if hit.whole_word]
-        hits.extend(session_hits)
-    return hits
+        if session_hits:
+            check_tools = False
+            check_reasoning = False
+            if need_fallback and any(hit.whole_word for hit in session_hits):
+                need_fallback = False
+                hits = [hit for hit in hits if hit.whole_word]
+                session_hits = [hit for hit in session_hits if hit.whole_word]
+            hits.extend(session_hits)
+        elif check_tools or check_reasoning:
+            tw, ts, rw, rs = _count_other_scopes(
+                turns, query, check_tools=check_tools, check_reasoning=check_reasoning
+            )
+            tools_whole += tw
+            tools_sub += ts
+            reasoning_whole += rw
+            reasoning_sub += rs
+    return [
+        _BatchOutcome(
+            hits=tuple(hits),
+            tools_whole=tools_whole,
+            tools_sub=tools_sub,
+            reasoning_whole=reasoning_whole,
+            reasoning_sub=reasoning_sub,
+        )
+    ]
 
 
-def _search_records(
+def _search_turns(
     item: IndexedSession,
-    records: Sequence[Record],
+    turns: Sequence[Any],
     query: CompiledQuery,
     include_tools: bool,
     include_reasoning: bool,
@@ -212,9 +288,9 @@ def _search_records(
     *,
     collect_fallback: bool,
 ) -> list[SearchHit]:
-    """Return at most one :class:`SearchHit` per matching turn of one transcript."""
+    """Return at most one :class:`SearchHit` per matching turn."""
     hits: list[SearchHit] = []
-    for turn in group_turns(records):
+    for turn in turns:
         hit = _match_turn(
             item,
             turn.number,
@@ -228,6 +304,73 @@ def _search_records(
         if hit is not None:
             hits.append(hit)
     return hits
+
+
+def _count_other_scopes(
+    turns: Sequence[Any],
+    query: CompiledQuery,
+    *,
+    check_tools: bool,
+    check_reasoning: bool,
+) -> tuple[int, int, int, int]:
+    """Count turns matching ``query`` in tools and/or reasoning (whole and sub)."""
+    tools_whole = tools_sub = reasoning_whole = reasoning_sub = 0
+    for turn in turns:
+        if check_tools:
+            level = _turn_tools_match_level(turn.records, query)
+            if level == 2:
+                tools_whole += 1
+            elif level == 1:
+                tools_sub += 1
+        if check_reasoning:
+            level = _turn_reasoning_match_level(turn.records, query)
+            if level == 2:
+                reasoning_whole += 1
+            elif level == 1:
+                reasoning_sub += 1
+    return tools_whole, tools_sub, reasoning_whole, reasoning_sub
+
+
+def _turn_tools_match_level(records: Sequence[Record], query: CompiledQuery) -> int:
+    """Return 2 on whole-word tool match, 1 on substring match, else 0."""
+    level = 0
+    for record in records:
+        texts = _record_tool_texts(record)
+        for text in texts:
+            if matches_query(text, query, whole_word=True):
+                return 2
+            if level == 0 and matches_query(text, query, whole_word=False):
+                level = 1
+    return level
+
+
+def _record_tool_texts(record: Record) -> list[str]:
+    """Extract searchable tool call and tool result strings from ``record``."""
+    if isinstance(record, ToolResultRecord):
+        return [tool_result_text(record)]
+    if isinstance(record, AssistantRecord):
+        return [
+            tool_call_text(part)
+            for part in record.parts
+            if isinstance(part, ToolCallPart)
+        ]
+    return []
+
+
+def _turn_reasoning_match_level(records: Sequence[Record], query: CompiledQuery) -> int:
+    """Return 2 on whole-word reasoning match, 1 on substring match, else 0."""
+    level = 0
+    for record in records:
+        if not isinstance(record, AssistantRecord):
+            continue
+        for part in record.parts:
+            if not (isinstance(part, ThinkingPart) and part.text):
+                continue
+            if matches_query(part.text, query, whole_word=True):
+                return 2
+            if level == 0 and matches_query(part.text, query, whole_word=False):
+                level = 1
+    return level
 
 
 def _match_turn(
