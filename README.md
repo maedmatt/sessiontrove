@@ -48,18 +48,22 @@ The machine name creates a stable top-level directory, such as `agent-sessions/m
 Run `sessiontrove` with no arguments for a short command overview, or `sessiontrove <command> --help` for full options.
 
 ```bash
+sessiontrove stats --by agent
+sessiontrove stats --by sender --from agents
 sessiontrove list --limit 10 --from user
 sessiontrove search "rate limit" --project . --since 30d
+sessiontrove search --from agents
 sessiontrove show a1b2c3d4 --turns 12-15
-sessiontrove show a1b2c3d4 --turns 12-15 --tools
+sessiontrove show a1b2c3d4 --turns 12 --tools --match apply_patch
 ```
 
-- `list` shows recent sessions ordered by last activity (file modification time, or per-session update time for multi-session stores) with their short id, activity date, agent, starter author, turn count, and working directory.
-- `search TEXT` matches messages case-insensitively when every word appears in any order (put double quotes around a phrase). Pass `--tools` to also search tool calls and tool output.
-- `list` and `search` share the same filters: `--agent NAME` (repeatable), `--project TEXT` (working directory substring, `.`, or relative/absolute path), `--since` (last activity: `7d`, `24h`, or `2026-12-01`), `--from WHO` (`user`, `agents`, `system`, or a sender agent's name; also available on `show`), and `--limit N` (`0` for no limit). `list --from user` lists sessions started by the user.
-- `show ID` prints the conversation for a short id (the last 8 characters of the agent's session id, longer when ambiguous), full native id, or unique substring, naming the author of every message (`user`, `agent (NAME)`, `system`, or `assistant`). Turns start at each user or agent message and are numbered from 1 in file order; system messages stay inside the current turn, and records before turn 1 are turn 0. Output stops at `--max-chars` (default `20000`, `0` for all) at a turn or message boundary and prints the exact continuation command. Tool inputs and outputs are cut to 1000 characters unless `--full`, reasoning is omitted unless `--reasoning`, and images or attachments are named without printing binary data.
+- `stats` summarizes sessions, turns, messages, and first/last activity grouped by `--by agent` (default), `project`, or `sender`, using the same filters as `list`.
+- `list` shows recent sessions ordered by last activity (file modification time, or per-session update time for multi-session stores) with their short id, activity date, agent, starter author, turn count, and working directory. `list --from WHO` filters by who started the session; use `stats --by sender` or `search --from WHO` for all messages.
+- `search [TEXT]` matches messages case-insensitively when every word appears (including inside longer words) in any order; put double quotes around a phrase. By default `search` covers message text only; pass `--tools` for tool calls/output and `--reasoning` for model reasoning. `TEXT` may be omitted when at least one filter is given, matching every message. Hits found in tools or reasoning are labeled `[tools]` or `[reasoning]`, and `Next:` includes the matching `show --match` command.
+- `list`, `search`, and `stats` share the same filters: `--agent NAME` (repeatable; unknown names fail with exit 2 and list valid agents), `--project TEXT` (working directory substring, `.`, or relative/absolute path), `--since` (last activity: `7d`, `24h`, or `2026-12-01`), `--from WHO` (`user`, `agents`, `system`, or a sender agent's name; also available on `show`), and `--limit N` (`0` for no limit). When filters leave zero sessions, commands report what exists just outside the filters.
+- `show ID` prints the conversation for a short id (the last 8 characters of the agent's session id, longer when ambiguous), full native id, or unique substring, naming the author of every message (`user`, `agent (NAME)`, `system`, or `assistant`). Turns start at each user or agent message and are numbered from 1 in file order; system messages stay inside the current turn, and records before turn 1 are turn 0. Pass `--match TEXT` to print only the matching messages and tool items (each complete, with a tool's name counted as part of its text) plus one line counting omitted items. Output stops at `--max-chars` (default `20000`, `0` for all) at a turn or message boundary and prints the exact continuation command. Without `--match`, tool inputs and outputs are cut to 1000 characters unless `--full`; reasoning is omitted unless `--reasoning`, and images or attachments are named without printing binary data.
 - Message authors are derived from harness metadata and text markers such as `[from NAME]`. A text marker is plain text and proves nothing about who really wrote a message.
-- Add `--json` on `archive`, `list`, `search`, or `show` for structured JSON including `author`, `sender`, and the `next` command.
+- Add `--json` on `archive`, `list`, `search`, `show`, or `stats` for structured JSON using consistent field names (`total_sessions`, `matched_sessions`, `total`, `shown`, `turns`, `author`, `sender`, `next`).
 - Reading commands print a one-line note on stderr when the archive is older than a day, pointing to `sessiontrove archive`.
 
 ## Use it from an agent

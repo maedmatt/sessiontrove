@@ -19,17 +19,20 @@ Sessiontrove copies the session files of coding-agent harnesses into a private a
 - `src/sessiontrove/viewer.py`: the web server of the `view` command. It gets its harnesses from `registry.py`.
 - `src/sessiontrove/static/`: the viewer page.
 - `src/sessiontrove/authors.py`: shared `user`/`agent`/`system` message-author classification and `--from` filter matching.
-- `src/sessiontrove/turns.py`: turn grouping (turns start at user or agent messages; system messages stay inside the turn), turn counting, and `--turns` range parsing shared by `list`, `search`, and `show`.
-- `src/sessiontrove/text_format.py`: control-character sanitization, snippets, CLI command formatting, and strict JSON encoding.
-- `src/sessiontrove/archive_query.py`: archive location resolution, short IDs, ID lookup, filters, and archive freshness checks.
-- `src/sessiontrove/search_engine.py`: query parsing and parallel multi-process search across parsed transcripts.
-- `src/sessiontrove/turn_render.py`: sanitized, bounded rendering of turns, tools, reasoning, images, and attachments.
-- `src/sessiontrove/cmd_archive.py`, `cmd_list.py`, `cmd_search.py`, `cmd_show.py`, `cmd_view.py`: one implementation module per CLI command.
+- `src/sessiontrove/turns.py`: turn grouping (turns start at user or agent messages; system messages stay inside the turn), turn counting, and `--turns` range parsing shared by `list`, `search`, `show`, and `stats`.
+- `src/sessiontrove/text_format.py`: control-character sanitization, snippets, tool argument formatting, CLI command formatting, and strict JSON encoding.
+- `src/sessiontrove/archive_query.py`: archive location resolution, option/agent validation, archive freshness checks, and shared parallel session-batch mapping.
+- `src/sessiontrove/session_index.py`: session indexing, short IDs, ID lookup, timestamp parsing, and shared session JSON metadata.
+- `src/sessiontrove/session_filters.py`: `SessionFilter`, `--since`/`--from`/`--project` filtering, and zero-match outside-filter diagnostics.
+- `src/sessiontrove/search_engine.py`: query parsing, item-level text matching, and parallel search across messages, tools, and reasoning.
+- `src/sessiontrove/turn_render.py`: sanitized, bounded rendering of turns, tools, reasoning, images, attachments, and `--match` item filtering.
+- `src/sessiontrove/show_budget.py`: character-budget trimming and continuation command generation for `show`.
+- `src/sessiontrove/cmd_archive.py`, `cmd_list.py`, `cmd_search.py`, `cmd_show.py`, `cmd_stats.py`, `cmd_view.py`: one implementation module per CLI command.
 - `src/sessiontrove/commands.py`: frozen command dataclasses, shared options, and the `tyro` parser.
 - `src/sessiontrove/cli.py`: fast-path entry point (`--version`, `--skill`, overview) and lazy command dispatch.
 - `src/sessiontrove/skill.md`: packaged skill instructions printed by `sessiontrove --skill`.
 - `skills/sessiontrove/SKILL.md`: repository pointer skill for agents.
-- `tests/test_<module>.py`: one test file per module (with `_pi_format.py` covered by `tests/test_pi.py`, `search_engine.py` by `tests/test_cmd_search.py`, and `turn_render.py` by `tests/test_cmd_show.py`). Shared builders are in `tests/conftest.py`.
+- `tests/test_<module>.py`: one test file per module (with `_pi_format.py` covered by `tests/test_pi.py`, `search_engine.py` by `tests/test_cmd_search.py`, and `turn_render.py` plus `show_budget.py` by `tests/test_cmd_show.py`). Shared builders are in `tests/conftest.py`.
 
 ## Rules
 
