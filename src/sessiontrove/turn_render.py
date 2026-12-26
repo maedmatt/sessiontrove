@@ -94,7 +94,7 @@ def render_turn(turn: Turn, options: RenderOptions) -> RenderedTurn | None:
         omitted_tools += skipped_tools
         omitted_items += skipped_items
         if block is not None:
-            blocks.append(block)
+            blocks.append(_mark_reply(block, record.header.parent_turn))
     if from_filter is not None and not blocks and omitted_items == 0:
         return None
     return RenderedTurn(
@@ -102,6 +102,16 @@ def render_turn(turn: Turn, options: RenderOptions) -> RenderedTurn | None:
         blocks=tuple(blocks),
         omitted_tools=omitted_tools,
         omitted_items=omitted_items,
+    )
+
+
+def _mark_reply(block: RenderedBlock, parent_turn: int | None) -> RenderedBlock:
+    """Say which turn a message answers when that is not the turn it stands in."""
+    if parent_turn is None:
+        return block
+    return RenderedBlock(
+        text=f"[answers turn {parent_turn}]\n{block.text}",
+        data=block.data | {"answers_turn": parent_turn},
     )
 
 
@@ -211,14 +221,6 @@ def _collect_assistant_items(
     omitted_tools = 0
     omitted_items = 0
 
-    common_parts = [p for p in parts if not isinstance(p, (ThinkingPart, ToolCallPart))]
-    common_lines, common_json, omitted_common = _render_common_parts(
-        common_parts, options
-    )
-    lines.extend(common_lines)
-    parts_json.extend(common_json)
-    omitted_items += omitted_common
-
     for part in parts:
         if isinstance(part, ThinkingPart):
             if not (options.include_reasoning and part.text):
@@ -246,6 +248,11 @@ def _collect_assistant_items(
             call_line, call_data = _format_tool_call(part, options)
             lines.append(call_line)
             parts_json.append(call_data)
+        else:
+            common_lines, common_json, omitted = _render_common_parts((part,), options)
+            lines.extend(common_lines)
+            parts_json.extend(common_json)
+            omitted_items += omitted
     return lines, parts_json, omitted_tools, omitted_items
 
 

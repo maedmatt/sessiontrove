@@ -1148,3 +1148,47 @@ def test_show_budget_holds_for_emoji_json_and_oversized_titles(
     )
     title_json = capsys.readouterr().out
     assert len(title_json) <= 2000
+
+
+def test_show_keeps_part_order_and_names_the_answered_turn(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Parts print as stored, and a late reply says which turn it answers."""
+    archive = tmp_path / "arc"
+    parts = [
+        {"type": "thinking", "thinking": "think first"},
+        {"type": "toolCall", "id": "c1", "name": "bash", "arguments": {"a": 1}},
+        {"type": "text", "text": "final words"},
+    ]
+    _write_pi(
+        archive,
+        "tree.jsonl",
+        session_id="tree-11112222",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/repo",
+        records=[
+            _msg("a", None, "user", [{"type": "text", "text": "prompt A"}]),
+            _msg("b", None, "user", [{"type": "text", "text": "prompt B"}]),
+            _msg("r", "a", "assistant", parts),
+        ],
+    )
+
+    def show(*, as_json: bool) -> str:
+        code = run_show(
+            explicit_archive=archive,
+            session_query="11112222",
+            turns_spec="2",
+            include_tools=True,
+            include_reasoning=True,
+            full=False,
+            max_chars=0,
+            as_json=as_json,
+        )
+        assert code == 0
+        return capsys.readouterr().out
+
+    text = show(as_json=False)
+    assert text.index("think first") < text.index("bash") < text.index("final words")
+    assert "\n[answers turn 1]\nassistant" in text
+    reply = json.loads(show(as_json=True))["turns"][0]["messages"][-1]
+    assert reply["answers_turn"] == 1

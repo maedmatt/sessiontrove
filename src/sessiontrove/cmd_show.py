@@ -153,6 +153,8 @@ def run_show(
     header_lines = _format_header(
         target, total_turns, tz_label=tz_label, max_chars=max_chars
     )
+    if transcript.note:
+        header_lines.append(f"note: {sanitize_line(transcript.note)}")
 
     def render_output(candidate: BoundedOutput) -> str:
         if as_json:
@@ -167,6 +169,7 @@ def run_show(
                     omitted_items=omitted_items,
                     tz_label=tz_label,
                     max_chars=max_chars,
+                    note=transcript.note,
                 )
             )
         return _render_full_text(
@@ -399,6 +402,7 @@ def _build_json_payload(
     omitted_items: int,
     tz_label: str | None,
     max_chars: int = 0,
+    note: str | None = None,
 ) -> dict[str, Any]:
     """Build the JSON payload for ``show --json``."""
     session_meta = session_json_fields(target, turns=total_turns)
@@ -423,6 +427,8 @@ def _build_json_payload(
     }
     if tz_label is not None:
         payload["timezone"] = tz_label
+    if note is not None:
+        payload["note"] = note
     if match_text is not None:
         payload["match"] = match_text
         if bounded.turns:
