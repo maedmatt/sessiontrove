@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -545,3 +546,101 @@ def test_search_prefers_whole_words_and_falls_back_to_substrings(
     fallback_payload = json.loads(capsys.readouterr().out)
     assert fallback_payload["match_mode"] == "substring"
     assert [m["turn"] for m in fallback_payload["matches"]] == [3]
+
+
+def test_search_caps_hits_per_session_and_counts_printed_hits_toward_limit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Each session prints at most 3 hits plus an overflow command."""
+    archive = tmp_path / "arc"
+    busy_records = [
+        _msg(
+            f"m{i}",
+            f"m{i - 1}" if i > 1 else None,
+            "user",
+            [{"type": "text", "text": f"backward walk {i}"}],
+        )
+        for i in range(1, 16)
+    ]
+    _write_pi(
+        archive,
+        "newer.jsonl",
+        session_id="sess-aaaa1111",
+        started="2026-12-20T10:00:00Z",
+        cwd="/work/repo",
+        records=busy_records,
+    )
+    os.utime(
+        archive / "laptop/pi/sessions/proj/newer.jsonl",
+        (1_797_760_800.0, 1_797_760_800.0),
+    )
+    _write_pi(
+        archive,
+        "older.jsonl",
+        session_id="sess-bbbb2222",
+        started="2026-12-10T10:00:00Z",
+        cwd="/work/repo",
+        records=[
+            _msg("o1", None, "user", [{"type": "text", "text": "backward older 1"}]),
+            _msg("o2", "o1", "user", [{"type": "text", "text": "backward older 2"}]),
+            _msg("o3", "o2", "user", [{"type": "text", "text": "backward older 3"}]),
+        ],
+    )
+    os.utime(
+        archive / "laptop/pi/sessions/proj/older.jsonl",
+        (1_796_896_800.0, 1_796_896_800.0),
+    )
+
+    # With limit=5, newer takes 3 (+12 more) and older takes 2 (+1 more).
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="backward",
+            agents=(),
+            project=None,
+            since=None,
+            limit=5,
+            include_tools=False,
+            as_json=False,
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert (
+        f"+12 more in this session: sessiontrove show aaaa1111 --turns 4- "
+        f"--match backward --archive {archive}" in out
+    )
+    assert (
+        f"+1 more in this session: sessiontrove show bbbb2222 --turns 3- "
+        f"--match backward --archive {archive}" in out
+    )
+    assert "Showing 5 of 18 matches" in out
+    assert out.index("aaaa1111") < out.index("bbbb2222")
+
+    # Even with limit=0, one session is still capped at 3 printed hits.
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="backward",
+            agents=(),
+            project=None,
+            since=None,
+            limit=0,
+            include_tools=False,
+            as_json=True,
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["total"] == 18
+    assert payload["shown"] == 6
+    assert [(m["id"], m["turn"]) for m in payload["matches"]] == [
+        ("aaaa1111", 1),
+        ("aaaa1111", 2),
+        ("aaaa1111", 3),
+        ("bbbb2222", 1),
+        ("bbbb2222", 2),
+        ("bbbb2222", 3),
+    ]
+    assert payload["matches"][2]["more_in_session"] == 12
+    assert "--turns 4-" in payload["matches"][2]["more_command"]

@@ -12,7 +12,13 @@ from sessiontrove.archive_query import (
     emit_freshness_warning,
     error_exit_code,
 )
-from sessiontrove.search_engine import SearchHit, parse_search_query, search_sessions
+from sessiontrove.search_engine import (
+    SearchHit,
+    SessionHitGroup,
+    cap_hits_per_session,
+    parse_search_query,
+    search_sessions,
+)
 from sessiontrove.session_filters import (
     OutsideHint,
     SessionFilter,
@@ -68,7 +74,20 @@ def run_search(
         from_filter=from_filter,
     )
     hits = result.hits
-    shown = hits[:limit] if limit > 0 else hits
+    groups = cap_hits_per_session(hits, limit=limit)
+    shown = [hit for group in groups for hit in group.hits]
+    more_commands = {
+        group.item.short_id: _more_in_session_command(
+            group,
+            text=text,
+            from_author=from_author,
+            include_tools=include_tools,
+            include_reasoning=include_reasoning,
+            explicit_archive=explicit_archive,
+        )
+        for group in groups
+        if group.more_count > 0
+    }
     outside = (
         describe_outside_filters(
             loaded.indexed, session_filter, known_agents=tuple(loaded.harnesses)
@@ -105,7 +124,9 @@ def run_search(
             total_sessions=len(loaded.indexed),
             matched_sessions=len(loaded.filtered),
             hits=hits,
+            groups=groups,
             shown=shown,
+            more_commands=more_commands,
             substring_fallback=result.matched_substring_fallback,
             outside=outside,
             suggestions=suggestions,
@@ -119,7 +140,9 @@ def run_search(
             include_reasoning=include_reasoning,
             num_searched=len(loaded.filtered),
             hits=hits,
+            groups=groups,
             shown=shown,
+            more_commands=more_commands,
             substring_fallback=result.matched_substring_fallback,
             outside=outside,
             suggestions=suggestions,
@@ -214,6 +237,29 @@ def _next_command(
     return None
 
 
+def _more_in_session_command(
+    group: SessionHitGroup,
+    *,
+    text: str | None,
+    from_author: str | None,
+    include_tools: bool,
+    include_reasoning: bool,
+    explicit_archive: Path | None,
+) -> str:
+    """Build the ``show`` command displaying remaining hits in a capped session."""
+    assert group.next_turn is not None  # Only called when group.more_count > 0.
+    parts = ["show", group.item.short_id, "--turns", f"{group.next_turn}-"]
+    if include_tools:
+        parts.append("--tools")
+    if include_reasoning:
+        parts.append("--reasoning")
+    if from_author is not None:
+        parts.extend(["--from", from_author])
+    if text is not None:
+        parts.extend(["--match", text])
+    return format_cli_command(parts, explicit_archive=explicit_archive)
+
+
 def _next_hit_command(
     hit: SearchHit,
     *,
@@ -254,7 +300,9 @@ def _print_text(
     include_reasoning: bool,
     num_searched: int,
     hits: Sequence[SearchHit],
+    groups: Sequence[SessionHitGroup],
     shown: Sequence[SearchHit],
+    more_commands: dict[str, str],
     substring_fallback: bool,
     outside: OutsideHint | None,
     suggestions: Sequence[str],
@@ -262,22 +310,16 @@ def _print_text(
 ) -> None:
     """Print search hits or tailored no-match guidance as compact plain text."""
     if not shown:
-        scope = _scope_label(
-            include_tools=include_tools, include_reasoning=include_reasoning
+        _print_no_matches(
+            text=text,
+            filter_desc=filter_desc,
+            include_tools=include_tools,
+            include_reasoning=include_reasoning,
+            num_searched=num_searched,
+            outside=outside,
+            suggestions=suggestions,
+            next_cmd=next_cmd,
         )
-        if text is not None:
-            print(
-                f"No matches for {sanitize_line(text)!r} in {scope} "
-                f"across {num_searched} sessions{filter_desc}."
-            )
-        else:
-            print(f"No messages matched across {num_searched} sessions{filter_desc}.")
-        if outside is not None:
-            print(outside.message)
-        elif suggestions:
-            print(f"Try: {'; '.join(suggestions)}.")
-        if next_cmd is not None:
-            print(f"Next: {next_cmd}")
         return
 
     if substring_fallback and text is not None:
@@ -286,23 +328,12 @@ def _print_text(
             "showing matches inside longer words."
         )
 
-    for hit in shown:
-        session = hit.item.session
-        short_id = sanitize_line(hit.item.short_id)
-        agent = sanitize_line(session.agent or "-")
-        date_str = format_timestamp(hit.item.activity_at, hit.item.activity_raw)
-        author_label = (
-            f"agent ({sanitize_line(hit.sender)})"
-            if hit.author == "agent" and hit.sender
-            else sanitize_line(hit.author)
-        )
-        source_tag = f"  [{hit.source}]" if hit.source != "message" else ""
-        cwd = sanitize_line(session.cwd or "-")
-        print(
-            f"{short_id}  t{hit.turn}  {agent}  {date_str}  "
-            f"{author_label}{source_tag}  {cwd}"
-        )
-        print(f"  {hit.snippet}")
+    for group in groups:
+        for hit in group.hits:
+            _print_hit(hit)
+        if group.more_count > 0:
+            more_cmd = more_commands[group.item.short_id]
+            print(f"  +{group.more_count} more in this session: {more_cmd}")
 
     print(
         f"Showing {len(shown)} of {len(hits)} matches "
@@ -310,6 +341,56 @@ def _print_text(
     )
     if next_cmd is not None:
         print(f"Next: {next_cmd}")
+
+
+def _print_no_matches(
+    *,
+    text: str | None,
+    filter_desc: str,
+    include_tools: bool,
+    include_reasoning: bool,
+    num_searched: int,
+    outside: OutsideHint | None,
+    suggestions: Sequence[str],
+    next_cmd: str | None,
+) -> None:
+    """Print tailored no-match guidance when search finds zero hits."""
+    scope = _scope_label(
+        include_tools=include_tools, include_reasoning=include_reasoning
+    )
+    if text is not None:
+        print(
+            f"No matches for {sanitize_line(text)!r} in {scope} "
+            f"across {num_searched} sessions{filter_desc}."
+        )
+    else:
+        print(f"No messages matched across {num_searched} sessions{filter_desc}.")
+    if outside is not None:
+        print(outside.message)
+    elif suggestions:
+        print(f"Try: {'; '.join(suggestions)}.")
+    if next_cmd is not None:
+        print(f"Next: {next_cmd}")
+
+
+def _print_hit(hit: SearchHit) -> None:
+    """Print one formatted search hit and its snippet."""
+    session = hit.item.session
+    short_id = sanitize_line(hit.item.short_id)
+    agent = sanitize_line(session.agent or "-")
+    date_str = format_timestamp(hit.item.activity_at, hit.item.activity_raw)
+    author_label = (
+        f"agent ({sanitize_line(hit.sender)})"
+        if hit.author == "agent" and hit.sender
+        else sanitize_line(hit.author)
+    )
+    source_tag = f"  [{hit.source}]" if hit.source != "message" else ""
+    cwd = sanitize_line(session.cwd or "-")
+    print(
+        f"{short_id}  t{hit.turn}  {agent}  {date_str}  "
+        f"{author_label}{source_tag}  {cwd}"
+    )
+    print(f"  {hit.snippet}")
 
 
 def _print_json(
@@ -321,24 +402,19 @@ def _print_json(
     total_sessions: int,
     matched_sessions: int,
     hits: Sequence[SearchHit],
+    groups: Sequence[SessionHitGroup],
     shown: Sequence[SearchHit],
+    more_commands: dict[str, str],
     substring_fallback: bool,
     outside: OutsideHint | None,
     suggestions: Sequence[str],
     next_cmd: str | None,
 ) -> None:
     """Print the ``search`` payload as JSON."""
-    payload: dict[str, Any] = {
-        "archive": str(root),
-        "query": text,
-        "tools": include_tools,
-        "reasoning": include_reasoning,
-        "total_sessions": total_sessions,
-        "matched_sessions": matched_sessions,
-        "total": len(hits),
-        "shown": len(shown),
-        "matches": [
-            {
+    matches: list[dict[str, Any]] = []
+    for group in groups:
+        for index, hit in enumerate(group.hits):
+            entry: dict[str, Any] = {
                 "id": hit.item.short_id,
                 "native_id": hit.item.native_id,
                 "turn": hit.turn,
@@ -353,8 +429,20 @@ def _print_json(
                 "cwd": hit.item.session.cwd,
                 "snippet": hit.snippet,
             }
-            for hit in shown
-        ],
+            if group.more_count > 0 and index == len(group.hits) - 1:
+                entry["more_in_session"] = group.more_count
+                entry["more_command"] = more_commands[group.item.short_id]
+            matches.append(entry)
+    payload: dict[str, Any] = {
+        "archive": str(root),
+        "query": text,
+        "tools": include_tools,
+        "reasoning": include_reasoning,
+        "total_sessions": total_sessions,
+        "matched_sessions": matched_sessions,
+        "total": len(hits),
+        "shown": len(shown),
+        "matches": matches,
         "next": next_cmd,
     }
     if text is not None and shown:

@@ -36,11 +36,15 @@ type HitSource = Literal["message", "tools", "reasoning"]
 
 _PARALLEL_THRESHOLD = 16
 _SNIPPET_CHARS = 200
+MAX_HITS_PER_SESSION = 3
 
 __all__ = [
     "HitSource",
+    "MAX_HITS_PER_SESSION",
     "SearchHit",
     "SearchResult",
+    "SessionHitGroup",
+    "cap_hits_per_session",
     "contains_all",
     "join_text_parts",
     "parse_search_query",
@@ -70,6 +74,59 @@ class SearchResult:
 
     hits: tuple[SearchHit, ...]
     matched_substring_fallback: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class SessionHitGroup:
+    """Displayed hits from one session plus the count and start turn of hidden hits."""
+
+    item: IndexedSession
+    hits: tuple[SearchHit, ...]
+    more_count: int
+    next_turn: int | None
+
+
+def cap_hits_per_session(
+    hits: Sequence[SearchHit],
+    *,
+    limit: int,
+    per_session: int = MAX_HITS_PER_SESSION,
+) -> tuple[SessionHitGroup, ...]:
+    """Keep at most ``per_session`` hits per session and bound total printed hits."""
+    grouped = _group_hits_by_session(hits)
+    groups: list[SessionHitGroup] = []
+    remaining = limit if limit > 0 else None
+    for session_hits in grouped:
+        cap = per_session if remaining is None else min(per_session, remaining)
+        if cap <= 0:
+            break
+        kept = session_hits[:cap]
+        hidden = session_hits[cap:]
+        groups.append(
+            SessionHitGroup(
+                item=session_hits[0].item,
+                hits=tuple(kept),
+                more_count=len(hidden),
+                next_turn=hidden[0].turn if hidden else None,
+            )
+        )
+        if remaining is not None:
+            remaining -= len(kept)
+    return tuple(groups)
+
+
+def _group_hits_by_session(hits: Sequence[SearchHit]) -> list[list[SearchHit]]:
+    """Group contiguous hits belonging to the same session, preserving order."""
+    grouped: list[list[SearchHit]] = []
+    current_key: str | None = None
+    for hit in hits:
+        key = hit.item.session.id or hit.item.short_id
+        if key != current_key:
+            grouped.append([hit])
+            current_key = key
+        else:
+            grouped[-1].append(hit)
+    return grouped
 
 
 def search_sessions(
