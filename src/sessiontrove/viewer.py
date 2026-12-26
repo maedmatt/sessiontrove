@@ -143,6 +143,9 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_not_found()
             return
         harness, session = entry
+        if session.path.is_symlink() or not session.path.is_file():
+            self._send_not_found()
+            return
         try:
             parsed = harness.parse(session)
             payload = to_json(replace(parsed, id=session_id))

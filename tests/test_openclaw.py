@@ -255,3 +255,21 @@ def test_linked_agents_directory_is_followed_and_linked_agents_are_skipped(
     sources = HARNESS.sources(Host(home=tmp_path))
 
     assert [source.target for source in sources] == [Path("agents/main/sessions")]
+
+
+def test_parse_populates_title_from_sessions_index_or_agent_name(
+    tmp_path: Path,
+) -> None:
+    """``parse()`` fills ``Transcript.title`` from ``sessions.json`` or agent name."""
+    sessions_dir = tmp_path / "mac/openclaw/agents/coder/sessions"
+    labeled = sessions_dir / "labeled.jsonl"
+    fallback = sessions_dir / "fallback.jsonl"
+    write_lines(labeled, [{"type": "session", "id": "s-labeled"}])
+    write_lines(fallback, [{"type": "session", "id": "s-fallback"}])
+    (sessions_dir / "sessions.json").write_text(
+        json.dumps({"k": {"sessionId": "s-labeled", "label": "Nightly build"}}),
+        encoding="utf-8",
+    )
+
+    assert HARNESS.parse(Session(path=labeled)).title == "Nightly build"
+    assert HARNESS.parse(Session(path=fallback)).title == "coder"

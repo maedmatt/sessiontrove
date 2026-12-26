@@ -85,3 +85,17 @@ def test_scan_archive_isolates_a_failing_harness(tmp_path: Path) -> None:
     found = scan_archive(root, (_BrokenHarness(), _NotesHarness()))
 
     assert [session.id for session in found] == ["mac/notes/a.txt"]
+
+
+def test_scan_archive_skips_symlinked_session_files(tmp_path: Path) -> None:
+    """``scan_archive()`` filters out symlinked session files for every harness."""
+    root = tmp_path / "archive"
+    (root / "mac/notes").mkdir(parents=True)
+    (root / "mac/notes/real.txt").write_text("hi", encoding="utf-8")
+    outside = tmp_path / "secret.txt"
+    outside.write_text("secret", encoding="utf-8")
+    (root / "mac/notes/link.txt").symlink_to(outside)
+
+    found = scan_archive(root, (_NotesHarness(),))
+
+    assert [session.id for session in found] == ["mac/notes/real.txt"]

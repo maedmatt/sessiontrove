@@ -77,7 +77,7 @@ def archive_root(tmp_path: Path) -> Path:
 
 
 @contextmanager
-def run_server(root: Path) -> Generator[ViewerServer, None, None]:
+def run_server(root: Path) -> Generator[ViewerServer]:
     """Serve ``root`` in a background thread until the caller is done."""
     server = ViewerServer(root)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -589,3 +589,23 @@ def test_non_finite_floats_are_serialized_as_json_null(tmp_path: Path) -> None:
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def test_viewer_refuses_session_swapped_for_symlink_after_scan(tmp_path: Path) -> None:
+    """A session replaced by a symlink after scan gets 404 from ``/api/session``."""
+    root = tmp_path / "archive"
+    session_file = root / "mac/pi/sessions/a.jsonl"
+    session_file.parent.mkdir(parents=True)
+    session_file.write_text(json.dumps(SESSION_LINES[0]) + "\n", encoding="utf-8")
+    outside = tmp_path / "outside.jsonl"
+    outside.write_text(json.dumps(SESSION_LINES[0]) + "\n", encoding="utf-8")
+
+    with run_server(root) as server:
+        status, _, body = get(server, "/api/sessions")
+        assert status == 200
+        assert len(json.loads(body)) == 1
+        session_file.unlink()
+        session_file.symlink_to(outside)
+
+        status2, _, _ = get(server, "/api/session?id=mac/pi/sessions/a.jsonl")
+        assert status2 == 404

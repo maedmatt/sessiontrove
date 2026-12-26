@@ -359,3 +359,24 @@ def test_tool_results_skips_temporary_and_lock_files(
     assert (archived / "out.txt").is_file()
     assert not (archived / "out.tmp").exists()
     assert not (archived / "out.lock").exists()
+
+
+def test_find_sessions_populates_session_id(tmp_path: Path) -> None:
+    """Claude Code session rows carry the native ``sessionId``."""
+    session_file = tmp_path / "mac/claude-code/projects/proj/sess.jsonl"
+    write_lines(
+        session_file,
+        [
+            record(
+                "user",
+                "u1",
+                None,
+                sessionId="native-sess-1",
+                message={"role": "user", "content": "hi"},
+            )
+        ],
+    )
+
+    [session] = scan_archive(tmp_path, (HARNESS,))
+
+    assert session.session_id == "native-sess-1"

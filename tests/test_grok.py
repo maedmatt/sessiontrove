@@ -379,3 +379,25 @@ def test_parse_raises_os_error_for_missing_file(tmp_path: Path) -> None:
     """Missing transcript files raise ``OSError`` from ``parse()``."""
     with pytest.raises(OSError):
         HARNESS.parse(Session(path=tmp_path / "missing.jsonl"))
+
+
+def test_find_falls_back_to_jsonl_timestamp_without_sidecar_meta(
+    tmp_path: Path,
+) -> None:
+    """Without ``summary.json``, ``Session.started`` comes from transcript records."""
+    store = tmp_path / "grok"
+    history = store / "sessions/proj/s-no-meta/chat_history.jsonl"
+    _write_lines(
+        history,
+        [
+            {
+                "type": "user",
+                "timestamp": "2026-04-01T12:00:00Z",
+                "content": [{"type": "text", "text": "hello"}],
+            }
+        ],
+    )
+
+    [session] = list(HARNESS.find_sessions(store))
+
+    assert session.started == "2026-04-01T12:00:00Z"

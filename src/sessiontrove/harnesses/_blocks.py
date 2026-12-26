@@ -7,6 +7,7 @@ blocks (``text``, ``thinking``, ``tool_use``, ``tool_result``, and base64
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
@@ -93,6 +94,8 @@ def convert_tool_result_block(
         parts: tuple[Part, ...] = (TextPart(text=content),)
     elif isinstance(content, list):
         parts = tuple(convert_content_block(inner) for inner in content)
+    elif content is not None:
+        parts = (TextPart(text=json.dumps(content, indent=2)),)
     else:
         parts = ()
     call_id = non_empty_str(block.get("tool_use_id"))

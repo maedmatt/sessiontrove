@@ -35,7 +35,7 @@ from sessiontrove.harnesses._common import (
     read_json_file,
     real_dir,
     safe_convert,
-    timestamp_from_ms,
+    timestamp_from_epoch,
     unreadable_line_record,
     unwrap_prompt,
 )
@@ -171,6 +171,7 @@ def _summarize(path: Path, session_id: str, meta: _SessionMeta) -> Session | Non
     """Return the session row of one transcript file, or None when empty."""
     has_record = False
     preview = ""
+    started = meta.started
     with open(path, encoding="utf-8", errors="replace") as handle:
         for record in iter_head_records(handle):
             if record is None:
@@ -178,10 +179,11 @@ def _summarize(path: Path, session_id: str, meta: _SessionMeta) -> Session | Non
             has_record = True
             if not isinstance(record, dict):
                 continue
+            started = started or non_empty_str(record.get("timestamp"))
             if not preview:
                 preview = _read_preview(record)
-                if preview:
-                    break
+            if preview and started:
+                break
     if not has_record:
         return None
     return Session(
@@ -190,7 +192,7 @@ def _summarize(path: Path, session_id: str, meta: _SessionMeta) -> Session | Non
         session_id=meta.session_id or session_id,
         title=meta.title,
         preview=preview,
-        started=meta.started,
+        started=started,
         cwd=meta.cwd,
     )
 
@@ -242,7 +244,7 @@ def _read_meta(path: Path, store_dir: Path | None = None) -> _SessionMeta:
     return _SessionMeta(
         session_id=non_empty_str(data.get("sessionId")),
         title=non_empty_str(data.get("title")),
-        started=timestamp_from_ms(data.get("createdAtMs")),
+        started=timestamp_from_epoch(data.get("createdAtMs"), milliseconds=True),
         cwd=cwd,
     )
 

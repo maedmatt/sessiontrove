@@ -50,6 +50,8 @@ def scan_archive(root: Path, harnesses: Sequence[Harness]) -> list[Session]:
         try:
             for machine, store_dir in _harness_store_dirs(harness, root, machine_dirs):
                 for session in harness.find_sessions(store_dir):
+                    if session.path.is_symlink() or not session.path.is_file():
+                        continue
                     relative = session.path.relative_to(root).as_posix()
                     session_id = (
                         f"{harness.name}:{relative}#{session.key}"

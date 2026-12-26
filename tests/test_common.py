@@ -23,7 +23,7 @@ from sessiontrove.harnesses._common import (
     open_sqlite_readonly,
     real_dir,
     safe_convert,
-    timestamp_from_ms,
+    timestamp_from_epoch,
     unreadable_line_record,
     unwrap_prompt,
 )
@@ -48,10 +48,14 @@ def test_non_empty_str_and_timestamp_and_file_uri() -> None:
     assert non_empty_str("") is None
     assert non_empty_str(123) is None
 
-    assert timestamp_from_ms(1_765_000_000_000) == "2025-12-06T05:46:40+00:00"
-    assert timestamp_from_ms("2026-01-12T00:38:00Z") == "2026-01-12T00:38:00Z"
-    assert timestamp_from_ms(True) is None
-    assert timestamp_from_ms("") is None
+    assert (
+        timestamp_from_epoch(1_765_000_000_000, milliseconds=True)
+        == "2025-12-06T05:46:40+00:00"
+    )
+    assert timestamp_from_epoch(1_765_000_000) == "2025-12-06T05:46:40+00:00"
+    assert timestamp_from_epoch("2026-01-12T00:38:00Z") == "2026-01-12T00:38:00Z"
+    assert timestamp_from_epoch(True) is None
+    assert timestamp_from_epoch("") is None
 
     assert file_uri_to_path("file:///Users/dev/my%20repo") == "/Users/dev/my repo"
     assert file_uri_to_path("/work/proj") == "/work/proj"

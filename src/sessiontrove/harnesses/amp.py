@@ -36,7 +36,7 @@ from sessiontrove.harnesses._common import (
     read_json_file,
     real_dir,
     safe_convert,
-    timestamp_from_ms,
+    timestamp_from_epoch,
 )
 from sessiontrove.records import (
     AssistantRecord,
@@ -80,8 +80,6 @@ class Amp(Harness):
         )
 
     def parse(self, session: Session) -> Transcript:
-        if session.path.is_symlink() or not session.path.is_file():
-            raise OSError(f"cannot read {session.path}")
         thread = read_json_file(session.path)
         if not isinstance(thread, dict) or not isinstance(thread.get("messages"), list):
             raise OSError(f"cannot read thread {session.path}")
@@ -103,7 +101,7 @@ class Amp(Harness):
             records=chain_records(records),
             session_id=non_empty_str(thread.get("id")) or session.path.stem,
             title=non_empty_str(thread.get("title")),
-            started=timestamp_from_ms(thread.get("created")),
+            started=timestamp_from_epoch(thread.get("created"), milliseconds=True),
             cwd=_read_cwd(thread),
         )
 
@@ -122,7 +120,7 @@ def _summarize(path: Path) -> Session | None:
         session_id=non_empty_str(thread.get("id")) or path.stem,
         title=non_empty_str(thread.get("title")),
         preview=_read_preview(messages),
-        started=timestamp_from_ms(thread.get("created")),
+        started=timestamp_from_epoch(thread.get("created"), milliseconds=True),
         cwd=_read_cwd(thread),
     )
 
@@ -163,7 +161,9 @@ def _convert_message(
     if role == "user":
         meta = message.get("meta")
         sent_at = meta.get("sentAt") if isinstance(meta, dict) else None
-        header = RecordHeader(id=record_id, timestamp=timestamp_from_ms(sent_at))
+        header = RecordHeader(
+            id=record_id, timestamp=timestamp_from_epoch(sent_at, milliseconds=True)
+        )
         return convert_user_blocks(
             blocks, tool_names, header, convert_tool_result=_convert_tool_result
         )
@@ -172,7 +172,7 @@ def _convert_message(
         usage = message.get("usage")
         model = non_empty_str(usage.get("model")) if isinstance(usage, dict) else None
         timestamp = (
-            timestamp_from_ms(usage.get("timestamp"))
+            timestamp_from_epoch(usage.get("timestamp"), milliseconds=True)
             if isinstance(usage, dict)
             else None
         )

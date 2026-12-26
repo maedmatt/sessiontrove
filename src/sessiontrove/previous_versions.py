@@ -6,7 +6,7 @@ import errno
 import os
 import stat
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -90,7 +90,7 @@ def format_utc_mtime(mtime_ns: int) -> str:
     """Format a nanosecond timestamp in UTC, such as ``20261226T101500.123456789Z``."""
     seconds, nanoseconds = divmod(mtime_ns, 1_000_000_000)
     try:
-        timestamp = datetime.fromtimestamp(seconds, tz=timezone.utc)
+        timestamp = datetime.fromtimestamp(seconds, tz=UTC)
     except OverflowError, OSError, ValueError:
         return str(mtime_ns)
     return f"{timestamp:%Y%m%dT%H%M%S}.{nanoseconds:09d}Z"

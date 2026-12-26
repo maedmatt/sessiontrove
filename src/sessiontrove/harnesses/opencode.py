@@ -22,9 +22,8 @@ from sessiontrove.harnesses._common import (
     iter_sessions,
     non_empty_str,
     open_sqlite_readonly,
-    parse_json_line,
     safe_convert,
-    timestamp_from_ms,
+    timestamp_from_epoch,
 )
 from sessiontrove.records import (
     AssistantRecord,
@@ -87,7 +86,7 @@ class OpenCode(Harness):
         return iter_sessions(rows, lambda row: _summarize_row(db_path, row, previews))
 
     def parse(self, session: Session) -> Transcript:
-        if session.path.is_symlink() or not session.path.is_file() or not session.key:
+        if not session.key or not session.path.is_file():
             raise OSError(f"cannot read {session.path}")
         try:
             with open_sqlite_readonly(session.path) as connection:
@@ -120,7 +119,10 @@ class OpenCode(Harness):
         for msg_id, created_ms, raw_msg in message_rows:
             msg_key = str(msg_id)
             decoded = _decode_json(raw_msg)
-            fallback = RecordHeader(id=msg_key, timestamp=timestamp_from_ms(created_ms))
+            fallback = RecordHeader(
+                id=msg_key,
+                timestamp=timestamp_from_epoch(created_ms, milliseconds=True),
+            )
             records.extend(
                 safe_convert(
                     lambda k=msg_key, c=created_ms, d=decoded: _convert_message(
@@ -136,7 +138,7 @@ class OpenCode(Harness):
             records=chain_records(records),
             session_id=str(row_id),
             title=non_empty_str(title),
-            started=timestamp_from_ms(time_created),
+            started=timestamp_from_epoch(time_created, milliseconds=True),
             cwd=non_empty_str(directory),
         )
 
@@ -155,7 +157,7 @@ def _summarize_row(
         session_id=session_id,
         title=non_empty_str(title),
         preview=previews.get(session_id, ""),
-        started=timestamp_from_ms(time_created),
+        started=timestamp_from_epoch(time_created, milliseconds=True),
         cwd=non_empty_str(directory),
     )
 
@@ -173,7 +175,7 @@ def _read_previews(connection: sqlite3.Connection) -> dict[str, str]:
     for session_id, raw_part in rows:
         if not isinstance(session_id, str) or session_id in previews:
             continue
-        part = parse_json_line(raw_part) if raw_part else None
+        part = _decode_json(raw_part) if raw_part else None
         if not isinstance(part, dict) or part.get("synthetic") is True:
             continue
         text = part.get("text")
@@ -190,7 +192,9 @@ def _convert_message(
     parts: list[_RawPart],
 ) -> list[Record]:
     """Return the viewer records for one OpenCode message and its parts."""
-    header = RecordHeader(id=msg_id, timestamp=timestamp_from_ms(created_ms))
+    header = RecordHeader(
+        id=msg_id, timestamp=timestamp_from_epoch(created_ms, milliseconds=True)
+    )
     if not isinstance(message, dict):
         return [UnknownRecord(header=header, raw=message)]
     role = message.get("role")
@@ -277,7 +281,7 @@ def _convert_tool_part(
     )
     result_header = RecordHeader(
         id=f"{part_id}:result",
-        timestamp=timestamp_from_ms(end_ms) or fallback_timestamp,
+        timestamp=timestamp_from_epoch(end_ms, milliseconds=True) or fallback_timestamp,
     )
     if status == "error":
         error_text = state.get("error")

@@ -432,3 +432,21 @@ def test_find_and_parse_read_messages_written_as_items(tmp_path: Path) -> None:
     )
     assert isinstance(assistant, AssistantRecord)
     assert assistant.parts == (TextPart(text="All tests pass."),)
+
+
+def test_parse_populates_title_from_session_index(tmp_path: Path) -> None:
+    """``parse()`` carries the thread name from ``session_index.jsonl``."""
+    store = tmp_path / "mac/codex"
+    path = store / "sessions/2026/08/21/rollout.jsonl"
+    write_lines(path, [META, user_message("hello")])
+    (store / "session_index.jsonl").write_text(
+        json.dumps({"id": "sess-1", "thread_name": "Ship release"}) + "\n",
+        encoding="utf-8",
+    )
+
+    parsed_standalone = HARNESS.parse(Session(path=path))
+    [session] = scan_archive(tmp_path, (HARNESS,))
+    parsed_scanned = HARNESS.parse(session)
+
+    assert parsed_standalone.title == "Ship release"
+    assert parsed_scanned.title == "Ship release"

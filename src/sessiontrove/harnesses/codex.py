@@ -56,27 +56,31 @@ from sessiontrove.records import (
 _ROLLOUT_PATTERNS = ("*.jsonl", "*.jsonl.zst")
 _ROLLOUT_SUFFIXES = (".jsonl", ".jsonl.zst")
 _ROLLOUT_DIRS = ("sessions", "archived_sessions")
-_SKIPPED_EVENTS = {
-    "token_count",
-    "task_started",
-    "task_complete",
-    "agent_reasoning",
-    "agent_reasoning_delta",
-    "agent_reasoning_section_break",
-    "context_compacted",
-    "thread_settings_applied",
-    "sub_agent_activity",
-    "web_search_end",
-    "patch_apply_end",
-    "mcp_tool_call_end",
-    "image_generation_end",
-}
-_SKIPPED_ITEMS = {"message", "ghost_snapshot"}
-_SKIPPED_RECORDS = {
-    "world_state",
-    "inter_agent_communication_metadata",
-    "token_usage_record",
-}
+_SKIPPED_EVENTS = frozenset(
+    {
+        "token_count",
+        "task_started",
+        "task_complete",
+        "agent_reasoning",
+        "agent_reasoning_delta",
+        "agent_reasoning_section_break",
+        "context_compacted",
+        "thread_settings_applied",
+        "sub_agent_activity",
+        "web_search_end",
+        "patch_apply_end",
+        "mcp_tool_call_end",
+        "image_generation_end",
+    }
+)
+_SKIPPED_ITEMS = frozenset({"message", "ghost_snapshot"})
+_SKIPPED_RECORDS = frozenset(
+    {
+        "world_state",
+        "inter_agent_communication_metadata",
+        "token_usage_record",
+    }
+)
 
 
 class Codex(Harness):
@@ -155,6 +159,7 @@ class Codex(Harness):
             agent=self.name,
             records=chain_records(records),
             session_id=session_id,
+            title=session.title or _title_for_session(session, session_id),
             started=started,
             cwd=cwd,
         )
@@ -187,7 +192,7 @@ def _read_mtime_ns(path: Path) -> int:
 
 
 @contextmanager
-def _open_rollout(path: Path) -> Generator[TextIO, None, None]:
+def _open_rollout(path: Path) -> Generator[TextIO]:
     """Open a plain or compressed rollout as text, one decompressed line at a time.
 
     Raises:
@@ -258,6 +263,16 @@ def _read_user_text(payload: Any) -> str:
         return ""
     parts = [_convert_part(part) for part in item.get("content") or []]
     return " ".join(part.text or "" for part in parts if isinstance(part, TextPart))
+
+
+def _title_for_session(session: Session, session_id: str | None) -> str | None:
+    """Look up the thread name of ``session_id`` in the enclosing store index."""
+    if not session_id:
+        return None
+    for ancestor in session.path.parents:
+        if ancestor.name in _ROLLOUT_DIRS:
+            return _read_titles(ancestor.parent / "session_index.jsonl").get(session_id)
+    return None
 
 
 def _read_titles(path: Path) -> dict[str, str]:

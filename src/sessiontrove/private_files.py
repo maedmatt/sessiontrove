@@ -150,7 +150,7 @@ def remove_stale_temporaries(directory: Path) -> None:
 
 
 @contextmanager
-def temporary_path(directory: Path) -> Generator[Path, None, None]:
+def temporary_path(directory: Path) -> Generator[Path]:
     """Yield an empty file with mode 0600 and delete what is left of it."""
     handle, name = tempfile.mkstemp(dir=directory, prefix=TEMPORARY_PREFIX)
     os.close(handle)

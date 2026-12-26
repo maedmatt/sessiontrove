@@ -10,7 +10,6 @@ holds a list of conversations, next to the attachment files, which are named
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +29,7 @@ from sessiontrove.harnesses._common import (
     non_empty_str,
     read_json_file,
     safe_convert,
+    timestamp_from_epoch,
 )
 from sessiontrove.records import (
     AssistantRecord,
@@ -100,7 +100,7 @@ class ChatGpt(Harness):
             header = RecordHeader(
                 id=record_id,
                 parent_id=parent,
-                timestamp=_to_timestamp(message.get("create_time")),
+                timestamp=timestamp_from_epoch(message.get("create_time")),
             )
             entries = safe_convert(
                 lambda m=message, h=header: _convert_message(m, export, asset_names, h),
@@ -118,7 +118,7 @@ class ChatGpt(Harness):
             records=tuple(records),
             session_id=session.key,
             title=non_empty_str(conversation.get("title")),
-            started=_to_timestamp(conversation.get("create_time")),
+            started=timestamp_from_epoch(conversation.get("create_time")),
             current_node=current,
         )
 
@@ -159,7 +159,7 @@ def _summarize(shard: Path, conversation_id: str, conversation: JsonObject) -> S
         session_id=conversation_id,
         title=non_empty_str(conversation.get("title")),
         preview=_read_preview(conversation),
-        started=_to_timestamp(conversation.get("create_time")),
+        started=timestamp_from_epoch(conversation.get("create_time")),
     )
 
 
@@ -431,16 +431,6 @@ def _read_file_id(pointer: Any) -> str | None:
     if not isinstance(pointer, str):
         return None
     return pointer.split("://", 1)[-1]
-
-
-def _to_timestamp(value: Any) -> str | None:
-    """Return an ISO 8601 timestamp for a Unix time in seconds or a string."""
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        try:
-            return datetime.fromtimestamp(value, UTC).isoformat()
-        except OverflowError, OSError, ValueError:
-            return None
-    return non_empty_str(value)
 
 
 def _detect_content_type(path: Path, name: str) -> str:

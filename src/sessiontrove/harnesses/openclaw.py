@@ -75,9 +75,14 @@ class OpenClaw(Harness):
 
     def parse(self, session: Session) -> Transcript:
         parsed = _pi_format.parse_session(session.path, self.name)
+        title = (
+            parsed.title
+            or session.title
+            or _title_for_session(session, parsed.session_id)
+        )
         duplicate_ids = _find_duplicate_ids(session.path)
         if not duplicate_ids:
-            return parsed
+            return replace(parsed, title=title)
         # A record whose parent was dropped is attached to the nearest kept parent.
         redirects: dict[str, str | None] = {}
         records: list[Record] = []
@@ -88,7 +93,7 @@ class OpenClaw(Harness):
                 continue
             header = replace(record.header, parent_id=parent)
             records.append(replace(record, header=header))
-        return replace(parsed, records=tuple(records))
+        return replace(parsed, title=title, records=tuple(records))
 
 
 def _has_sessions(agent_dir: Path) -> bool:
@@ -118,6 +123,19 @@ def _list_session_dirs(store_dir: Path) -> list[Path]:
         for agent_dir in list_subdirs(agents_dir)
         if (sessions_dir := real_dir(agent_dir, "sessions")) is not None
     ]
+
+
+def _title_for_session(session: Session, session_id: str | None) -> str | None:
+    """Resolve a session label from ``sessions.json`` or its enclosing agent dir."""
+    for ancestor in session.path.parents:
+        if ancestor.name == "sessions":
+            label = (
+                _read_titles(ancestor / "sessions.json").get(session_id)
+                if session_id
+                else None
+            )
+            return label or ancestor.parent.name
+    return None
 
 
 def _read_titles(path: Path) -> dict[str, str]:

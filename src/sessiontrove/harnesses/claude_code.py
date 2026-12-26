@@ -137,7 +137,7 @@ def _list_session_files(store_dir: Path) -> list[Path]:
 
 def _summarize(path: Path) -> Session | None:
     """Return the session row of one file, or None when it is not a transcript."""
-    cwd = started = title = None
+    session_id = cwd = started = title = None
     preview = ""
     has_transcript_record = False
     with open(path, encoding="utf-8", errors="replace") as handle:
@@ -153,6 +153,7 @@ def _summarize(path: Path) -> Session | None:
             if not record.get("sessionId") or not record.get("uuid"):
                 continue
             has_transcript_record = True
+            session_id = session_id or non_empty_str(record.get("sessionId"))
             cwd = cwd or non_empty_str(record.get("cwd"))
             started = started or non_empty_str(record.get("timestamp"))
             if not preview and record.get("type") == "user":
@@ -162,6 +163,7 @@ def _summarize(path: Path) -> Session | None:
     return Session(
         path=path,
         name=path.stem,
+        session_id=session_id,
         cwd=cwd,
         started=started,
         title=title,

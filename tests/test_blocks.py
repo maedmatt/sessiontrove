@@ -121,3 +121,20 @@ def test_missing_or_unhashable_tool_call_ids_are_never_stored_or_matched() -> No
         isinstance(record, ToolResultRecord) and record.tool_name is None
         for record in records
     ] == [True, True]
+
+
+def test_non_string_tool_result_content_is_formatted_as_json() -> None:
+    """Non-string, non-list tool output becomes formatted JSON text."""
+    records = convert_user_blocks(
+        [{"type": "tool_result", "tool_use_id": "c1", "content": {"ok": True}}],
+        {"c1": "Check"},
+        RecordHeader(id="u1"),
+    )
+    assert records == [
+        ToolResultRecord(
+            header=RecordHeader(id="u1"),
+            tool_name="Check",
+            is_error=False,
+            parts=(TextPart(text='{\n  "ok": true\n}'),),
+        )
+    ]

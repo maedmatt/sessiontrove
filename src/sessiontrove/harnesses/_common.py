@@ -70,11 +70,12 @@ def non_empty_str(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def timestamp_from_ms(value: Any) -> str | None:
-    """Return an ISO 8601 UTC timestamp for a Unix time in milliseconds or string."""
+def timestamp_from_epoch(value: Any, *, milliseconds: bool = False) -> str | None:
+    """Return an ISO 8601 UTC timestamp for a Unix time or non-empty string."""
     if isinstance(value, (int, float)) and not isinstance(value, bool):
+        seconds = value / 1000 if milliseconds else value
         try:
-            return datetime.fromtimestamp(value / 1000, UTC).isoformat()
+            return datetime.fromtimestamp(seconds, UTC).isoformat()
         except OverflowError, OSError, ValueError:
             return None
     return non_empty_str(value)

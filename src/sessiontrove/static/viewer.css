@@ -34,6 +34,10 @@
   --tag-omp: #a48ac2;
   --tag-openclaw: #d0b344;
   --tag-chatgpt: #74aa9c;
+  --tag-amp: #d4829c;
+  --tag-antigravity-cli: #7da7d9;
+  --tag-grok: #d49a6a;
+  --tag-opencode: #84bd88;
   --muted: color-mix(in srgb, var(--text) 60%, transparent);
   --faint: color-mix(in srgb, var(--text) 38%, transparent);
   --border: color-mix(in srgb, var(--text) 16%, transparent);
@@ -56,6 +60,10 @@
     --tag-omp: #5e4380;
     --tag-openclaw: #6d5a0e;
     --tag-chatgpt: #287e6c;
+    --tag-amp: #9c3d5d;
+    --tag-antigravity-cli: #34629a;
+    --tag-grok: #8f5624;
+    --tag-opencode: #356e3a;
   }
 }
 
@@ -171,6 +179,10 @@ button:hover { color: var(--text); }
 .filter-chip[data-agent="omp"].active { color: var(--tag-omp); }
 .filter-chip[data-agent="openclaw"].active { color: var(--tag-openclaw); }
 .filter-chip[data-agent="chatgpt"].active { color: var(--tag-chatgpt); }
+.filter-chip[data-agent="amp"].active { color: var(--tag-amp); }
+.filter-chip[data-agent="antigravity-cli"].active { color: var(--tag-antigravity-cli); }
+.filter-chip[data-agent="grok"].active { color: var(--tag-grok); }
+.filter-chip[data-agent="opencode"].active { color: var(--tag-opencode); }
 
 #machine {
   width: 100%;
@@ -232,6 +244,10 @@ button:hover { color: var(--text); }
 .session-agent[data-agent="omp"] { color: var(--tag-omp); }
 .session-agent[data-agent="openclaw"] { color: var(--tag-openclaw); }
 .session-agent[data-agent="chatgpt"] { color: var(--tag-chatgpt); }
+.session-agent[data-agent="amp"] { color: var(--tag-amp); }
+.session-agent[data-agent="antigravity-cli"] { color: var(--tag-antigravity-cli); }
+.session-agent[data-agent="grok"] { color: var(--tag-grok); }
+.session-agent[data-agent="opencode"] { color: var(--tag-opencode); }
 .session-age {
   color: var(--faint);
   font-size: 11px;
