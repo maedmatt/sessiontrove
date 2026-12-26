@@ -18,8 +18,17 @@ Sessiontrove copies the session files of coding-agent harnesses into a private a
 - `src/sessiontrove/mtime.py`: measuring and comparing the archive filesystem time step.
 - `src/sessiontrove/viewer.py`: the web server of the `view` command. It gets its harnesses from `registry.py`.
 - `src/sessiontrove/static/`: the viewer page.
-- `src/sessiontrove/cli.py`: the `sessiontrove` command.
-- `tests/test_<module>.py`: one test file per module (with `_pi_format.py` covered by `tests/test_pi.py`). Shared builders are in `tests/conftest.py`.
+- `src/sessiontrove/turns.py`: turn grouping, turn counting, and `--turns` range parsing shared by `list`, `search`, and `show`.
+- `src/sessiontrove/text_format.py`: control-character sanitization, snippets, CLI command formatting, and strict JSON encoding.
+- `src/sessiontrove/archive_query.py`: archive location resolution, short IDs, ID lookup, filters, and archive freshness checks.
+- `src/sessiontrove/search_engine.py`: query parsing and parallel multi-process search across parsed transcripts.
+- `src/sessiontrove/turn_render.py`: sanitized, bounded rendering of turns, tools, reasoning, images, and attachments.
+- `src/sessiontrove/cmd_archive.py`, `cmd_list.py`, `cmd_search.py`, `cmd_show.py`, `cmd_view.py`: one implementation module per CLI command.
+- `src/sessiontrove/commands.py`: frozen command dataclasses, shared options, and the `tyro` parser.
+- `src/sessiontrove/cli.py`: fast-path entry point (`--version`, `--skill`, overview) and lazy command dispatch.
+- `src/sessiontrove/skill.md`: packaged skill instructions printed by `sessiontrove --skill`.
+- `skills/sessiontrove/SKILL.md`: repository pointer skill for agents.
+- `tests/test_<module>.py`: one test file per module (with `_pi_format.py` covered by `tests/test_pi.py`, `search_engine.py` by `tests/test_cmd_search.py`, and `turn_render.py` by `tests/test_cmd_show.py`). Shared builders are in `tests/conftest.py`.
 
 ## Rules
 
@@ -28,6 +37,6 @@ Sessiontrove copies the session files of coding-agent harnesses into a private a
 - Run `make test` before opening a pull request.
 - The line length limit is 88 columns for code, comments, and docstrings. Code is indented with four spaces.
 - Avoid imports inside functions unless they are strictly necessary, for example to break a circular import.
-- A new harness is a new file in `src/sessiontrove/harnesses/` plus its test file. Do not add harness-specific code to `archive.py`, `registry.py`, `viewer.py`, or `cli.py`.
-- The package has no runtime dependencies. Keep it that way unless the user agrees to add one.
+- A new harness is a new file in `src/sessiontrove/harnesses/` plus its test file. Do not add harness-specific code to `archive.py`, `registry.py`, `viewer.py`, `cli.py`, or the command modules.
+- The only runtime dependency is `tyro`. Keep it that way unless the user agrees to add one.
 - Never read, copy, or commit real conversation archives into this repository. Tests build their inputs under `tmp_path`.

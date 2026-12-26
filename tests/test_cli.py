@@ -386,14 +386,15 @@ def test_closed_pipe_exits_quietly() -> None:
     assert stderr == ""
 
 
-def test_every_command_in_skill_and_help_examples_parses() -> None:
-    """Every ``sessiontrove`` command in skill files and help text is accepted."""
+def test_every_command_in_skill_readme_and_help_examples_parses() -> None:
+    """Every ``sessiontrove`` command in skill, README, and help text is accepted."""
     sources: list[tuple[str, str]] = [
         ("skill.md", read_skill_text()),
         (
             "skills/sessiontrove/SKILL.md",
             (_REPO_ROOT / "skills/sessiontrove/SKILL.md").read_text(encoding="utf-8"),
         ),
+        ("README.md", (_REPO_ROOT / "README.md").read_text(encoding="utf-8")),
         *[(f"help:{name}", text) for name, text in SUBCOMMAND_DESCRIPTIONS.items()],
     ]
     checked = 0
@@ -401,7 +402,7 @@ def test_every_command_in_skill_and_help_examples_parses() -> None:
         for tokens in _extract_cli_invocations(text):
             _assert_valid_invocation(tokens, label)
             checked += 1
-    assert checked >= 12
+    assert checked >= 20
 
 
 def _extract_cli_invocations(text: str) -> list[list[str]]:
@@ -409,7 +410,9 @@ def _extract_cli_invocations(text: str) -> list[list[str]]:
     invocations: list[list[str]] = []
     for raw_line in text.splitlines():
         stripped = raw_line.strip()
-        if stripped.startswith("sessiontrove"):
+        if stripped.startswith("sessiontrove") and not stripped.startswith(
+            "sessiontrove:"
+        ):
             invocations.append(shlex.split(stripped))
             continue
         for match in re.finditer(r"`(sessiontrove(?:\s+[^`]+)?)`", raw_line):

@@ -2,10 +2,20 @@
 
 Sessiontrove copies local coding-agent conversations into one private archive. It keeps each agent's raw format, updates changed files, never deletes an archived file when the original disappears, and keeps the previous archived copy under `.previous` whenever a replacement file is shorter or a SQLite snapshot loses a table or row.
 
-It does not upload or normalize conversations. A built-in viewer lets you read the archive in the browser.
+It does not upload or normalize conversations. You can search and read the archive from the shell, or browse it locally in the built-in web viewer.
 
 >[!IMPORTANT] 
 >**For now, its purpose is simple**: preserve your own conversations as source data you could later use to fine-tune future agents on how you work.
+
+## Archive location
+
+Every command reads or writes the same archive location, resolved in order:
+
+1. `--archive PATH` on the command line
+2. `SESSIONTROVE_ARCHIVE` in the environment
+3. `~/.sessiontrove` by default
+
+If the archive directory does not exist yet, reading commands report the missing path and tell you to run `sessiontrove archive`.
 
 ## Archive
 
@@ -18,19 +28,60 @@ uv tool install git+https://github.com/maedmatt/sessiontrove
 Then run it:
 
 ```bash
-sessiontrove archive ~/Backups/agent-sessions --machine macbookpro-m4
+sessiontrove archive --archive ~/Backups/agent-sessions --machine macbookpro-m4
+```
+
+Or use the default `~/.sessiontrove` archive directly:
+
+```bash
+sessiontrove archive
 ```
 
 The machine name creates a stable top-level directory, such as `agent-sessions/macbookpro-m4`, so several computers can share one archive. Use the same name on every run; without `--machine`, the hostname is used. Missing agents are skipped automatically. Archive directories use mode `0700`, and copied files use `0600`.
 
-`--dry-run` counts the files a run would copy and writes nothing. `--harness codex` archives one agent only and can be repeated. A file that cannot be read is reported on stderr and the run continues with the rest; the exit code is then `1`.
+`--dry-run` counts the files a run would copy and writes nothing. `--harness codex` archives one agent only and can be repeated. `--json` prints the report as JSON. A file that cannot be read is reported on stderr and the run continues with the rest; the exit code is then `1`.
 
 `uv tool upgrade sessiontrove` updates an installed copy. From a clone of this repository, `uv run sessiontrove ...` runs it without installing, and `uv tool install --reinstall .` installs your local changes.
+
+## Search and read from the shell
+
+Run `sessiontrove` with no arguments for a short command overview, or `sessiontrove <command> --help` for full options.
+
+```bash
+sessiontrove list --limit 10
+sessiontrove search "rate limit" --project . --since 30d
+sessiontrove show a1b2c3d4 --turns 12-15
+sessiontrove show a1b2c3d4 --turns 12-15 --tools
+```
+
+- `list` shows recent sessions newest first with their short id, date, agent, turn count, and working directory.
+- `search TEXT` matches messages case-insensitively when every word appears in any order (put double quotes around a phrase). Pass `--tools` to also search tool calls and tool output.
+- `list` and `search` share the same filters: `--agent NAME` (repeatable), `--project TEXT` (working directory substring, `.`, or relative/absolute path), `--since` (`7d`, `24h`, or `2026-12-01`), and `--limit N` (`0` for no limit).
+- `show ID` prints the conversation for a short id (the last 8 characters of the agent's session id, longer when ambiguous), full native id, or unique substring. Turns start at each user message and are numbered from 1 in file order (records before the first user message are turn 0). Output stops at `--max-chars` (default `20000`, `0` for all) at a turn or message boundary and prints the exact continuation command. Tool inputs and outputs are cut to 1000 characters unless `--full`, reasoning is omitted unless `--reasoning`, and images or attachments are named without printing binary data.
+- Add `--json` on `archive`, `list`, `search`, or `show` for structured JSON including the `next` command.
+- Reading commands print a one-line note on stderr when the archive is older than a day, pointing to `sessiontrove archive`.
+
+## Use it from an agent
+
+Sessiontrove ships its agent skill inside the CLI so instructions always match the installed version:
+
+```bash
+sessiontrove --skill
+```
+
+To expose the skill to coding agents that discover skills from disk, copy or symlink [`skills/sessiontrove/SKILL.md`](skills/sessiontrove/SKILL.md) into your skills directory:
+
+```bash
+mkdir -p ~/.agents/skills/sessiontrove
+cp skills/sessiontrove/SKILL.md ~/.agents/skills/sessiontrove/SKILL.md
+```
+
+For Claude Code, place the same file at `~/.claude/skills/sessiontrove/SKILL.md`. The pointer file checks that `sessiontrove` is installed and tells the agent to run `sessiontrove --skill`.
 
 ## View
 
 ```bash
-sessiontrove view ~/Backups/agent-sessions
+sessiontrove view --archive ~/Backups/agent-sessions
 ```
 
 This starts a read-only server on `127.0.0.1` with an automatic port and opens
@@ -54,7 +105,7 @@ at the directory containing `conversations-000.json`, its parent, or an archive
 root containing `chatGPT/<export-date>`:
 
 ```bash
-sessiontrove view ~/Downloads/chatgpt-export
+sessiontrove view --archive ~/Downloads/chatgpt-export
 ```
 
 Images present in the export are shown in the conversation. Audio files get a
