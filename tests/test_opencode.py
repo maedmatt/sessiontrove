@@ -494,14 +494,18 @@ def test_parse_database_maps_messages_tools_errors_and_unknowns(tmp_path: Path) 
     assert parent_ids == expected_parents
 
 
-def test_damaged_database_is_skipped_or_raises_oserror(tmp_path: Path) -> None:
-    """Damaged or missing databases yield nothing on listing and raise ``OSError``."""
-    store = tmp_path / "mac/opencode"
+def test_damaged_database_raises_oserror_and_warns_during_scan(tmp_path: Path) -> None:
+    """Damaged databases report failures instead of looking like an empty store."""
+    root = tmp_path / "archive"
+    store = root / "mac/opencode"
     store.mkdir(parents=True)
     bad_db = store / "opencode.db"
     bad_db.write_text("not a sqlite database", encoding="utf-8")
 
-    assert list(HARNESS.find_sessions(store)) == []
+    with pytest.raises(OSError, match="cannot read"):
+        list(HARNESS.find_sessions(store))
+    with pytest.warns(UserWarning, match="cannot list the sessions of opencode"):
+        assert scan_archive(root, (HARNESS,)) == []
 
     with pytest.raises(OSError):
         HARNESS.parse(Session(path=bad_db, key="ses_1"))
@@ -585,3 +589,48 @@ def test_starter_matches_transcript_for_synthetic_and_image_only_turns(
     assert (img.author, img.sender) == ("user", None)
     assert (img_user.author, img_user.sender) == ("user", None)
     assert img.preview == "[from peer] later"
+
+
+def test_find_and_parse_read_older_schema_without_time_updated(tmp_path: Path) -> None:
+    """An OpenCode database missing ``time_updated`` selects NULL and stays readable."""
+    store = tmp_path / "mac/opencode"
+    db_path = store / "opencode.db"
+    db_path.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(db_path)) as connection:
+        connection.execute(
+            "CREATE TABLE session ("
+            "id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, "
+            "title TEXT, time_created INTEGER)"
+        )
+        connection.execute(
+            "CREATE TABLE message ("
+            "id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)"
+        )
+        connection.execute(
+            "CREATE TABLE part ("
+            "id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, "
+            "time_created INTEGER, data TEXT)"
+        )
+        connection.execute(
+            "INSERT INTO session VALUES "
+            "('ses_old', NULL, '/work', 'Old schema', 1768595799000)"
+        )
+        connection.execute(
+            "INSERT INTO message VALUES "
+            "('m1', 'ses_old', 1768595799100, '{\"role\":\"user\"}')"
+        )
+        connection.execute(
+            "INSERT INTO part VALUES ('p1', 'm1', 'ses_old', 1768595799101, "
+            '\'{"type":"text","text":"hello old"}\')'
+        )
+        connection.commit()
+
+    [session] = list(HARNESS.find_sessions(store))
+    assert session.session_id == "ses_old"
+    assert session.title == "Old schema"
+    assert session.preview == "hello old"
+    assert session.updated is None
+
+    parsed = HARNESS.parse(session)
+    assert parsed.session_id == "ses_old"
+    assert len(parsed.records) == 1

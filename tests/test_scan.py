@@ -102,3 +102,31 @@ def test_scan_archive_skips_symlinked_session_files(tmp_path: Path) -> None:
     found = scan_archive(root, (_NotesHarness(),))
 
     assert [session.id for session in found] == ["mac/notes/real.txt"]
+
+
+def test_scan_archive_isolates_a_failing_store_dir_within_same_harness(
+    tmp_path: Path,
+) -> None:
+    """One failing machine store does not hide healthy stores of the same harness."""
+
+    class _PartialBrokenHarness(Harness):
+        name = "notes"
+
+        def sources(self, host: Host) -> Sequence[Source]:
+            return ()
+
+        def find_sessions(self, store_dir: Path) -> Iterator[Session]:
+            if store_dir.parent.name == "alpha":
+                raise OSError("corrupt store")
+            for path in sorted(store_dir.glob("*.txt")):
+                yield Session(path=path, name=path.stem)
+
+    root = tmp_path / "archive"
+    (root / "alpha/notes").mkdir(parents=True)
+    (root / "beta/notes").mkdir(parents=True)
+    (root / "beta/notes/ok.txt").write_text("hi", encoding="utf-8")
+
+    with pytest.warns(UserWarning, match="cannot list the sessions of notes"):
+        found = scan_archive(root, (_PartialBrokenHarness(),))
+
+    assert [session.id for session in found] == ["beta/notes/ok.txt"]

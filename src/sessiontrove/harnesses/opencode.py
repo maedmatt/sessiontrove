@@ -79,13 +79,16 @@ class OpenCode(Harness):
             return iter(())
         try:
             with open_sqlite_readonly(db_path) as connection:
-                rows = connection.execute(
-                    "SELECT id, parent_id, directory, title, time_created, "
-                    "time_updated FROM session"
-                ).fetchall()
+                columns = _select_columns(
+                    connection,
+                    "session",
+                    "id",
+                    ("parent_id", "directory", "title", "time_created", "time_updated"),
+                )
+                rows = connection.execute(f"SELECT {columns} FROM session").fetchall()
                 previews = _read_previews(connection)
-        except OSError, sqlite3.Error:
-            return iter(())
+        except sqlite3.Error as error:
+            raise OSError(f"cannot read {db_path}: {error}") from error
         return iter_sessions(rows, lambda row: _summarize_row(db_path, row, previews))
 
     def parse(self, session: Session) -> Transcript:
@@ -93,9 +96,14 @@ class OpenCode(Harness):
             raise OSError(f"cannot read {session.path}")
         try:
             with open_sqlite_readonly(session.path) as connection:
+                columns = _select_columns(
+                    connection,
+                    "session",
+                    "id",
+                    ("directory", "title", "time_created"),
+                )
                 row = connection.execute(
-                    "SELECT id, directory, title, time_created "
-                    "FROM session WHERE id = ?",
+                    f"SELECT {columns} FROM session WHERE id = ?",
                     (session.key,),
                 ).fetchone()
                 if row is None:
@@ -144,6 +152,25 @@ class OpenCode(Harness):
             started=timestamp_from_epoch(time_created, milliseconds=True),
             cwd=non_empty_str(directory),
         )
+
+
+def _select_columns(
+    connection: sqlite3.Connection,
+    table: str,
+    required: str,
+    optional: Sequence[str],
+) -> str:
+    """Return a SELECT column list using NULL for optional columns absent in table."""
+    existing = {
+        str(row[1])
+        for row in connection.execute(f"PRAGMA table_info({table})").fetchall()
+        if len(row) > 1
+    }
+    if not existing:
+        return ", ".join((required, *optional))
+    return ", ".join(
+        (required, *(column if column in existing else "NULL" for column in optional))
+    )
 
 
 def _summarize_row(
