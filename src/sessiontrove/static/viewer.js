@@ -433,6 +433,7 @@ function renderMeta(session) {
   if (cost) add("cost", "$" + cost.toFixed(2));
   if (summaryInfo && summaryInfo.machine) add("machine", summaryInfo.machine);
   add("session", session.meta.session_id, session.id);
+  add("note", session.meta.note);
 }
 
 /* Conversation */

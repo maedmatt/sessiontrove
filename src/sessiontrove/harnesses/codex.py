@@ -57,10 +57,8 @@ from sessiontrove.records import (
 # uncompressed file as a prefix.
 _ROLLOUT_PATTERNS = ("*.jsonl", "*.jsonl.zst")
 _ROLLOUT_SUFFIXES = (".jsonl", ".jsonl.zst")
-_OLDER_COPY_RECORD = CustomRecord(
-    header=RecordHeader(id="older-copy"),
-    custom_type="older copy",
-    raw="The newest archived copy of this session is damaged. This is the other copy.",
+_OLDER_COPY_NOTE = (
+    "The newest archived copy of this session is damaged. This is the other copy."
 )
 _ROLLOUT_DIRS = ("sessions", "archived_sessions")
 _SKIPPED_EVENTS = frozenset(
@@ -132,20 +130,21 @@ class Codex(Harness):
         is_older = sibling is not None and _rank_copy(sibling) > _rank_copy(
             session.path
         )
-        first_records: list[Record] = [_OLDER_COPY_RECORD] if is_older else []
+        note = session.note or (_OLDER_COPY_NOTE if is_older else None)
         try:
-            return self._parse_rollout(session, session.path, first_records)
+            return self._parse_rollout(session, session.path, note)
         except OSError:
             if sibling is None or not _is_same_session(sibling, session):
                 raise
-            return self._parse_rollout(session, sibling, [_OLDER_COPY_RECORD])
+            return self._parse_rollout(session, sibling, _OLDER_COPY_NOTE)
 
     # Private methods.
 
     def _parse_rollout(
-        self, session: Session, path: Path, records: list[Record]
+        self, session: Session, path: Path, note: str | None
     ) -> Transcript:
-        """Return the transcript in ``path``, after the given first records."""
+        """Return the transcript in ``path``, carrying any reader ``note``."""
+        records: list[Record] = []
         session_id: str | None = None
         started: str | None = None
         cwd: str | None = None
@@ -192,6 +191,7 @@ class Codex(Harness):
             title=session.title or _title_for_session(session, session_id),
             started=started,
             cwd=cwd,
+            note=note,
         )
 
 
@@ -235,11 +235,14 @@ def _is_same_session(sibling: Path, session: Session) -> bool:
 
 def _summarize_group(paths: Sequence[Path], titles: dict[str, str]) -> Session | None:
     """Return the session row of the first readable rollout in ``paths``."""
-    for path in paths:
+    for index, path in enumerate(paths):
         try:
-            return _summarize(path, titles)
+            session = _summarize(path, titles)
         except READER_ERRORS:
             continue
+        if session is None:
+            return None
+        return replace(session, note=_OLDER_COPY_NOTE) if index > 0 else session
     return None
 
 

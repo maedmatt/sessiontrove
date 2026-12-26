@@ -135,6 +135,7 @@ _SESSION_FIELDS = (
     ("sender", _clean_opt_str),
     ("cwd", _clean_opt_str),
     ("parent_session", _clean_opt_str),
+    ("note", _clean_opt_str),
 )
 _TEXT_FIELDS = (("text", _clean_opt_str),)
 _TOOL_CALL_FIELDS = (("name", _clean_opt_str), ("arguments", _clean_nested))
@@ -175,6 +176,7 @@ _TRANSCRIPT_FIELDS = (
     ("started", _clean_timestamp),
     ("cwd", _clean_opt_str),
     ("current_node", _clean_opt_str),
+    ("note", _clean_opt_str),
 )
 
 
@@ -225,6 +227,9 @@ class Session:
 
     parent_session: str | None = None
     """Parent session id or file stem when forked from another session."""
+
+    note: str | None = None
+    """Reader warning about this session, such as falling back to an older copy."""
 
     def __post_init__(self) -> None:
         _set_normalized(self, _SESSION_FIELDS)
@@ -449,6 +454,9 @@ class Transcript:
 
     current_node: str | None = None
     """Record id of the active branch tip, when the format tracks one."""
+
+    note: str | None = None
+    """Reader warning or notice about this transcript, if any."""
 
     def __post_init__(self) -> None:
         _set_normalized(self, _TRANSCRIPT_FIELDS)

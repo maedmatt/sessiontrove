@@ -533,7 +533,7 @@ def test_rollout_without_a_header_falls_back_to_its_sibling(
 
 
 def test_rollout_with_a_truncated_tail_is_read_from_its_sibling(tmp_path: Path) -> None:
-    """The other copy is shown, and a first record says so."""
+    """The other copy is shown, and the transcript note says so without turn 0."""
     path = tmp_path / "codex/sessions/rollout.jsonl"
     lines = [META, *(user_message(f"message {number}") for number in range(5_000))]
     write_lines(path, lines)
@@ -543,26 +543,32 @@ def test_rollout_with_a_truncated_tail_is_read_from_its_sibling(tmp_path: Path) 
     compressed.write_bytes(compressed.read_bytes()[:-2])
     [session] = HARNESS.find_sessions(tmp_path / "codex")
     assert session.path == compressed
+    assert session.note is None
 
-    records = HARNESS.parse(session).records
+    parsed = HARNESS.parse(session)
 
-    assert len(records) == 5_001
-    assert isinstance(records[0], CustomRecord)
-    assert records[0].custom_type == "older copy"
+    assert len(parsed.records) == 5_000
+    assert isinstance(parsed.records[0], UserRecord)
+    assert parsed.note is not None
+    assert "damaged" in parsed.note
 
 
 def test_older_copy_chosen_while_listing_says_so(tmp_path: Path) -> None:
-    """The notice also appears when the newer copy has no readable header."""
+    """The notice is carried on both Session and Transcript when listing falls back."""
     path = tmp_path / "codex/sessions/rollout.jsonl"
     write_lines(path, [META, user_message("readable copy")])
     os.utime(path, (1_000, 1_000))
     write_compressed_lines(path.with_name("rollout.jsonl.zst"), [])
     [session] = HARNESS.find_sessions(tmp_path / "codex")
 
-    first = HARNESS.parse(session).records[0]
+    assert session.note is not None
+    assert "damaged" in session.note
 
-    assert isinstance(first, CustomRecord)
-    assert first.custom_type == "older copy"
+    parsed = HARNESS.parse(session)
+
+    assert parsed.note == session.note
+    assert len(parsed.records) == 1
+    assert isinstance(parsed.records[0], UserRecord)
 
 
 def test_sibling_of_another_session_is_not_shown(tmp_path: Path) -> None:

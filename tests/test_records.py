@@ -317,3 +317,13 @@ def test_records_and_sessions_normalize_non_strings_timestamps_and_surrogates() 
         parts=(TextPart(text="reply"),),
     )
     assert "parentTurn" not in to_json(grouped_record)
+    noted_session = Session(
+        path=Path("/archive/a.jsonl"),
+        id="mac/codex/a.jsonl",
+        agent="codex",
+        machine="mac",
+        note="older copy",
+    )
+    assert to_json(noted_session)["note"] == "older copy"
+    noted_transcript = Transcript(agent="codex", note="older copy")
+    assert to_json(noted_transcript)["meta"]["note"] == "older copy"
