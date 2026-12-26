@@ -37,6 +37,9 @@ class ArchiveReport:
     num_copied: dict[str, int] = field(default_factory=dict)
     """Number of files copied per harness that has session data on this machine."""
 
+    num_previous_kept: dict[str, int] = field(default_factory=dict)
+    """Number of previous archived copies kept per harness."""
+
     failures: list[Failure] = field(default_factory=list)
     """Files and harnesses that were skipped because of an error."""
 
@@ -84,15 +87,16 @@ def archive(
 
     for name, source in present:
         report.num_copied.setdefault(name, 0)
+        report.num_previous_kept.setdefault(name, 0)
 
         def record_failure(error: OSError, name: str = name) -> None:
             report.failures.append(_to_failure(name, error))
 
         for path, relative in list_source_files(source, record_failure):
             try:
-                report.num_copied[name] += writer.copy(
-                    path, name, relative, source.kind
-                )
+                outcome = writer.copy(path, name, relative, source.kind)
+                report.num_copied[name] += outcome.copied
+                report.num_previous_kept[name] += outcome.kept_previous
             except (OSError, sqlite3.Error) as error:
                 # A harness may delete a file after it was listed. That file
                 # is no longer part of the sessions, so it is not a failure.

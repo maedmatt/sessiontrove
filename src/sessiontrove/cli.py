@@ -120,7 +120,12 @@ def print_report(report: ArchiveReport, *, dry_run: bool) -> int:
     print(f"archive: {report.machine_dir}")
     outcome = "files to update" if dry_run else "files updated"
     for name, count in sorted(report.num_copied.items()):
-        print(f"{name}: {count} {outcome}")
+        kept = report.num_previous_kept.get(name, 0)
+        line = f"{name}: {count} {outcome}"
+        if kept:
+            noun = "previous version" if kept == 1 else "previous versions"
+            line = f"{line}, {kept} {noun} kept"
+        print(line)
     return 1 if report.failures else 0
 
 

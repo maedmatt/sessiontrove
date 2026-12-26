@@ -12,6 +12,7 @@ import pytest
 
 from sessiontrove.archive import archive
 from sessiontrove.harness import Harness, Source
+from sessiontrove.sqlite_snapshot import has_sqlite_data_loss
 
 
 def _write_rollback_database(path: Path) -> None:
@@ -52,7 +53,9 @@ def test_sqlite_source_is_copied_with_its_write_ahead_log(
 
         writer.execute("insert into steps values ('second')")
         writer.commit()
-        assert archive(destination, machine, harnesses).num_copied == {"agent": 1}
+        report = archive(destination, machine, harnesses)
+        assert report.num_copied == {"agent": 1}
+        assert report.num_previous_kept == {"agent": 0}
         with closing(sqlite3.connect(copied)) as reader:
             assert reader.execute("select count(*) from steps").fetchone() == (2,)
 
@@ -169,3 +172,209 @@ def test_file_that_is_not_a_database_is_reported_without_touching_its_directory(
         "empty.db-wal",
     }
     assert list_files(destination / machine / "agent") == {"store/empty.db"}
+
+
+def test_sqlite_dropped_table_keeps_previous_version(
+    tmp_path: Path,
+    machine: str,
+    list_files: Callable[[Path], set[str]],
+    make_harness: Callable[..., Harness],
+) -> None:
+    """A snapshot missing a table moves the archived snapshot to ``.previous``."""
+    store = tmp_path / "store"
+    store.mkdir()
+    database = store / "conversation.db"
+    with closing(sqlite3.connect(database)) as writer:
+        writer.execute("create table sessions (id text primary key)")
+        writer.execute("create table messages (id text primary key)")
+        writer.execute("insert into sessions values ('s1')")
+        writer.commit()
+    harnesses = (make_harness("agent", _sqlite_source(store)),)
+    destination = tmp_path / "archive"
+    archive(destination, machine, harnesses)
+
+    with closing(sqlite3.connect(database)) as writer:
+        writer.execute("drop table messages")
+        writer.commit()
+    report = archive(destination, machine, harnesses)
+
+    assert report.num_copied == {"agent": 1}
+    assert report.num_previous_kept == {"agent": 1}
+    previous_files = list_files(destination / machine / "agent/.previous/store")
+    assert len(previous_files) == 1
+
+
+def test_sqlite_deleted_row_without_primary_key_keeps_previous_version(
+    tmp_path: Path,
+    machine: str,
+    make_harness: Callable[..., Harness],
+) -> None:
+    """A table without a declared primary key uses rowid to detect deleted rows."""
+    store = tmp_path / "store"
+    store.mkdir()
+    database = store / "conversation.db"
+    with closing(sqlite3.connect(database)) as writer:
+        writer.execute("create table steps (text)")
+        writer.execute("insert into steps values ('first')")
+        writer.execute("insert into steps values ('second')")
+        writer.commit()
+    harnesses = (make_harness("agent", _sqlite_source(store)),)
+    destination = tmp_path / "archive"
+    archive(destination, machine, harnesses)
+
+    with closing(sqlite3.connect(database)) as writer:
+        writer.execute("delete from steps where text = 'first'")
+        writer.commit()
+    report = archive(destination, machine, harnesses)
+
+    assert report.num_copied == {"agent": 1}
+    assert report.num_previous_kept == {"agent": 1}
+
+
+def test_sqlite_deleted_row_with_reused_rowid_keeps_previous_version(
+    tmp_path: Path,
+    machine: str,
+    make_harness: Callable[..., Harness],
+) -> None:
+    """A deleted row is detected by its declared primary key even if rowid is reused."""
+    store = tmp_path / "store"
+    store.mkdir()
+    database = store / "conversation.db"
+    with closing(sqlite3.connect(database)) as writer:
+        writer.execute("create table sessions (id text primary key, body text)")
+        writer.execute("insert into sessions values ('old-session', 'first')")
+        writer.commit()
+        assert writer.execute("select rowid from sessions").fetchall() == [(1,)]
+    harnesses = (make_harness("agent", _sqlite_source(store)),)
+    destination = tmp_path / "archive"
+    archive(destination, machine, harnesses)
+
+    with closing(sqlite3.connect(database)) as writer:
+        writer.execute("delete from sessions where id = 'old-session'")
+        writer.execute("insert into sessions values ('new-session', 'second')")
+        writer.commit()
+        # SQLite reuses rowid 1 after the only row is deleted.
+        assert writer.execute("select rowid from sessions").fetchall() == [(1,)]
+    report = archive(destination, machine, harnesses)
+
+    assert report.num_copied == {"agent": 1}
+    assert report.num_previous_kept == {"agent": 1}
+
+
+def test_sqlite_composite_primary_key_deletion_is_detected(tmp_path: Path) -> None:
+    """A missing key in a composite ``WITHOUT ROWID`` primary key counts as loss."""
+    archived = tmp_path / "archived.db"
+    candidate = tmp_path / "candidate.db"
+    for path in (archived, candidate):
+        with closing(sqlite3.connect(path)) as connection:
+            connection.execute(
+                "create table parts (sid text, seq int, body text, "
+                "primary key (sid, seq)) without rowid"
+            )
+            connection.execute("insert into parts values ('s1', 1, 'a')")
+            connection.execute("insert into parts values ('s1', 2, 'b')")
+            connection.commit()
+
+    assert not has_sqlite_data_loss(archived, candidate)
+
+    with closing(sqlite3.connect(candidate)) as connection:
+        connection.execute("delete from parts where sid = 's1' and seq = 2")
+        connection.commit()
+
+    assert has_sqlite_data_loss(archived, candidate)
+
+
+def test_sqlite_virtual_and_shadow_table_deletions_do_not_keep_previous_version(
+    tmp_path: Path,
+    machine: str,
+    make_harness: Callable[..., Harness],
+) -> None:
+    """Rows dropped from virtual FTS tables and their shadow tables are ignored."""
+    store = tmp_path / "store"
+    store.mkdir()
+    database = store / "conversation.db"
+    with closing(sqlite3.connect(database)) as writer:
+        writer.execute("create table messages (id integer primary key, body text)")
+        writer.execute("create virtual table messages_fts using fts5(body)")
+        writer.execute("insert into messages values (1, 'hello world')")
+        writer.execute("insert into messages_fts values ('hello world')")
+        writer.commit()
+    harnesses = (make_harness("agent", _sqlite_source(store)),)
+    destination = tmp_path / "archive"
+    archive(destination, machine, harnesses)
+
+    with closing(sqlite3.connect(database)) as writer:
+        writer.execute("delete from messages_fts")
+        writer.execute("insert into messages values (2, 'second message')")
+        writer.commit()
+    report = archive(destination, machine, harnesses)
+
+    assert report.num_copied == {"agent": 1}
+    assert report.num_previous_kept == {"agent": 0}
+    assert not (destination / machine / "agent/.previous").exists()
+
+
+def test_sqlite_damaged_archived_copy_is_kept_when_comparison_fails(
+    tmp_path: Path,
+    machine: str,
+    list_files: Callable[[Path], set[str]],
+    make_harness: Callable[..., Harness],
+) -> None:
+    """When comparing against a damaged archived database fails, it is kept."""
+    store = tmp_path / "store"
+    store.mkdir()
+    database = store / "conversation.db"
+    _write_rollback_database(database)
+    harnesses = (make_harness("agent", _sqlite_source(store)),)
+    destination = tmp_path / "archive"
+    archive(destination, machine, harnesses)
+
+    archived_db = destination / machine / "agent/store/conversation.db"
+    archived_db.write_bytes(b"corrupted bytes")
+    with closing(sqlite3.connect(database)) as writer:
+        writer.execute("insert into steps values ('second')")
+        writer.commit()
+    report = archive(destination, machine, harnesses)
+
+    assert report.num_copied == {"agent": 1}
+    assert report.num_previous_kept == {"agent": 1}
+    previous_dir = destination / machine / "agent/.previous/store"
+    previous_names = list_files(previous_dir)
+    assert len(previous_names) == 1
+    kept_name = next(iter(previous_names))
+    assert (previous_dir / kept_name).read_bytes() == b"corrupted bytes"
+    with closing(sqlite3.connect(archived_db)) as reader:
+        assert reader.execute("select count(*) from steps").fetchone() == (2,)
+
+
+def test_sqlite_comparison_uses_temporary_copy_never_source(
+    tmp_path: Path,
+    machine: str,
+    monkeypatch: pytest.MonkeyPatch,
+    make_harness: Callable[..., Harness],
+) -> None:
+    """Data-loss comparison receives the temporary snapshot, never the source file."""
+    store = tmp_path / "store"
+    store.mkdir()
+    database = store / "conversation.db"
+    _write_rollback_database(database)
+    harnesses = (make_harness("agent", _sqlite_source(store)),)
+    destination = tmp_path / "archive"
+    archive(destination, machine, harnesses)
+
+    seen_candidates: list[Path] = []
+    original = has_sqlite_data_loss
+
+    def spy(archived: Path, candidate: Path) -> bool:
+        seen_candidates.append(candidate)
+        return original(archived, candidate)
+
+    monkeypatch.setattr("sessiontrove.file_copy.has_sqlite_data_loss", spy)
+    with closing(sqlite3.connect(database)) as writer:
+        writer.execute("insert into steps values ('second')")
+        writer.commit()
+    archive(destination, machine, harnesses)
+
+    assert len(seen_candidates) == 1
+    assert seen_candidates[0] != database
+    assert seen_candidates[0].parent == destination / machine / "agent/store"

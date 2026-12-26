@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import stat
@@ -9,12 +10,15 @@ import tempfile
 import time
 from collections.abc import Generator
 from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import BinaryIO, Literal
 
 from sessiontrove.mtime import estimate_mtime_step, is_same_mtime, measure_mtime_step
 from sessiontrove.sqlite_snapshot import (
     SQLITE_COMPANION_SUFFIXES,
+    has_sqlite_data_loss,
     read_sqlite_mtime,
     snapshot_sqlite,
 )
@@ -22,6 +26,20 @@ from sessiontrove.sqlite_snapshot import (
 TEMPORARY_PREFIX = ".sessiontrove-"
 # Age after which a temporary file counts as left behind by a killed run.
 _STALE_TEMPORARY_AGE_S = 3600.0
+_HARDLINK_UNSUPPORTED_ERRNOS = frozenset(
+    {errno.EPERM, errno.EOPNOTSUPP, errno.EXDEV, errno.EMLINK, errno.ENOSYS}
+)
+
+
+@dataclass(frozen=True, slots=True)
+class CopyOutcome:
+    """Result of copying one file into the archive."""
+
+    copied: bool
+    """Whether the file was copied, or would be copied in a dry run."""
+
+    kept_previous: bool = False
+    """Whether the replaced archived copy was moved to ``.previous``."""
 
 
 class ArchiveWriter:
@@ -75,43 +93,75 @@ class ArchiveWriter:
         harness_name: str,
         relative: Path,
         kind: Literal["file", "sqlite"] = "file",
-    ) -> bool:
-        """Copy one file with mode 0600 and return whether a copy was needed.
+    ) -> CopyOutcome:
+        """Copy one file with mode 0600 and return what changed.
 
         The file is written under a temporary name and then renamed, so an
-        interrupted run never leaves a partial file under the final name.
+        interrupted run never leaves a partial file under the final name. When
+        the new copy loses data compared with an existing archived copy, the
+        archived copy is moved under ``.previous`` before being replaced.
         """
         destination = self.machine_dir / harness_name / relative
         if self._is_unchanged(source, destination, kind):
-            return False
+            return CopyOutcome(copied=False)
         if self.dry_run:
-            return True
+            return CopyOutcome(copied=True)
         self._prepare_dir(destination.parent)
+        kept_previous = False
         with temporary_path(destination.parent) as temporary:
             if kind == "sqlite":
                 mtime_ns = snapshot_sqlite(source, temporary, copy_bytes)
             else:
                 mtime_ns = copy_bytes(source, temporary)
             os.utime(temporary, ns=(mtime_ns, mtime_ns))
-            os.replace(temporary, destination)
+            kept_previous = self._install_copy(
+                temporary, destination, harness_name, relative, kind
+            )
         if kind == "sqlite":
             # Log files that an earlier reader of the archived copy left behind
             # belong to the replaced snapshot and would corrupt the new one.
             for suffix in SQLITE_COMPANION_SUFFIXES:
                 destination.with_name(destination.name + suffix).unlink(missing_ok=True)
-        return True
+        return CopyOutcome(copied=True, kept_previous=kept_previous)
 
     # Private methods.
+
+    def _install_copy(
+        self,
+        temporary: Path,
+        destination: Path,
+        harness_name: str,
+        relative: Path,
+        kind: Literal["file", "sqlite"],
+    ) -> bool:
+        """Install ``temporary`` at ``destination``, keeping the old copy on loss."""
+        archived_stat = _existing_file_stat(destination)
+        if archived_stat is None or not _has_data_loss(
+            destination, archived_stat, temporary, kind
+        ):
+            os.replace(temporary, destination)
+            return False
+        previous_dir = self.machine_dir / harness_name / ".previous" / relative.parent
+        self._prepare_dir(previous_dir)
+        base_name = f"{relative.name}.{_format_utc_mtime(archived_stat.st_mtime_ns)}"
+        previous_path, linked = _preserve_existing(destination, previous_dir, base_name)
+        try:
+            os.replace(temporary, destination)
+        except BaseException:
+            if linked:
+                previous_path.unlink(missing_ok=True)
+            else:
+                os.rename(previous_path, destination)
+            raise
+        _ensure_private_file_mode(previous_path)
+        return True
 
     def _is_unchanged(
         self, source: Path, destination: Path, kind: Literal["file", "sqlite"]
     ) -> bool:
         """Return whether the archived copy has the stamp of the source."""
-        try:
-            archived = os.lstat(destination)
-        except FileNotFoundError, NotADirectoryError:
-            return False
-        if not stat.S_ISREG(archived.st_mode):
+        archived = _existing_file_stat(destination)
+        if archived is None:
             return False
         size, mtime_ns = _read_stamp(source, kind)
         if size is not None and size != archived.st_size:
@@ -245,3 +295,80 @@ def _read_stamp(
         return None, read_sqlite_mtime(source)
     status = os.lstat(source)
     return status.st_size, status.st_mtime_ns
+
+
+def _existing_file_stat(path: Path) -> os.stat_result | None:
+    """Return ``lstat`` for ``path`` when it is a regular file, else None."""
+    try:
+        status = os.lstat(path)
+    except FileNotFoundError, NotADirectoryError:
+        return None
+    return status if stat.S_ISREG(status.st_mode) else None
+
+
+def _has_data_loss(
+    archived: Path,
+    archived_stat: os.stat_result,
+    candidate: Path,
+    kind: Literal["file", "sqlite"],
+) -> bool:
+    """Return whether ``candidate`` lost data compared with ``archived``."""
+    if kind == "sqlite":
+        return has_sqlite_data_loss(archived, candidate)
+    try:
+        return os.lstat(candidate).st_size < archived_stat.st_size
+    except OSError:
+        return True
+
+
+def _format_utc_mtime(mtime_ns: int) -> str:
+    """Format a nanosecond timestamp in UTC, such as ``20261226T101500.123456789Z``."""
+    seconds, nanoseconds = divmod(mtime_ns, 1_000_000_000)
+    try:
+        timestamp = datetime.fromtimestamp(seconds, tz=timezone.utc)
+    except OverflowError, OSError, ValueError:
+        return str(mtime_ns)
+    return f"{timestamp:%Y%m%dT%H%M%S}.{nanoseconds:09d}Z"
+
+
+def _preserve_existing(
+    archived: Path, previous_dir: Path, base_name: str
+) -> tuple[Path, bool]:
+    """Keep ``archived`` under ``previous_dir`` without overwriting existing files.
+
+    Returns the kept path and whether it was created as a hard link.
+    """
+    counter = 0
+    while True:
+        name = base_name if counter == 0 else f"{base_name}.{counter}"
+        candidate = previous_dir / name
+        try:
+            os.link(archived, candidate)
+            return candidate, True
+        except FileExistsError:
+            counter += 1
+        except OSError as error:
+            if error.errno not in _HARDLINK_UNSUPPORTED_ERRNOS:
+                raise
+            return _rename_to_unused(archived, previous_dir, base_name), False
+
+
+def _rename_to_unused(archived: Path, previous_dir: Path, base_name: str) -> Path:
+    """Move ``archived`` to an unused name in ``previous_dir`` without hard links."""
+    counter = 0
+    while True:
+        name = base_name if counter == 0 else f"{base_name}.{counter}"
+        candidate = previous_dir / name
+        if not os.path.lexists(candidate):
+            os.rename(archived, candidate)
+            return candidate
+        counter += 1
+
+
+def _ensure_private_file_mode(path: Path) -> None:
+    """Set mode 0600 on ``path`` when supported by the filesystem."""
+    try:
+        if stat.S_IMODE(os.lstat(path).st_mode) != 0o600:
+            os.chmod(path, 0o600)
+    except OSError:
+        pass

@@ -102,3 +102,84 @@ def _leave_write_ahead_mode(snapshot: Path) -> None:
     """
     with closing(sqlite3.connect(snapshot)) as connection:
         connection.execute("pragma journal_mode=delete")
+
+
+def has_sqlite_data_loss(archived: Path, candidate: Path) -> bool:
+    """Return whether ``candidate`` dropped any table or row from ``archived``.
+
+    Virtual, shadow, and internal ``sqlite_*`` tables are ignored. Any error
+    while opening or querying either database counts as data loss, so the
+    archived copy is kept when in doubt.
+    """
+    try:
+        return _check_sqlite_data_loss(archived, candidate)
+    except OSError, sqlite3.Error:
+        return True
+
+
+def _check_sqlite_data_loss(archived: Path, candidate: Path) -> bool:
+    """Compare user tables and primary keys in ``archived`` against ``candidate``."""
+    archived_uri = f"{archived.as_uri()}?mode=ro&immutable=1"
+    candidate_uri = f"{candidate.as_uri()}?mode=ro&immutable=1"
+    with closing(sqlite3.connect(archived_uri, uri=True)) as connection:
+        connection.execute("attach database ? as candidate", (candidate_uri,))
+        archived_tables = _list_user_tables(connection, "main")
+        candidate_tables = _list_user_tables(connection, "candidate")
+        if archived_tables - candidate_tables:
+            return True
+        return any(
+            _has_missing_rows(connection, table) for table in sorted(archived_tables)
+        )
+
+
+def _list_user_tables(connection: sqlite3.Connection, schema: str) -> set[str]:
+    """Return the regular non-internal tables in ``schema``."""
+    rows = connection.execute(f"pragma {schema}.table_list").fetchall()
+    return {
+        name
+        for row_schema, name, table_type, *_ in rows
+        if row_schema == schema
+        and table_type == "table"
+        and not name.startswith("sqlite_")
+    }
+
+
+def _has_missing_rows(connection: sqlite3.Connection, table: str) -> bool:
+    """Return whether ``main.table`` has any key absent from ``candidate.table``."""
+    archived_keys = _key_columns(connection, "main", table)
+    candidate_keys = _key_columns(connection, "candidate", table)
+    if archived_keys != candidate_keys:
+        return True
+    quoted_table = _quote_identifier(table)
+    match = " and ".join(
+        f"cur.{_quote_identifier(col)} is old.{_quote_identifier(col)}"
+        for col in archived_keys
+    )
+    query = (
+        f"select 1 from main.{quoted_table} as old "
+        f"where not exists ("
+        f"select 1 from candidate.{quoted_table} as cur where {match}"
+        f") limit 1"
+    )
+    return connection.execute(query).fetchone() is not None
+
+
+def _key_columns(
+    connection: sqlite3.Connection, schema: str, table: str
+) -> tuple[str, ...]:
+    """Return the primary key columns of ``table``, or its rowid alias."""
+    quoted_table = _quote_identifier(table)
+    rows = connection.execute(f"pragma {schema}.table_xinfo({quoted_table})").fetchall()
+    primary = sorted((row[5], row[1]) for row in rows if row[5] > 0)
+    if primary:
+        return tuple(name for _, name in primary)
+    column_names = {row[1].lower() for row in rows}
+    for alias in ("rowid", "_rowid_", "oid"):
+        if alias not in column_names:
+            return (alias,)
+    raise sqlite3.DatabaseError(f"table {table!r} hides every rowid alias")
+
+
+def _quote_identifier(name: str) -> str:
+    """Quote a SQLite table or column identifier with double quotes."""
+    return '"' + name.replace('"', '""') + '"'
