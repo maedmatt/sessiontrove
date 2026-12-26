@@ -187,3 +187,32 @@ def test_termination_signal_becomes_an_exit(
         assert exit_info.value.code == 128 + signal.SIGTERM
     finally:
         signal.signal(signal.SIGTERM, previous)
+
+
+def test_prints_previous_versions_kept_only_when_nonzero(
+    tmp_path: Path,
+    session_harness: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Kept versions are printed with singular and plural nouns, omitted for zero."""
+    destination = tmp_path / "archive"
+    second = session_harness.with_name("second.jsonl")
+    second.write_text("long second conversation", encoding="utf-8")
+
+    assert main(["archive", str(destination), "--machine", "m"]) == 0
+    assert capsys.readouterr().out == (
+        f"archive: {destination}/m\npi: 2 files updated\n"
+    )
+
+    session_harness.write_text("short", encoding="utf-8")
+    assert main(["archive", str(destination), "--machine", "m"]) == 0
+    assert capsys.readouterr().out == (
+        f"archive: {destination}/m\npi: 1 files updated, 1 previous version kept\n"
+    )
+
+    session_harness.write_text("s", encoding="utf-8")
+    second.write_text("s", encoding="utf-8")
+    assert main(["archive", str(destination), "--machine", "m"]) == 0
+    assert capsys.readouterr().out == (
+        f"archive: {destination}/m\npi: 2 files updated, 2 previous versions kept\n"
+    )

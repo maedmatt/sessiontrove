@@ -21,6 +21,7 @@ from pathlib import Path
 
 from sessiontrove.harness import Harness, Host, Source
 from sessiontrove.harnesses import _pi_format
+from sessiontrove.harnesses._common import TEMPORARY_PATTERNS
 from sessiontrove.harnesses._reading import (
     follow_redirects,
     iter_json_lines,
@@ -29,8 +30,6 @@ from sessiontrove.harnesses._reading import (
     real_dir,
 )
 from sessiontrove.records import Record, Session, Transcript
-
-_TEMPORARY_PATTERNS = ("*.lock", "*.tmp")
 
 # First words of the user message in a session that OpenClaw started by itself.
 _SELF_STARTED_PREFIXES = (
@@ -57,7 +56,7 @@ class OpenClaw(Harness):
             Source(
                 path=agent_dir / "sessions",
                 target=Path("agents") / agent_dir.name / "sessions",
-                exclude_patterns=_TEMPORARY_PATTERNS,
+                exclude_patterns=TEMPORARY_PATTERNS,
             )
             for agent_dir in sorted(agents_dir.iterdir(), key=lambda path: path.name)
             if _has_sessions(agent_dir)
