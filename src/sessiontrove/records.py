@@ -155,6 +155,7 @@ _HEADER_FIELDS = (
     ("id", _clean_str),
     ("parent_id", _clean_opt_str),
     ("timestamp", _clean_timestamp),
+    ("parent_turn", _clean_opt_int),
 )
 _USER_FIELDS = (("sender", _clean_opt_str),)
 _ASSISTANT_FIELDS = (("model", _clean_opt_str), ("cost", _clean_opt_float))
@@ -308,6 +309,7 @@ class RecordHeader:
     id: str
     parent_id: str | None = None
     timestamp: str | None = None
+    parent_turn: int | None = None
 
     def __post_init__(self) -> None:
         _set_normalized(self, _HEADER_FIELDS)
@@ -469,6 +471,7 @@ _WIRE_TAGS: dict[type, tuple[str, str]] = {
     UnknownPart: ("type", "unknown"),
 }
 _SESSION_INTERNAL = frozenset({"path", "key"})
+_HEADER_INTERNAL = frozenset({"parent_turn"})
 _TRANSCRIPT_TOP = frozenset({"id", "agent", "records"})
 
 
@@ -517,7 +520,9 @@ def _fields_to_json(
         if field_value is None:
             continue
         if isinstance(field_value, RecordHeader):
-            result.update(_fields_to_json(field_value, camel=camel))
+            result.update(
+                _fields_to_json(field_value, exclude=_HEADER_INTERNAL, camel=camel)
+            )
             continue
         if item.name == "cost":
             result["usage"] = {"cost": {"total": field_value}}

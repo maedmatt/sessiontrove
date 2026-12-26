@@ -312,3 +312,8 @@ def test_records_and_sessions_normalize_non_strings_timestamps_and_surrogates() 
     assert Transcript(
         agent="pi", started="0001-01-01T00:00:00+01:00", title="a\ud800b"
     ) == Transcript(agent="pi", started=None, title="a\ufffdb")
+    grouped_record = AssistantRecord(
+        header=RecordHeader(id="a1", parent_id="u1", parent_turn=1),
+        parts=(TextPart(text="reply"),),
+    )
+    assert "parentTurn" not in to_json(grouped_record)
