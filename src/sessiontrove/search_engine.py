@@ -94,12 +94,16 @@ class _BatchOutcome:
 
 @dataclass(frozen=True, slots=True)
 class SessionHitGroup:
-    """Displayed hits from one session plus the count and start turn of hidden hits."""
+    """Displayed hits from one session plus the turn numbers of hidden hits."""
 
     item: IndexedSession
     hits: tuple[SearchHit, ...]
-    more_count: int
-    next_turn: int | None
+    hidden_turns: tuple[int, ...] = ()
+
+    @property
+    def more_count(self) -> int:
+        """Return the number of matching turns omitted from this session."""
+        return len(self.hidden_turns)
 
 
 def cap_hits_per_session(
@@ -108,7 +112,7 @@ def cap_hits_per_session(
     limit: int,
     per_session: int = MAX_HITS_PER_SESSION,
 ) -> tuple[SessionHitGroup, ...]:
-    """Keep at most ``per_session`` hits per session and bound total printed hits."""
+    """Keep the newest ``per_session`` hits per session in turn order."""
     grouped = _group_hits_by_session(hits)
     groups: list[SessionHitGroup] = []
     remaining = limit if limit > 0 else None
@@ -116,14 +120,13 @@ def cap_hits_per_session(
         cap = per_session if remaining is None else min(per_session, remaining)
         if cap <= 0:
             break
-        kept = session_hits[:cap]
-        hidden = session_hits[cap:]
+        kept = session_hits[-cap:]
+        hidden = session_hits[:-cap]
         groups.append(
             SessionHitGroup(
                 item=session_hits[0].item,
                 hits=tuple(kept),
-                more_count=len(hidden),
-                next_turn=hidden[0].turn if hidden else None,
+                hidden_turns=tuple(hit.turn for hit in hidden),
             )
         )
         if remaining is not None:

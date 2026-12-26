@@ -552,7 +552,7 @@ def test_search_prefers_whole_words_and_falls_back_to_substrings(
 def test_search_caps_hits_per_session_and_counts_printed_hits_toward_limit(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Each session prints at most 3 hits plus an overflow command."""
+    """Each session prints its 3 newest hits in turn order plus an overflow command."""
     archive = tmp_path / "arc"
     busy_records = [
         _msg(
@@ -592,7 +592,7 @@ def test_search_caps_hits_per_session_and_counts_printed_hits_toward_limit(
         (1_796_896_800.0, 1_796_896_800.0),
     )
 
-    # With limit=5, newer takes 3 (+12 more) and older takes 2 (+1 more).
+    # With limit=5, newer takes its newest 3 (13-15, +12 more) and older takes 2 (2-3).
     assert (
         run_search(
             explicit_archive=archive,
@@ -607,18 +607,20 @@ def test_search_caps_hits_per_session_and_counts_printed_hits_toward_limit(
         == 0
     )
     out = capsys.readouterr().out
+    assert out.index("aaaa1111  t13") < out.index("aaaa1111  t14")
+    assert out.index("aaaa1111  t14") < out.index("aaaa1111  t15")
     assert (
-        f"+12 more in this session: sessiontrove show aaaa1111 --turns 4- "
+        f"+12 more in this session: sessiontrove show aaaa1111 --turns 1-12 "
         f"--match backward --archive {archive}" in out
     )
     assert (
-        f"+1 more in this session: sessiontrove show bbbb2222 --turns 3- "
+        f"+1 more in this session: sessiontrove show bbbb2222 --turns 1 "
         f"--match backward --archive {archive}" in out
     )
     assert "Showing 5 of 18 matches" in out
     assert out.index("aaaa1111") < out.index("bbbb2222")
 
-    # Even with limit=0, one session is still capped at 3 printed hits.
+    # Even with limit=0, one session is still capped at its 3 newest printed hits.
     assert (
         run_search(
             explicit_archive=archive,
@@ -636,15 +638,15 @@ def test_search_caps_hits_per_session_and_counts_printed_hits_toward_limit(
     assert payload["total"] == 18
     assert payload["shown"] == 6
     assert [(m["id"], m["turn"]) for m in payload["matches"]] == [
-        ("aaaa1111", 1),
-        ("aaaa1111", 2),
-        ("aaaa1111", 3),
+        ("aaaa1111", 13),
+        ("aaaa1111", 14),
+        ("aaaa1111", 15),
         ("bbbb2222", 1),
         ("bbbb2222", 2),
         ("bbbb2222", 3),
     ]
     assert payload["matches"][2]["more_in_session"] == 12
-    assert "--turns 4-" in payload["matches"][2]["more_command"]
+    assert "--turns 1-12" in payload["matches"][2]["more_command"]
 
 
 def test_search_prints_message_date_not_session_date_and_omits_when_missing(

@@ -22,11 +22,12 @@ Use `sessiontrove` when the user asks about a past conversation, an earlier desi
    ```sh
    sessiontrove search "rate limit" --project . --since 30d
    ```
-   Each session prints at most 3 hits (newest activity first) plus `+N more in this session` with a `show` command. If nothing matches in messages, `search` checks tool output and reasoning in the same scan and reports their counts.
+   Each session prints its 3 newest matching turns (in turn order) plus `+N more in this session` with a `show` command. If nothing matches in messages, `search` checks tool output and reasoning in the same scan and reports their counts.
 3. Read matching turns or focused windows with `show`:
    ```sh
    sessiontrove show a1b2c3d4 --turns 12 --tools --match apply_patch
    ```
+4. Check for later changes: a decision in one session may be reversed in a later one, so before answering "what did I decide" or "did it matter", search the key term again and read the newest hits.
 
 `show` stops at `--max-chars` (default 20000, 0 for all) and prints a continuation command. Under `--match`, long items print ~600-char windows around matches (close matches joined, omitted chars named); pass `--full` for complete items. Without `--match`, tool text cuts to 1000 chars unless `--full`. Reasoning is hidden unless `--reasoning`.
 

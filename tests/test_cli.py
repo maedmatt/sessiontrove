@@ -86,6 +86,7 @@ def test_skill_flag_prints_bounded_skill_with_front_matter(
     assert text == read_skill_text()
     assert text.startswith("---\nname: sessiontrove\ndescription:")
     assert len(text.splitlines()) <= 90
+    assert "later changes" in text
 
     pointer = (_REPO_ROOT / "skills/sessiontrove/SKILL.md").read_text(encoding="utf-8")
     assert "sessiontrove --skill" in pointer

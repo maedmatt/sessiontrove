@@ -31,6 +31,7 @@ from sessiontrove.session_filters import (
     parse_from_option,
 )
 from sessiontrove.text_format import format_cli_command
+from sessiontrove.turns import TurnRange
 
 
 def run_search(
@@ -271,8 +272,11 @@ def _more_in_session_command(
     explicit_archive: Path | None,
 ) -> str:
     """Build the ``show`` command displaying remaining hits in a capped session."""
-    assert group.next_turn is not None  # Only called when group.more_count > 0.
-    parts = ["show", group.item.short_id, "--turns", f"{group.next_turn}-"]
+    assert group.hidden_turns  # Only called when group.more_count > 0.
+    turns_spec = TurnRange(
+        start=group.hidden_turns[0], end=group.hidden_turns[-1]
+    ).format()
+    parts = ["show", group.item.short_id, "--turns", turns_spec]
     if include_tools:
         parts.append("--tools")
     if include_reasoning:
