@@ -230,3 +230,42 @@ def test_temp_dir_with_foreign_content_is_refused_and_kept(
 
     kept = temp_dir / "kept/only.jsonl"
     assert kept.read_text(encoding="utf-8") == "archived earlier"
+
+
+def test_probe_left_by_a_crash_does_not_stop_later_runs(
+    tmp_path: Path, machine: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The file that a killed run used to measure times is recognized and removed."""
+    machine_dir = tmp_path / "archive" / machine
+    seen: list[str] = []
+
+    def record_name(probe: Path) -> int:
+        seen.append(probe.name)
+        return 1
+
+    monkeypatch.setattr("sessiontrove.file_copy.measure_mtime_step", record_name)
+    ArchiveWriter(machine_dir).close()
+    temp_dir = machine_dir / ".sessiontrove-tmp"
+    temp_dir.mkdir()
+    (temp_dir / seen[0]).touch()
+
+    ArchiveWriter(machine_dir).close()
+
+    assert not temp_dir.exists()
+
+
+def test_refused_temp_dir_is_not_cleaned(
+    tmp_path: Path, machine: str, write: Callable[..., None]
+) -> None:
+    """A refused link or directory loses nothing, not even a matching name."""
+    elsewhere = tmp_path / "elsewhere"
+    write(elsewhere / "notes.txt")
+    write(elsewhere / "copy-20261226")
+    machine_dir = tmp_path / "archive" / machine
+    machine_dir.mkdir(parents=True)
+    (machine_dir / ".sessiontrove-tmp").symlink_to(elsewhere)
+
+    with pytest.raises(OSError, match="is not a real directory"):
+        ArchiveWriter(machine_dir)
+
+    assert sorted(os.listdir(elsewhere)) == ["copy-20261226", "notes.txt"]
