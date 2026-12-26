@@ -654,7 +654,7 @@ function _startsBlock(line) {
 
 function renderMarkdown(text) {
   const root = el("div", "md");
-  const lines = String(text || "").split("\n");
+  const lines = String(text || "").split(/\r\n?|\n/);
   let index = 0;
   while (index < lines.length) {
     const line = lines[index];

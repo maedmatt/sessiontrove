@@ -876,6 +876,9 @@ vm.runInContext(source, sandbox, { timeout: 2000 });
 
 // Indented heading up to three spaces.
 createdNodes = 0;
+const windows = sandbox.renderMarkdown("# Title\r\n~~~ js\r\nx\r\n~~~\r\n");
+assert.deepEqual(windows.children.map((node) => node.tag), ["h3", "pre"]);
+
 const h = sandbox.renderMarkdown("  ## Heading");
 assert.equal(h.children.length, 1);
 assert.equal(h.children[0].tag, "h4");
@@ -982,3 +985,21 @@ for (const session of cyclicSessions) {
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_root_with_dot_dot_after_a_symlink_lists_and_opens_the_same_archive(
+    tmp_path: Path,
+) -> None:
+    """The list and the transcript come from the directory the system resolves."""
+    lines = '{"type":"session","id":"s1"}\n'
+    for name in ("live", "other"):
+        path = tmp_path / name / "archive/mac/pi/sessions" / f"{name}.jsonl"
+        path.parent.mkdir(parents=True)
+        path.write_text(lines, encoding="utf-8")
+    (tmp_path / "live/child").mkdir()
+    (tmp_path / "other/link").symlink_to(tmp_path / "live/child")
+
+    with run_server(tmp_path / "other/link/../archive") as server:
+        [session] = json.loads(get(server, "/api/sessions")[2])
+        assert session["name"] == "live"
+        assert get(server, f"/api/session?id={quote(session['id'])}")[0] == 200

@@ -489,7 +489,8 @@ def _message_file_ids(message: JsonObject) -> Iterator[str]:
         yield from _list_attachments(metadata)
     content = message.get("content")
     if isinstance(content, dict):
-        for part in content.get("parts") or []:
+        parts = content.get("parts")
+        for part in parts if isinstance(parts, list) else []:
             file_id = _part_file_id(part)
             if file_id:
                 yield file_id
