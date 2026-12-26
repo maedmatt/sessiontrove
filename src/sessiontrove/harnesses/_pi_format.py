@@ -7,7 +7,7 @@ form a tree through ``id`` and ``parentId``.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
@@ -123,17 +123,26 @@ def _read_context_texts(record: JsonObject) -> list[tuple[str, str]]:
         return []
     tools = format_tool_definitions(message.get("toolsAdded"))
     sections = message.get("sections")
+    named: list[tuple[str, str]] = []
     if role == "system" and isinstance(sections, dict):
         named = [
             (f"system prompt: {name}", text)
             for name, text in sections.items()
             if isinstance(text, str) and text.strip()
         ]
-        if named:
-            return named + tools
-    name = "system prompt" if role == "system" else f"{role} message"
     texts = extract_block_texts(message.get("content"))
-    return [(name, text) for text in texts] + tools
+    if _covers_content([text for _, text in named], texts):
+        return named + tools
+    name = "system prompt" if role == "system" else f"{role} message"
+    return named + [(name, text) for text in texts] + tools
+
+
+def _covers_content(sections: Iterable[str], texts: Iterable[str]) -> bool:
+    """Return whether ``sections`` hold everything that is in ``texts``."""
+    rest = "\n".join(texts)
+    for section in sorted(sections, key=len, reverse=True):
+        rest = rest.replace(section.strip(), "")
+    return not rest.strip()
 
 
 @dataclass(slots=True)

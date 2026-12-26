@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from collections.abc import Callable, Generator, Iterator, Sequence
 from compression import zstd
 from contextlib import contextmanager
@@ -74,6 +75,8 @@ _ADDED_MESSAGE_RE = re.compile(
 )
 # Fields of a turn that repeat a message, except when Codex saved no message.
 _TURN_FIELD_NAMES = ("developer_instructions", "user_instructions")
+_AGENTS_HEADING_RE = re.compile(r"\s*# AGENTS\.md instructions[^\n]*\n")
+_WRAPPING_TAG_RE = re.compile(r"<([\w-]+)(?:\s[^>]*)?>(.*)</\1>", re.DOTALL)
 _LEADING_TAG_RE = re.compile(r"\s*<([A-Za-z][\w-]{0,60})")
 _ROLLOUT_DIRS = ("sessions", "archived_sessions")
 _SKIPPED_EVENTS = frozenset(
@@ -223,60 +226,127 @@ def _read_newest_copy[T](
         return read(sibling), _OLDER_COPY_NOTE
 
 
+@dataclass(frozen=True, slots=True)
+class _ContextRecord:
+    """The texts of one rollout item that may be context."""
+
+    role: str
+    """Role of a message, or ``meta`` or ``field`` for the other items."""
+    texts: list[tuple[str, str]]
+    timestamp: str | None
+
+
 def _read_context(path: Path) -> tuple[ContextItem, ...]:
     """Return the base instructions and the messages that Codex itself added."""
-    items: list[ContextItem] = []
-    typed: set[str] = set()
+    records: list[_ContextRecord] = []
+    messages: Counter[str] = Counter()
+    items: Counter[str] = Counter()
     with _open_rollout(path) as handle:
         for _, _, record in iter_json_lines(handle):
             payload = record.get("payload") if record is not None else None
             if record is None or not isinstance(payload, dict):
                 continue
             if record.get("type") == "event_msg":
-                typed.update(text.strip() for text in _read_user_texts(payload) or ())
+                is_message = payload.get("type") == "user_message"
+                typed = _read_user_texts(payload) or ()
+                (messages if is_message else items).update(map(_squeeze, typed))
                 continue
-            timestamp = non_empty_str(record.get("timestamp"))
-            texts = _read_context_texts(record.get("type"), payload)
-            items += build_context_items(texts, timestamp)
-    # Codex saves a message of the user a second time, as an event.
-    items = [item for item in items if item.text.strip() not in typed]
-    messages = [item.text for item in items if item.name not in _TURN_FIELD_NAMES]
+            role, texts = _read_context_texts(record.get("type"), payload)
+            if texts:
+                timestamp = non_empty_str(record.get("timestamp"))
+                records.append(_ContextRecord(role, texts, timestamp))
+    # One message can be saved as both kinds of event, so the counts are not added.
+    return _select_added(records, messages | items)
+
+
+def _select_added(
+    records: Sequence[_ContextRecord], typed: Counter[str]
+) -> tuple[ContextItem, ...]:
+    """Drop the messages in ``typed`` and the fields that repeat a message."""
+    kept = [
+        replace(record, texts=_drop_typed(record.texts, typed))
+        if record.role == "user"
+        else record
+        for record in records
+    ]
+    saved = {
+        _unwrap_instructions(text)
+        for record in kept
+        if record.role != "field"
+        for _, text in record.texts
+    }
     return tuple(
         item
-        for item in items
-        if item.name not in _TURN_FIELD_NAMES
-        or not any(item.text.strip() in message for message in messages)
+        for record in kept
+        for item in build_context_items(
+            [
+                (name, text)
+                for name, text in record.texts
+                if record.role != "field" or _unwrap_instructions(text) not in saved
+            ],
+            record.timestamp,
+        )
     )
 
 
-def _read_context_texts(kind: Any, payload: JsonObject) -> list[tuple[str, str]]:
-    """Return ``(name, text)`` for each text that a rollout item adds."""
+def _drop_typed(
+    texts: Sequence[tuple[str, str]], typed: Counter[str]
+) -> list[tuple[str, str]]:
+    """Return the added texts of a user message, using up its events in ``typed``.
+
+    Codex saves what the user typed a second time, as an event that holds either
+    the whole message or its separate blocks.
+    """
+    whole = _squeeze("".join(text for _, text in texts))
+    if typed[whole] > 0:
+        typed[whole] -= 1
+        return []
+    added: list[tuple[str, str]] = []
+    for _, text in texts:
+        key = _squeeze(text)
+        if typed[key] > 0:
+            typed[key] -= 1
+        elif match := _ADDED_MESSAGE_RE.match(text):
+            added.append((match[1] or "AGENTS.md", text))
+    return added
+
+
+def _squeeze(text: str) -> str:
+    """Return ``text`` without whitespace, which differs between the two copies."""
+    return "".join(text.split())
+
+
+def _unwrap_instructions(text: str) -> str:
+    """Return ``text`` without the heading and the tag that Codex puts around it."""
+    body = _AGENTS_HEADING_RE.sub("", text, count=1).strip()
+    match = _WRAPPING_TAG_RE.fullmatch(body)
+    return match[2].strip() if match else body
+
+
+def _read_context_texts(
+    kind: Any, payload: JsonObject
+) -> tuple[str, list[tuple[str, str]]]:
+    """Return the role and the ``(name, text)`` pairs of one rollout item."""
     if kind == "session_meta":
         base = payload.get("base_instructions")
         text = base.get("text") if isinstance(base, dict) else base
         prompt = [("base instructions", text)] if isinstance(text, str) else []
-        return prompt + format_tool_definitions(payload.get("dynamic_tools"))
+        return "meta", prompt + format_tool_definitions(payload.get("dynamic_tools"))
     if kind == "turn_context":
         fields = ((name, payload.get(name)) for name in _TURN_FIELD_NAMES)
-        return [(name, text) for name, text in fields if isinstance(text, str)]
+        return "field", [(name, text) for name, text in fields if isinstance(text, str)]
     role = payload.get("role")
     content = payload.get("content")
     if payload.get("type") != "message" or not isinstance(content, list):
-        return []
+        return "", []
+    if role not in ("developer", "system", "user"):
+        return "", []
     texts = [
         block["text"]
         for block in content
         if isinstance(block, dict) and isinstance(block.get("text"), str)
     ]
-    if role in ("developer", "system"):
-        return [(f"{role}: {_read_tag(text) or 'message'}", text) for text in texts]
-    if role != "user":
-        return []
-    return [
-        (match[1] or "AGENTS.md", text)
-        for text in texts
-        if (match := _ADDED_MESSAGE_RE.match(text))
-    ]
+    return role, [(f"{role}: {_read_tag(text) or 'message'}", text) for text in texts]
 
 
 def _read_tag(text: str) -> str | None:
@@ -324,15 +394,19 @@ def _is_same_session(sibling: Path, session: Session) -> bool:
 
 
 def _summarize_group(paths: Sequence[Path], titles: dict[str, str]) -> Session | None:
-    """Return the session row of the first readable rollout in ``paths``."""
-    for index, path in enumerate(paths):
-        try:
-            session = _summarize(path, titles)
-        except READER_ERRORS:
-            continue
-        if session is None:
-            return None
-        return replace(session, note=_OLDER_COPY_NOTE) if index > 0 else session
+    """Return the session row of the first readable rollout in ``paths``.
+
+    An older copy without unreadable data is preferred to a newer one with it.
+    """
+    for strict in (True, False):
+        for index, path in enumerate(paths):
+            try:
+                session = _summarize(path, titles, strict=strict)
+            except READER_ERRORS:
+                continue
+            if session is None:
+                return None
+            return replace(session, note=_OLDER_COPY_NOTE) if index > 0 else session
     return None
 
 
@@ -362,14 +436,16 @@ def _open_rollout(path: Path) -> Generator[TextIO]:
         raise OSError(f"cannot decompress {path}: {error}") from error
 
 
-def _summarize(path: Path, titles: dict[str, str]) -> Session | None:
+def _summarize(
+    path: Path, titles: dict[str, str], *, strict: bool = False
+) -> Session | None:
     """Return the session row of one rollout, or None for a subagent rollout.
 
     Raises:
       ValueError: The file does not start with a rollout header.
     """
     with _open_rollout(path) as handle:
-        header = next(iter_head_records(handle, 1), None)
+        header = next(iter_head_records(handle, 1, strict=strict), None)
         if header is None:
             raise ValueError(f"{path} has no rollout header")
         if isinstance(header, dict):
@@ -381,7 +457,7 @@ def _summarize(path: Path, titles: dict[str, str]) -> Session | None:
         else:
             header = {}
             payload = {}
-        preview, author, sender = _read_preview(handle)
+        preview, author, sender = _read_preview(handle, strict=strict)
     session_id = non_empty_str(payload.get("id"))
     return Session(
         path=path,
@@ -397,12 +473,14 @@ def _summarize(path: Path, titles: dict[str, str]) -> Session | None:
     )
 
 
-def _read_preview(handle: TextIO) -> tuple[str, Author | None, str | None]:
+def _read_preview(
+    handle: TextIO, *, strict: bool
+) -> tuple[str, Author | None, str | None]:
     """Return ``(preview, author, sender)`` from the first non-system user turns."""
     author: Author | None = None
     sender: str | None = None
     preview = ""
-    for record in iter_head_records(handle):
+    for record in iter_head_records(handle, strict=strict):
         if not isinstance(record, dict) or record.get("type") != "event_msg":
             continue
         texts = _read_user_texts(record.get("payload"))
@@ -433,7 +511,10 @@ def _read_user_texts(payload: Any) -> list[str] | None:
         return None
     if item.get("type") != "UserMessage":
         return None
-    parts = [_convert_part(part) for part in item.get("content") or []]
+    content = item.get("content")
+    if not isinstance(content, list):
+        return []
+    parts = [_convert_part(part) for part in content]
     return [part.text for part in parts if isinstance(part, TextPart) and part.text]
 
 

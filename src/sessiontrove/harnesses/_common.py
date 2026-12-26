@@ -114,11 +114,20 @@ def open_sqlite_readonly(path: Path) -> Generator[sqlite3.Connection]:
         yield connection
 
 
-def parse_json_line(line: str) -> JsonObject | None:
-    """Return the JSON object on ``line``, or None when the line holds none."""
+def parse_json_line(line: str, *, strict: bool = False) -> JsonObject | None:
+    """Return the JSON object on ``line``, or None when the line holds none.
+
+    Raises:
+      ValueError: ``strict`` is set and a number is too long to convert.
+      RecursionError: ``strict`` is set and the data is nested too deeply.
+    """
     try:
         record = json.loads(line)
+    except json.JSONDecodeError:
+        return None
     except ValueError, RecursionError:
+        if strict:
+            raise
         return None
     return record if isinstance(record, dict) else None
 
@@ -128,12 +137,14 @@ def iter_head_records(
     max_records: int = PREVIEW_RECORDS,
     *,
     line_limit: int = LINE_LIMIT,
+    strict: bool = False,
 ) -> Iterator[JsonObject | _OversizedLine | None]:
     """Yield up to ``max_records`` parsed JSONL records from ``handle``.
 
     Blank lines are skipped. A JSON-object line longer than ``line_limit``
     characters is discarded as a whole and yields :data:`OVERSIZED_LINE` once,
     counting as one record. A line that is not a JSON object yields ``None``.
+    ``strict`` is passed to :func:`parse_json_line`.
     """
     seen = 0
     while seen < max_records:
@@ -148,7 +159,7 @@ def iter_head_records(
         if not line:
             continue
         seen += 1
-        yield parse_json_line(line)
+        yield parse_json_line(line, strict=strict)
 
 
 def _drain_line(handle: TextIO, line_limit: int) -> bool:
@@ -197,11 +208,14 @@ def format_json(value: Any) -> str:
     limit = _MAX_INDENT_GROWTH * len(compact) + 1_000
     chunks: list[str] = []
     length = 0
-    for chunk in json.JSONEncoder(indent=2, ensure_ascii=False).iterencode(value):
-        chunks.append(chunk)
-        length += len(chunk)
-        if length > limit:
-            return compact
+    try:
+        for chunk in json.JSONEncoder(indent=2, ensure_ascii=False).iterencode(value):
+            chunks.append(chunk)
+            length += len(chunk)
+            if length > limit:
+                return compact
+    except RecursionError:
+        return compact
     return "".join(chunks)
 
 

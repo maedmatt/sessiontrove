@@ -16,7 +16,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from sessiontrove.authors import build_user_record, classify_text
+from sessiontrove.authors import SYSTEM_ORIGINS, build_user_record
 from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._blocks import (
     convert_content_block,
@@ -208,11 +208,12 @@ def _read_context_texts(record: JsonObject) -> list[tuple[str, str]]:
 def _read_queued_texts(
     record: JsonObject, attachment: JsonObject
 ) -> list[tuple[str, str]]:
-    """Return the texts of a queued message, unless a person or agent wrote it."""
+    """Return the texts of a queued message that Claude Code itself wrote."""
+    kind, _ = _read_queued_origin(record, attachment)
+    if kind not in SYSTEM_ORIGINS:
+        return []
     texts = extract_block_texts(attachment.get("prompt"))
-    kind, sender = _read_queued_origin(record, attachment)
-    author, _ = classify_text("\n".join(texts), origin_kind=kind, origin_sender=sender)
-    return [("notification", text) for text in texts] if author == "system" else []
+    return [("notification", text) for text in texts]
 
 
 def _read_attachment_texts(attachment: JsonObject) -> list[tuple[str, str]]:

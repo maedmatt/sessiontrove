@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable
+from compression import zstd
 from pathlib import Path
 from typing import Any
 
@@ -386,3 +387,157 @@ def test_ambiguous_id_lists_the_candidates(
     assert "aaaa1111" in errors
     assert "bbbb2222" in errors
     assert "Example: sessiontrove context" in errors
+
+
+def _names(entries: list[dict[str, Any]]) -> list[str]:
+    return [entry["name"] for entry in entries]
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"origin": {"kind": "human"}, "prompt": "Caveat: mine"}, []),
+        ({"commandMode": "prompt", "prompt": "<system-reminder>quoted"}, []),
+        (
+            {"commandMode": "task-notification", "prompt": "[from bot] done"},
+            ["notification"],
+        ),
+    ],
+)
+def test_claude_origin_decides_what_a_queued_message_is(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    fields: dict[str, Any],
+    expected: list[str],
+) -> None:
+    """The wording of a queued message does not matter."""
+    record: dict[str, Any] = {"uuid": "u1", "sessionId": "claude-11111111"}
+    record |= {"type": "attachment", "cwd": "/w", "timestamp": STAMP}
+    record["attachment"] = {"type": "queued_command"} | fields
+    first: dict[str, Any] = {
+        "uuid": "u0",
+        "sessionId": "claude-11111111",
+        "type": "user",
+    }
+    first["message"] = {"role": "user", "content": "hello"}
+    path = "claude-code/projects/p/claude-11111111.jsonl"
+    _write(tmp_path, path, first, record)
+    assert _names(_context(capsys, tmp_path, "11111111")["entries"]) == expected
+
+
+def test_codex_keeps_instructions_that_the_user_repeated(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Only the message of the user is dropped, not equal added text."""
+    files = "# AGENTS.md instructions for /w\n\nuse uv"
+    _write_codex_lines(
+        tmp_path,
+        _codex_message("developer", "be brief"),
+        _codex_message("user", files),
+        _codex_message("user", files),
+        _codex_line("event_msg", type="user_message", message=files),
+        _codex_message("user", "be brief"),
+        _codex_line("event_msg", type="user_message", message="be brief"),
+    )
+    entries = _context(capsys, tmp_path, "22222222")["entries"]
+    assert [(entry["name"], entry["times"]) for entry in entries] == [
+        ("developer: message", 1),
+        ("AGENTS.md", 1),
+    ]
+
+
+def test_codex_typed_blocks_are_compared_one_by_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A typed message of several blocks with known tags is not context."""
+    blocks = ["<skill>one</skill>", "<skill>two</skill>"]
+    content = [{"type": "text", "text": text} for text in blocks]
+    item = {"type": "UserMessage", "content": content}
+    _write_codex_lines(
+        tmp_path,
+        _codex_message("user", *blocks),
+        _codex_line("event_msg", type="item_completed", item=item),
+    )
+    assert _context(capsys, tmp_path, "22222222")["entries"] == []
+
+
+def test_codex_turn_field_is_dropped_only_for_an_equal_message(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Part of another instruction is not a repetition, a wrapped copy is."""
+    _write_codex_lines(
+        tmp_path,
+        _codex_message("developer", "Do not run tests"),
+        _codex_message("user", "<user_instructions>use uv</user_instructions>"),
+        _codex_line(
+            "turn_context",
+            developer_instructions="run tests",
+            user_instructions="use uv",
+        ),
+    )
+    entries = _context(capsys, tmp_path, "22222222")["entries"]
+    assert [(entry["name"], entry["versions"]) for entry in entries] == [
+        ("developer: message", 1),
+        ("user_instructions", 1),
+        ("developer_instructions", 1),
+    ]
+
+
+def test_malformed_codex_event_does_not_hide_the_context(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An event whose content is a number is ignored."""
+    _write_codex_lines(
+        tmp_path,
+        _codex_line("event_msg", type="user_message", message="hello"),
+        _codex_message("developer", "be brief"),
+        _codex_line(
+            "event_msg",
+            type="item_completed",
+            item={"type": "UserMessage", "content": 7},
+        ),
+    )
+    entries = _context(capsys, tmp_path, "22222222")["entries"]
+    assert _names(entries) == ["developer: message"]
+
+
+def test_show_prefers_an_intact_copy_to_a_newer_one_with_unreadable_data(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A number too long to convert makes the older copy the better one."""
+    event = _codex_line("event_msg", type="user_message", message="the prompt")
+    _write_codex_lines(tmp_path, event)
+    plain = tmp_path / "laptop/codex/sessions/rollout-codex-22222222.jsonl"
+    os.utime(plain, (1_000, 1_000))
+    header, line = plain.read_text().splitlines()
+    damaged = line.removesuffix("}") + ', "extra": ' + "9" * 5_000 + "}"
+    newer = plain.with_name(plain.name + ".zst")
+    newer.write_bytes(zstd.compress(f"{header}\n{damaged}\n".encode()))
+    assert main(["show", "22222222", "--archive", str(tmp_path)]) == 0
+    printed = capsys.readouterr().out
+    assert "the prompt" in printed
+    assert "newest archived copy" in printed
+
+
+def test_pi_content_beyond_its_sections_is_shown(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The whole content is added when the sections cover only part of it."""
+    _write_pi_lines(
+        tmp_path, _pi_system(content="be kind\n\nbe brief", sections={"a": "be kind"})
+    )
+    entries = _context(capsys, tmp_path, "33333333")["entries"]
+    assert _names(entries) == ["system prompt: a", "system prompt"]
+
+
+def test_deep_tools_next_to_a_long_text_do_not_stop_the_reader(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Data too deep to indent is printed compactly."""
+    nested: list[Any] = []
+    for _ in range(2_000):
+        nested = [nested]
+    tools = [nested, "x" * 250_000]
+    _write_pi_lines(tmp_path, _pi_system(content="be kind", toolsAdded=tools))
+    entries = _context(capsys, tmp_path, "33333333")["entries"]
+    assert _names(entries) == ["system prompt", "tool definitions"]
