@@ -610,12 +610,14 @@ def test_search_caps_hits_per_session_and_counts_printed_hits_toward_limit(
     assert out.index("aaaa1111  t13") < out.index("aaaa1111  t14")
     assert out.index("aaaa1111  t14") < out.index("aaaa1111  t15")
     assert (
-        f"+12 more in this session: sessiontrove show aaaa1111 --turns 1-12 "
-        f"--match backward --archive {archive}" in out
+        "+12 more in this session: turns 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12; "
+        f"sessiontrove show aaaa1111 --turns 1-12 --match backward --archive {archive}"
+        in out
     )
     assert (
-        f"+1 more in this session: sessiontrove show bbbb2222 --turns 1 "
-        f"--match backward --archive {archive}" in out
+        "+1 more in this session: turn 1; "
+        f"sessiontrove show bbbb2222 --turns 1 --match backward --archive {archive}"
+        in out
     )
     assert "Showing 5 of 18 matches" in out
     assert out.index("aaaa1111") < out.index("bbbb2222")
@@ -646,7 +648,53 @@ def test_search_caps_hits_per_session_and_counts_printed_hits_toward_limit(
         ("bbbb2222", 3),
     ]
     assert payload["matches"][2]["more_in_session"] == 12
+    assert payload["matches"][2]["more_turns"] == list(range(1, 13))
     assert "--turns 1-12" in payload["matches"][2]["more_command"]
+
+
+def test_search_hidden_turns_cap_at_twelve_numbers_with_remainder_count(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """More than 12 hidden turns list 12 numbers plus the remainder count."""
+    archive = tmp_path / "arc"
+    records = [
+        _msg(
+            f"m{i}",
+            f"m{i - 1}" if i > 1 else None,
+            "user",
+            [{"type": "text", "text": f"overflow marker {i}"}],
+        )
+        for i in range(1, 19)
+    ]
+    _write_pi(
+        archive,
+        "many.jsonl",
+        session_id="sess-cccc3333",
+        started="2026-12-20T10:00:00Z",
+        cwd="/work/repo",
+        records=records,
+    )
+
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="overflow",
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            include_tools=False,
+            as_json=False,
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert (
+        "+15 more in this session: "
+        "turns 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, +3 more; "
+        f"sessiontrove show cccc3333 --turns 1-15 --match overflow --archive {archive}"
+        in out
+    )
 
 
 def test_search_prints_message_date_not_session_date_and_omits_when_missing(

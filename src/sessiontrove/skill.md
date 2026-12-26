@@ -22,7 +22,7 @@ Use `sessiontrove` when the user asks about a past conversation, an earlier desi
    ```sh
    sessiontrove search "rate limit" --project . --since 30d
    ```
-   Each session prints its 3 newest matching turns (in turn order) plus `+N more in this session` with a `show` command. If nothing matches in messages, `search` checks tool output and reasoning in the same scan and reports their counts.
+   Each session prints its 3 newest matching turns (in turn order) plus `+N more in this session` naming hidden turns with a `show` command. If nothing matches in messages, `search` checks tool output and reasoning in the same scan and reports their counts.
 3. Read matching turns or focused windows with `show`:
    ```sh
    sessiontrove show a1b2c3d4 --turns 12 --tools --match apply_patch

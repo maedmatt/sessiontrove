@@ -18,6 +18,8 @@ from sessiontrove.text_format import (
     sanitize_line,
 )
 
+_MAX_HIDDEN_TURNS = 12
+
 
 @dataclass(frozen=True, slots=True)
 class SearchReport:
@@ -58,8 +60,11 @@ def print_search_text(report: SearchReport) -> None:
         for hit in group.hits:
             _print_hit(hit)
         if group.more_count > 0:
+            turns_label = _format_hidden_turns(group.hidden_turns)
             more_cmd = report.more_commands[group.item.short_id]
-            print(f"  +{group.more_count} more in this session: {more_cmd}")
+            print(
+                f"  +{group.more_count} more in this session: {turns_label}; {more_cmd}"
+            )
 
     tz_note = _hits_timezone_note(report.shown)
     print(
@@ -167,6 +172,7 @@ def _serialize_matches(
             }
             if group.more_count > 0 and index == len(group.hits) - 1:
                 entry["more_in_session"] = group.more_count
+                entry["more_turns"] = list(group.hidden_turns)
                 entry["more_command"] = more_commands[group.item.short_id]
             matches.append(entry)
     return matches
@@ -224,6 +230,17 @@ def _scope_label(*, include_tools: bool, include_reasoning: bool) -> str:
     if len(parts) == 1:
         return parts[0]
     return ", ".join(parts[:-1]) + f" and {parts[-1]}"
+
+
+def _format_hidden_turns(turns: Sequence[int]) -> str:
+    """Format up to 12 hidden turn numbers, plus the count of any remainder."""
+    if len(turns) == 1:
+        return f"turn {turns[0]}"
+    shown = ", ".join(str(turn) for turn in turns[:_MAX_HIDDEN_TURNS])
+    rest = len(turns) - _MAX_HIDDEN_TURNS
+    if rest > 0:
+        return f"turns {shown}, +{rest} more"
+    return f"turns {shown}"
 
 
 def _format_other_scopes(other_scopes: OtherScopeCounts | None) -> str:
