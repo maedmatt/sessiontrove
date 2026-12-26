@@ -8,8 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from sessiontrove.harness import Harness, Host, Source
-
-_TEMPORARY_PATTERNS = ("*.lock", "*.tmp")
+from sessiontrove.harnesses._common import TEMPORARY_PATTERNS
 
 
 class OpenClaw(Harness):
@@ -28,7 +27,7 @@ class OpenClaw(Harness):
             Source(
                 path=agent_dir / "sessions",
                 target=Path("agents") / agent_dir.name / "sessions",
-                exclude_patterns=_TEMPORARY_PATTERNS,
+                exclude_patterns=TEMPORARY_PATTERNS,
             )
             for agent_dir in sorted(agents_dir.iterdir(), key=lambda path: path.name)
             if _has_sessions(agent_dir)
@@ -48,7 +47,7 @@ def _has_sessions(agent_dir: Path) -> bool:
         return False
     try:
         return stat.S_ISDIR(os.lstat(sessions_dir).st_mode)
-    except (FileNotFoundError, NotADirectoryError):
+    except FileNotFoundError, NotADirectoryError:
         return False
     except OSError:
         return True

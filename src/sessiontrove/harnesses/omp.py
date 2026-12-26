@@ -6,8 +6,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from sessiontrove.harness import Harness, Host, Source
-
-_TEMPORARY_PATTERNS = ("*.lock", "*.tmp")
+from sessiontrove.harnesses._common import TEMPORARY_PATTERNS
 
 
 class Omp(Harness):
@@ -31,12 +30,12 @@ class Omp(Harness):
             Source(
                 path=sessions_dir,
                 target=Path("sessions"),
-                exclude_patterns=_TEMPORARY_PATTERNS,
+                exclude_patterns=TEMPORARY_PATTERNS,
             ),
             Source(
                 path=agent_dir / "blobs",
                 target=Path("blobs"),
-                exclude_patterns=_TEMPORARY_PATTERNS,
+                exclude_patterns=TEMPORARY_PATTERNS,
             ),
         )
 
