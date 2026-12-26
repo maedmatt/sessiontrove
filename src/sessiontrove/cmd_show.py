@@ -15,6 +15,7 @@ from sessiontrove.archive_query import (
     require_archive_dir,
     resolve_archive_path,
 )
+from sessiontrove.search_engine import parse_search_query
 from sessiontrove.session_filters import parse_from_option
 from sessiontrove.session_index import (
     AmbiguousSessionError,
@@ -52,6 +53,7 @@ def run_show(
     session_query: str,
     turns_spec: str | None,
     from_author: str | None = None,
+    match: str | None = None,
     include_tools: bool,
     include_reasoning: bool,
     full: bool,
@@ -63,6 +65,7 @@ def run_show(
         check_non_negative("--max-chars", max_chars)
         turn_range = _parse_turns(turns_spec)
         from_filter = parse_from_option(from_author)
+        match_terms = _parse_match(match)
         root = require_archive_dir(resolve_archive_path(explicit_archive))
         indexed, harnesses = load_indexed_sessions(root)
         target = resolve_session_id(session_query, indexed)
@@ -92,6 +95,7 @@ def run_show(
         include_reasoning=include_reasoning,
         full=full,
         from_filter=from_filter,
+        match_terms=match_terms,
     )
     config = ShowConfig(
         explicit_archive=explicit_archive,
@@ -100,20 +104,42 @@ def run_show(
         render=render_options,
         max_chars=max_chars,
         as_json=as_json,
+        match_text=match,
     )
-    rendered = tuple(
+    rendered_all = [
         item
         for turn in selected
         if (item := render_turn(turn, render_options)) is not None
+    ]
+    omitted_items = sum(item.omitted_items for item in rendered_all)
+    omitted_tools = sum(item.omitted_tools for item in rendered_all)
+    rendered = (
+        tuple(item for item in rendered_all if item.blocks)
+        if match_terms
+        else tuple(rendered_all)
     )
     header_lines = _format_header(target, total_turns)
 
     def render_output(candidate: BoundedOutput) -> str:
         if as_json:
             return encode_json(
-                _build_json_payload(root, target, total_turns, candidate)
+                _build_json_payload(
+                    root,
+                    target,
+                    total_turns,
+                    candidate,
+                    match_text=match,
+                    omitted_items=omitted_items,
+                )
             )
-        return _render_full_text(header_lines, candidate, total_turns, config)
+        return _render_full_text(
+            header_lines,
+            candidate,
+            total_turns=total_turns,
+            config=config,
+            omitted_items=omitted_items,
+            omitted_tools=omitted_tools,
+        )
 
     bounded = fit_within_budget(
         rendered,
@@ -139,6 +165,18 @@ def _parse_turns(turns_spec: str | None) -> TurnRange | None:
         return parse_turn_range(turns_spec)
     except ValueError as error:
         raise UsageError(str(error)) from None
+
+
+def _parse_match(match: str | None) -> tuple[str, ...]:
+    """Parse ``--match TEXT`` into lowercased terms, rejecting blank input."""
+    if match is None:
+        return ()
+    try:
+        return parse_search_query(match)
+    except ValueError:
+        raise UsageError(
+            '--match text must not be empty. Example: --match "rate limit".'
+        ) from None
 
 
 def _print_ambiguous_error(
@@ -183,23 +221,28 @@ def _format_header(target: IndexedSession, total_turns: int) -> list[str]:
 def _render_full_text(
     header_lines: Sequence[str],
     bounded: BoundedOutput,
+    *,
     total_turns: int,
     config: ShowConfig,
+    omitted_items: int,
+    omitted_tools: int,
 ) -> str:
     """Render the complete text output of ``show`` as a single string."""
     parts = ["\n".join(header_lines)]
     if not bounded.turns:
-        if config.from_author is not None:
-            parts.append(f"No messages matching --from {config.from_author}.")
-        elif config.turn_range is not None:
-            parts.append(
-                f"No turns in range {config.turn_range.format()} "
-                f"(session has {total_turns} turns)."
+        parts.append(
+            _empty_show_message(
+                total_turns=total_turns,
+                config=config,
+                omitted_items=omitted_items,
+                omitted_tools=omitted_tools,
             )
-        else:
-            parts.append("No messages in session.")
+        )
         return "\n\n".join(parts)
     parts.extend(format_turn_text(turn) for turn in bounded.turns)
+    if config.match_text is not None:
+        noun = "other item" if omitted_items == 1 else "other items"
+        parts.append(f"[{omitted_items} {noun} omitted by --match]")
     if bounded.truncated and bounded.next_cmd is not None:
         parts.append(
             f"[output reached --max-chars {config.max_chars}]\n"
@@ -210,14 +253,47 @@ def _render_full_text(
     return "\n\n".join(parts)
 
 
+def _empty_show_message(
+    *,
+    total_turns: int,
+    config: ShowConfig,
+    omitted_items: int,
+    omitted_tools: int,
+) -> str:
+    """Format the message shown when ``show`` has zero turns to display."""
+    if config.match_text is not None:
+        query = sanitize_line(config.match_text)
+        hints: list[str] = []
+        if not config.render.include_tools and omitted_tools > 0:
+            hints.append(f"add --tools ({omitted_tools} tool items skipped)")
+        if not config.render.include_reasoning:
+            hints.append("add --reasoning")
+        suffix = f" Try: {'; '.join(hints)}." if hints else ""
+        return (
+            f"No items matching --match {query!r} "
+            f"({omitted_items} other items omitted).{suffix}"
+        )
+    if config.from_author is not None:
+        return f"No messages matching --from {config.from_author}."
+    if config.turn_range is not None:
+        return (
+            f"No turns in range {config.turn_range.format()} "
+            f"(session has {total_turns} turns)."
+        )
+    return "No messages in session."
+
+
 def _build_json_payload(
     root: Path,
     target: IndexedSession,
     total_turns: int,
     bounded: BoundedOutput,
+    *,
+    match_text: str | None,
+    omitted_items: int,
 ) -> dict[str, Any]:
     """Build the JSON payload for ``show --json``."""
-    return {
+    payload: dict[str, Any] = {
         "archive": str(root),
         "session": session_json_fields(target, turns=total_turns),
         "turns": [
@@ -231,3 +307,7 @@ def _build_json_payload(
         "truncated": bounded.truncated,
         "next": bounded.next_cmd,
     }
+    if match_text is not None:
+        payload["match"] = match_text
+        payload["omitted_items"] = omitted_items
+    return payload

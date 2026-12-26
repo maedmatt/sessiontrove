@@ -121,6 +121,7 @@ def _dispatch(command: Any) -> int:
                 session_query=command.id,
                 turns_spec=command.turns,
                 from_author=command.from_author,
+                match=command.match,
                 include_tools=command.tools,
                 include_reasoning=command.reasoning,
                 full=command.full,

@@ -346,3 +346,122 @@ def test_show_labels_authors_and_filters_with_from(
     sys_payload = json.loads(capsys.readouterr().out)
     assert [t["turn"] for t in sys_payload["turns"]] == [1]
     assert [m["author"] for m in sys_payload["turns"][0]["messages"]] == ["system"]
+
+
+def test_show_match_filters_items_renders_complete_and_counts_omitted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``show --match`` prints only matching messages/tools/reasoning, complete."""
+    archive = tmp_path / "arc"
+    big_patch = "p" * 1500
+    _write_pi(
+        archive,
+        "match.jsonl",
+        session_id="sess-5555eeee",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/repo",
+        records=[
+            _msg("m1", None, "user", [{"type": "text", "text": "fix the plot"}]),
+            _msg(
+                "m2",
+                "m1",
+                "assistant",
+                [
+                    {"type": "thinking", "thinking": "macOS exfat returns ENOTSUP"},
+                    {"type": "text", "text": "Working on it."},
+                    {
+                        "type": "toolCall",
+                        "name": "read",
+                        "arguments": {"path": "other.py"},
+                    },
+                    {
+                        "type": "toolCall",
+                        "name": "apply_patch",
+                        "arguments": {"patchText": big_patch},
+                    },
+                ],
+                model="test-model",
+            ),
+            _msg(
+                "m3",
+                "m2",
+                "toolResult",
+                [{"type": "text", "text": "read result noise"}],
+                toolName="read",
+            ),
+            _msg(
+                "m4",
+                "m3",
+                "toolResult",
+                [{"type": "text", "text": "patch rejected"}],
+                toolName="apply_patch",
+            ),
+        ],
+    )
+
+    # Tool name counts as part of tool text, and matched tool call is NOT truncated.
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="5555eeee",
+            turns_spec="1",
+            match="apply_patch",
+            include_tools=True,
+            include_reasoning=False,
+            full=False,
+            max_chars=20000,
+            as_json=False,
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "--- turn 1 ---" in out
+    assert "[tool call: apply_patch]" in out
+    assert big_patch in out
+    assert "[tool result: apply_patch]" in out
+    assert "patch rejected" in out
+    assert "other.py" not in out
+    assert "Working on it." not in out
+    assert "[4 other items omitted by --match]" in out
+
+    # Reasoning matches only when --reasoning is enabled.
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="5555eeee",
+            turns_spec="1",
+            match="exfat enotsup",
+            include_tools=False,
+            include_reasoning=True,
+            full=False,
+            max_chars=20000,
+            as_json=True,
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["match"] == "exfat enotsup"
+    assert payload["omitted_items"] == 2
+    assert len(payload["turns"]) == 1
+    assert payload["turns"][0]["messages"][0]["parts"] == [
+        {"type": "reasoning", "text": "macOS exfat returns ENOTSUP"}
+    ]
+
+    # When nothing matches, report omitted count and suggest --tools/--reasoning.
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="5555eeee",
+            turns_spec="1",
+            match="apply_patch",
+            include_tools=False,
+            include_reasoning=False,
+            full=False,
+            max_chars=20000,
+            as_json=False,
+        )
+        == 0
+    )
+    empty_out = capsys.readouterr().out
+    assert "No items matching --match 'apply_patch'" in empty_out
+    assert "--tools" in empty_out

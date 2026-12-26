@@ -21,6 +21,12 @@ from sessiontrove.records import (
     ToolResultRecord,
     UserRecord,
 )
+from sessiontrove.search_engine import (
+    contains_all,
+    join_text_parts,
+    tool_call_text,
+    tool_result_text,
+)
 from sessiontrove.text_format import (
     format_tool_arguments,
     sanitize_line,
@@ -40,6 +46,7 @@ class RenderOptions:
     include_reasoning: bool
     full: bool
     from_filter: tuple[Author, str | None] | None = None
+    match_terms: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +64,7 @@ class RenderedTurn:
     number: int
     blocks: tuple[RenderedBlock, ...]
     omitted_tools: int
+    omitted_items: int = 0
 
 
 def render_turn(turn: Turn, options: RenderOptions) -> RenderedTurn | None:
@@ -70,17 +78,22 @@ def render_turn(turn: Turn, options: RenderOptions) -> RenderedTurn | None:
             return None
     blocks: list[RenderedBlock] = []
     omitted_tools = 0
+    omitted_items = 0
     for record in turn.records:
         if from_filter is not None and not _record_passes_from(record, from_filter):
             continue
-        block, skipped = _render_record(record, options)
-        omitted_tools += skipped
+        block, skipped_tools, skipped_items = _render_record(record, options)
+        omitted_tools += skipped_tools
+        omitted_items += skipped_items
         if block is not None:
             blocks.append(block)
-    if from_filter is not None and not blocks:
+    if from_filter is not None and not blocks and omitted_items == 0:
         return None
     return RenderedTurn(
-        number=turn.number, blocks=tuple(blocks), omitted_tools=omitted_tools
+        number=turn.number,
+        blocks=tuple(blocks),
+        omitted_tools=omitted_tools,
+        omitted_items=omitted_items,
     )
 
 
@@ -108,32 +121,41 @@ def format_turn_text(turn: RenderedTurn) -> str:
 
 def _render_record(
     record: Record, options: RenderOptions
-) -> tuple[RenderedBlock | None, int]:
-    """Render one transcript record, returning ``(block, num_omitted_tools)``."""
+) -> tuple[RenderedBlock | None, int, int]:
+    """Render one record, returning ``(block, omitted_tools, omitted_items)``."""
     if isinstance(record, UserRecord):
-        return _render_user(record), 0
+        return _render_user(record, options.match_terms)
     if isinstance(record, AssistantRecord):
         return _render_assistant(record, options)
     if isinstance(record, ToolResultRecord):
         if not options.include_tools:
-            return None, 1
-        return _render_tool_result(record, options), 0
+            return None, 1, 0
+        return _render_tool_result(record, options)
     if isinstance(record, CompactionRecord):
+        if options.match_terms and not contains_all(
+            "context compacted", options.match_terms
+        ):
+            return None, 0, 1
         return (
             RenderedBlock(
                 text="[context compacted]",
                 data={"role": "compaction", "timestamp": record.header.timestamp},
             ),
             0,
+            0,
         )
-    return None, 0
+    return None, 0, 0
 
 
-def _render_user(record: UserRecord) -> RenderedBlock | None:
-    """Render a user-side message with its author label and named media markers."""
+def _render_user(
+    record: UserRecord, match_terms: tuple[str, ...]
+) -> tuple[RenderedBlock | None, int, int]:
+    """Render a user-side message, filtering by ``match_terms`` when set."""
     lines, parts_json = _render_common_parts(record.parts)
     if not lines:
-        return None
+        return None, 0, 0
+    if match_terms and not contains_all(join_text_parts(record.parts), match_terms):
+        return None, 0, 1
     label = sanitize_line(format_author_label(record.author, record.sender))
     data: dict[str, Any] = {
         "role": "user",
@@ -142,36 +164,20 @@ def _render_user(record: UserRecord) -> RenderedBlock | None:
         "timestamp": record.header.timestamp,
         "parts": parts_json,
     }
-    return RenderedBlock(text=f"{label}:\n" + "\n".join(lines), data=data)
+    return RenderedBlock(text=f"{label}:\n" + "\n".join(lines), data=data), 0, 0
 
 
 def _render_assistant(
     record: AssistantRecord, options: RenderOptions
-) -> tuple[RenderedBlock | None, int]:
-    """Render an assistant message, omitting reasoning and tools unless requested."""
-    lines: list[str] = []
-    parts_json: list[dict[str, Any]] = []
-    omitted_tools = 0
-    tool_limit = 0 if options.full else TOOL_TEXT_LIMIT
-    for part in record.parts:
-        if isinstance(part, ThinkingPart):
-            if options.include_reasoning and part.text:
-                cleaned = sanitize_multiline(part.text)
-                lines.append(f"[reasoning]\n{cleaned}")
-                parts_json.append({"type": "reasoning", "text": cleaned})
-        elif isinstance(part, ToolCallPart):
-            if not options.include_tools:
-                omitted_tools += 1
-                continue
-            call_line, call_data = _format_tool_call(part, tool_limit)
-            lines.append(call_line)
-            parts_json.append(call_data)
-        else:
-            extra_lines, extra_json = _render_common_parts((part,))
-            lines.extend(extra_lines)
-            parts_json.extend(extra_json)
+) -> tuple[RenderedBlock | None, int, int]:
+    """Render an assistant message, filtering items by ``--match`` when set."""
+    terms = options.match_terms
+    tool_limit = 0 if (options.full or terms) else TOOL_TEXT_LIMIT
+    lines, parts_json, omitted_tools, omitted_items = _collect_assistant_items(
+        record.parts, options, tool_limit=tool_limit
+    )
     if not lines:
-        return None, omitted_tools
+        return None, omitted_tools, omitted_items
     label = (
         f"assistant ({sanitize_line(record.model)}):" if record.model else "assistant:"
     )
@@ -183,14 +189,60 @@ def _render_assistant(
         "model": record.model,
         "parts": parts_json,
     }
-    return RenderedBlock(text=f"{label}\n" + "\n".join(lines), data=data), omitted_tools
+    block = RenderedBlock(text=f"{label}\n" + "\n".join(lines), data=data)
+    return block, omitted_tools, omitted_items
+
+
+def _collect_assistant_items(
+    parts: Sequence[Part], options: RenderOptions, *, tool_limit: int
+) -> tuple[list[str], list[dict[str, Any]], int, int]:
+    """Collect matching lines/JSON parts and omitted counts for an assistant record."""
+    terms = options.match_terms
+    lines: list[str] = []
+    parts_json: list[dict[str, Any]] = []
+    omitted_tools = 0
+    omitted_items = 0
+
+    common_parts = [p for p in parts if not isinstance(p, (ThinkingPart, ToolCallPart))]
+    common_lines, common_json = _render_common_parts(common_parts)
+    if common_lines:
+        if not terms or contains_all(join_text_parts(common_parts), terms):
+            lines.extend(common_lines)
+            parts_json.extend(common_json)
+        else:
+            omitted_items += 1
+
+    for part in parts:
+        if isinstance(part, ThinkingPart):
+            if not (options.include_reasoning and part.text):
+                continue
+            if terms and not contains_all(part.text, terms):
+                omitted_items += 1
+                continue
+            cleaned = sanitize_multiline(part.text)
+            lines.append(f"[reasoning]\n{cleaned}")
+            parts_json.append({"type": "reasoning", "text": cleaned})
+        elif isinstance(part, ToolCallPart):
+            if not options.include_tools:
+                omitted_tools += 1
+                continue
+            if terms and not contains_all(tool_call_text(part), terms):
+                omitted_items += 1
+                continue
+            call_line, call_data = _format_tool_call(part, tool_limit)
+            lines.append(call_line)
+            parts_json.append(call_data)
+    return lines, parts_json, omitted_tools, omitted_items
 
 
 def _render_tool_result(
     record: ToolResultRecord, options: RenderOptions
-) -> RenderedBlock:
-    """Render a tool result record, truncating text unless ``--full``."""
-    tool_limit = 0 if options.full else TOOL_TEXT_LIMIT
+) -> tuple[RenderedBlock | None, int, int]:
+    """Render a tool result record, full when ``--full`` or ``--match`` is set."""
+    terms = options.match_terms
+    if terms and not contains_all(tool_result_text(record), terms):
+        return None, 0, 1
+    tool_limit = 0 if (options.full or terms) else TOOL_TEXT_LIMIT
     name = sanitize_line(record.tool_name or "tool")
     suffix = " (error)" if record.is_error else ""
     lines: list[str] = []
@@ -216,7 +268,7 @@ def _render_tool_result(
         "is_error": record.is_error,
         "parts": parts_json,
     }
-    return RenderedBlock(text=f"[tool result: {name}{suffix}]\n{body}", data=data)
+    return RenderedBlock(text=f"[tool result: {name}{suffix}]\n{body}", data=data), 0, 0
 
 
 def _render_common_parts(

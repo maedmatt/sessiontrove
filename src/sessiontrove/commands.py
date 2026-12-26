@@ -50,7 +50,7 @@ SUBCOMMAND_DESCRIPTIONS: dict[str, str] = {
         f"{SUBCOMMAND_SUMMARIES['show']}\n\n"
         "Examples:\n"
         "  sessiontrove show a1b2c3d4\n"
-        "  sessiontrove show a1b2c3d4 --turns 12-15 --tools"
+        '  sessiontrove show a1b2c3d4 --turns 12-15 --tools --match "rate limit"'
     ),
     "view": (
         f"{SUBCOMMAND_SUMMARIES['view']}\n\n"
@@ -95,6 +95,9 @@ class FilterOptions(ArchiveOptions):
         str | None, arg(name="from", metavar="WHO", help_behavior_hint="")
     ] = None
     """Filter by message author: user, agents, system, or an agent name."""
+
+    match: Annotated[str | None, arg(metavar="TEXT", help_behavior_hint="")] = None
+    """Show only messages and tool items matching all words in TEXT, each complete."""
 
     limit: Annotated[int, arg(metavar="N")] = 20
     """Maximum results to show (0 for no limit)."""
@@ -158,6 +161,9 @@ class ShowCommand(ArchiveOptions):
         str | None, arg(name="from", metavar="WHO", help_behavior_hint="")
     ] = None
     """Filter by message author: user, agents, system, or an agent name."""
+
+    match: Annotated[str | None, arg(metavar="TEXT", help_behavior_hint="")] = None
+    """Show only messages and tool items matching all words in TEXT, each complete."""
 
     tools: Annotated[bool, arg(help_behavior_hint="")] = False
     """Include tool calls and tool output."""

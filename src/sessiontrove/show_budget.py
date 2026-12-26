@@ -26,6 +26,7 @@ class ShowConfig:
     render: RenderOptions
     max_chars: int
     as_json: bool
+    match_text: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +99,7 @@ def _trim_single_turn(
                     number=turn.number,
                     blocks=tuple(blocks),
                     omitted_tools=turn.omitted_tools,
+                    omitted_items=turn.omitted_items,
                 ),
             ),
             truncated=True,
@@ -128,7 +130,10 @@ def _trim_single_turn(
             )
         break
     return RenderedTurn(
-        number=turn.number, blocks=tuple(kept), omitted_tools=turn.omitted_tools
+        number=turn.number,
+        blocks=tuple(kept),
+        omitted_tools=turn.omitted_tools,
+        omitted_items=turn.omitted_items,
     )
 
 
@@ -157,7 +162,10 @@ def after_slice_command(
     config: ShowConfig,
 ) -> str | None:
     """Suggest the remaining turns when ``--turns`` ended before the last turn."""
-    later = [turn.number for turn in all_turns if turn.number > last_shown]
+    if config.turn_range is None or config.turn_range.end is None:
+        return None
+    boundary = max(last_shown, config.turn_range.end)
+    later = [turn.number for turn in all_turns if turn.number > boundary]
     if not later:
         return None
     return build_show_command(target.short_id, f"{later[0]}-", config)
@@ -174,6 +182,8 @@ def build_show_command(
     parts = ["show", short_id, "--turns", turns_spec]
     if config.from_author is not None:
         parts.extend(["--from", config.from_author])
+    if config.match_text is not None:
+        parts.extend(["--match", config.match_text])
     if config.render.include_tools:
         parts.append("--tools")
     if config.render.include_reasoning:

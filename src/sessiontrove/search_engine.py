@@ -164,10 +164,10 @@ def _match_record(
     if isinstance(record, AssistantRecord):
         return _match_assistant_record(record, terms, include_tools)
     if include_tools and isinstance(record, ToolResultRecord):
-        text = _tool_result_text(record)
+        text = tool_result_text(record)
         return (
             ("tool_result", "tool_result", None, text, True)
-            if _contains_all(text, terms)
+            if contains_all(text, terms)
             else None
         )
     return None
@@ -183,10 +183,10 @@ def _match_user_record(
         record.author, record.sender, from_filter[0], from_filter[1]
     ):
         return None
-    text = _join_text_parts(record.parts)
+    text = join_text_parts(record.parts)
     return (
         ("user", record.author, record.sender, text, False)
-        if _contains_all(text, terms)
+        if contains_all(text, terms)
         else None
     )
 
@@ -195,50 +195,48 @@ def _match_assistant_record(
     record: AssistantRecord, terms: tuple[str, ...], include_tools: bool
 ) -> tuple[str, str, str | None, str, bool] | None:
     """Match an :class:`AssistantRecord`, checking tool calls only when enabled."""
-    plain = _join_text_parts(record.parts)
-    if _contains_all(plain, terms):
+    plain = join_text_parts(record.parts)
+    if contains_all(plain, terms):
         return ("assistant", "assistant", None, plain, False)
     if not include_tools:
         return None
-    combined = _join_assistant_with_tools(plain, record.parts)
-    return (
-        ("assistant", "assistant", None, combined, True)
-        if _contains_all(combined, terms)
-        else None
-    )
+    for part in record.parts:
+        if not isinstance(part, ToolCallPart):
+            continue
+        call_text = tool_call_text(part)
+        if contains_all(call_text, terms):
+            return ("assistant", "assistant", None, call_text, True)
+    return None
 
 
-def _contains_all(text: str, terms: tuple[str, ...]) -> bool:
+def contains_all(text: str, terms: tuple[str, ...]) -> bool:
     """Return whether ``text`` contains every lowercased term in ``terms``."""
     if not text:
         return False
+    if not terms:
+        return True
     lowered = text.lower()
     return all(term in lowered for term in terms)
 
 
-def _join_text_parts(parts: Sequence[Any]) -> str:
+def join_text_parts(parts: Sequence[Any]) -> str:
     """Join non-empty :class:`TextPart` strings with newlines."""
     chunks = [part.text for part in parts if isinstance(part, TextPart) and part.text]
     return "\n".join(chunks)
 
 
-def _join_assistant_with_tools(plain: str, parts: Sequence[Any]) -> str:
-    """Combine assistant text with tool call names and arguments."""
-    chunks = [plain] if plain else []
-    for part in parts:
-        if not isinstance(part, ToolCallPart):
-            continue
-        if part.name:
-            chunks.append(part.name)
-        if part.arguments is not None:
-            chunks.append(format_tool_arguments(part.arguments))
+def tool_call_text(part: ToolCallPart) -> str:
+    """Combine a tool call's name and formatted arguments into one searchable string."""
+    chunks = [part.name] if part.name else []
+    if part.arguments is not None:
+        chunks.append(format_tool_arguments(part.arguments))
     return "\n".join(chunks)
 
 
-def _tool_result_text(record: ToolResultRecord) -> str:
+def tool_result_text(record: ToolResultRecord) -> str:
     """Combine tool result name and text parts into one searchable string."""
     chunks = [record.tool_name] if record.tool_name else []
-    body = _join_text_parts(record.parts)
+    body = join_text_parts(record.parts)
     if body:
         chunks.append(body)
     return "\n".join(chunks)

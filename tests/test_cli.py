@@ -128,6 +128,7 @@ def test_progressive_help_exits_zero(
         ["list", "--agent", "nonexistent"],
         ["search", "   "],
         ["show", "abc", "--turns", "15-12"],
+        ["show", "abc", "--match", "   "],
         ["show", "abc", "--max-chars", "-5"],
         ["view", "--port", "70000"],
     ],
