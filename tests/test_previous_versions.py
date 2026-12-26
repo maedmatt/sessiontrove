@@ -268,3 +268,72 @@ def test_interrupted_after_replace_keeps_preserved_previous_version(
     kept = os.listdir(previous_dir)
     assert len(kept) == 1
     assert (previous_dir / kept[0]).read_text(encoding="utf-8") == "original content"
+
+
+def test_rotated_larger_jsonl_keeps_previous_version(
+    tmp_path: Path,
+    machine: str,
+    write: Callable[..., None],
+    list_files: Callable[[Path], set[str]],
+) -> None:
+    """A larger ``.jsonl`` file that drops earlier lines keeps the archived copy."""
+    history = tmp_path / "history.jsonl"
+    original = '{"prompt":"first entry"}\n{"prompt":"second entry"}\n'
+    write(history, original)
+    first_ns = 1_798_280_100_000_000_000
+    os.utime(history, ns=(first_ns, first_ns))
+    machine_dir = tmp_path / "archive" / machine
+    assert ArchiveWriter(machine_dir).copy(
+        history, "codex", Path("history.jsonl")
+    ) == CopyOutcome(copied=True, kept_previous=False)
+
+    rotated = (
+        '{"prompt":"second entry"}\n'
+        '{"prompt":"a much longer third entry that grows the file"}\n'
+    )
+    assert len(rotated) > len(original)
+    history.write_text(rotated, encoding="utf-8")
+    os.utime(history, ns=(first_ns + 1_000_000_000, first_ns + 1_000_000_000))
+    outcome = ArchiveWriter(machine_dir).copy(history, "codex", Path("history.jsonl"))
+
+    assert outcome == CopyOutcome(copied=True, kept_previous=True)
+    previous_files = list_files(machine_dir / "codex/.previous")
+    assert len(previous_files) == 1
+    [previous_rel] = previous_files
+    assert (machine_dir / "codex/.previous" / previous_rel).read_text(
+        encoding="utf-8"
+    ) == original
+    assert (machine_dir / "codex/history.jsonl").read_text(encoding="utf-8") == rotated
+
+
+def test_appended_jsonl_and_rewritten_non_jsonl_do_not_keep_previous(
+    tmp_path: Path,
+    machine: str,
+    write: Callable[..., None],
+) -> None:
+    """Appending to a ``.jsonl`` file or growing a non-``.jsonl`` file keeps no copy."""
+    log = tmp_path / "history.jsonl"
+    blob = tmp_path / "thread.json"
+    first_ns = 1_798_280_100_000_000_000
+    write(log, '{"n":1}\n' * 10_000)
+    write(blob, '{"messages":["one"]}')
+    os.utime(log, ns=(first_ns, first_ns))
+    os.utime(blob, ns=(first_ns, first_ns))
+    machine_dir = tmp_path / "archive" / machine
+    writer = ArchiveWriter(machine_dir)
+    writer.copy(log, "agent", Path("history.jsonl"))
+    writer.copy(blob, "agent", Path("thread.json"))
+
+    log.write_text('{"n":1}\n' * 10_000 + '{"n":2}\n', encoding="utf-8")
+    blob.write_text('{"messages":["replaced","longer"]}', encoding="utf-8")
+    second_ns = first_ns + 1_000_000_000
+    os.utime(log, ns=(second_ns, second_ns))
+    os.utime(blob, ns=(second_ns, second_ns))
+
+    assert writer.copy(log, "agent", Path("history.jsonl")) == CopyOutcome(
+        copied=True, kept_previous=False
+    )
+    assert writer.copy(blob, "agent", Path("thread.json")) == CopyOutcome(
+        copied=True, kept_previous=False
+    )
+    assert not (machine_dir / "agent/.previous").exists()
