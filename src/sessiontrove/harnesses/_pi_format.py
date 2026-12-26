@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
+from sessiontrove.authors import build_user_record, classify_text
 from sessiontrove.harness import JsonObject
 from sessiontrove.harnesses._blocks import extract_block_texts, list_content_blocks
 from sessiontrove.harnesses._common import (
@@ -27,6 +28,7 @@ from sessiontrove.harnesses._common import (
 )
 from sessiontrove.records import (
     AssistantRecord,
+    Author,
     CompactionRecord,
     CustomRecord,
     ImagePart,
@@ -43,7 +45,6 @@ from sessiontrove.records import (
     Transcript,
     UnknownPart,
     UnknownRecord,
-    UserRecord,
 )
 
 
@@ -109,15 +110,18 @@ def _summarize(path: Path) -> Session | None:
         header, title = _read_header(handle)
         if header is None:
             return None
-        preview = _read_preview(handle)
-    if preview is None:
+        preview_info = _read_preview(handle)
+    if preview_info is None:
         return None
+    preview, author, sender = preview_info
     return Session(
         path=path,
         name=path.stem,
         session_id=non_empty_str(header.get("id")),
         cwd=non_empty_str(header.get("cwd")),
         started=non_empty_str(header.get("timestamp")),
+        author=author,
+        sender=sender,
         title=title,
         preview=preview,
     )
@@ -140,8 +144,8 @@ def _read_header(handle: TextIO) -> tuple[JsonObject | None, str | None]:
     return None, None
 
 
-def _read_preview(handle: TextIO) -> str | None:
-    """Return the first user text, or None for the task session of a subagent."""
+def _read_preview(handle: TextIO) -> tuple[str, Author | None, str | None] | None:
+    """Return ``(preview, author, sender)`` from first non-system user text, or None."""
     for record in iter_head_records(handle):
         if not isinstance(record, dict):
             continue
@@ -153,10 +157,16 @@ def _read_preview(handle: TextIO) -> str | None:
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
         texts = extract_block_texts(message.get("content"))
+        joined = "\n".join(filter(None, texts))
+        if not joined.strip():
+            continue
+        author, sender = classify_text(joined)
+        if author == "system":
+            continue
         preview = format_preview(" ".join(filter(None, texts)))
         if preview:
-            return preview
-    return ""
+            return preview, author, sender
+    return "", None, None
 
 
 def _read_header_record(record: JsonObject, header: _Header) -> bool:
@@ -235,7 +245,7 @@ def _convert_message(record: JsonObject, header: RecordHeader) -> Record:
         _convert_part(part) for part in list_content_blocks(message.get("content"))
     )
     if role == "user":
-        return UserRecord(header=header, parts=parts)
+        return build_user_record(header, parts)
     if role == "assistant":
         return AssistantRecord(
             header=header,

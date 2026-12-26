@@ -18,6 +18,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from sessiontrove.authors import classify_text
 from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._blocks import (
     convert_content_block,
@@ -40,6 +41,7 @@ from sessiontrove.harnesses._common import (
 )
 from sessiontrove.records import (
     AssistantRecord,
+    Author,
     Part,
     Record,
     RecordHeader,
@@ -114,27 +116,37 @@ def _summarize(path: Path) -> Session | None:
     messages = thread.get("messages")
     if not isinstance(messages, list) or not messages:
         return None
+    preview, author, sender = _read_preview(messages)
     return Session(
         path=path,
         name=path.stem,
         session_id=non_empty_str(thread.get("id")) or path.stem,
         title=non_empty_str(thread.get("title")),
-        preview=_read_preview(messages),
+        preview=preview,
         started=timestamp_from_epoch(thread.get("created"), milliseconds=True),
+        author=author,
+        sender=sender,
         cwd=_read_cwd(thread),
     )
 
 
-def _read_preview(messages: list[Any]) -> str:
-    """Return the first text that the user typed, or ``""``."""
+def _read_preview(messages: list[Any]) -> tuple[str, Author | None, str | None]:
+    """Return ``(preview, author, sender)`` from the first non-system user message."""
     for message in messages:
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
-        for text in extract_block_texts(message.get("content")):
+        texts = extract_block_texts(message.get("content"))
+        joined = "\n".join(texts)
+        if not joined.strip():
+            continue
+        author, sender = classify_text(joined)
+        if author == "system":
+            continue
+        for text in texts:
             preview = format_preview(text)
             if preview:
-                return preview
-    return ""
+                return preview, author, sender
+    return "", None, None
 
 
 def _read_cwd(thread: JsonObject) -> str | None:

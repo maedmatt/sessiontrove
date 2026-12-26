@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
+from sessiontrove.authors import build_user_record
 from sessiontrove.harness import JsonObject
 from sessiontrove.harnesses._common import non_empty_str
 from sessiontrove.records import (
@@ -24,7 +25,6 @@ from sessiontrove.records import (
     ToolCallPart,
     ToolResultRecord,
     UnknownPart,
-    UserRecord,
 )
 
 type ToolResultConverter = Callable[
@@ -114,6 +114,8 @@ def convert_user_blocks(
     header: RecordHeader,
     *,
     convert_tool_result: ToolResultConverter = convert_tool_result_block,
+    origin_kind: str | None = None,
+    origin_sender: str | None = None,
 ) -> list[Record]:
     """Convert user content blocks into a user record or one record per tool result."""
     num_results = sum(
@@ -123,9 +125,11 @@ def convert_user_blocks(
     )
     if num_results == 0:
         return [
-            UserRecord(
-                header=header,
-                parts=tuple(convert_content_block(block) for block in blocks),
+            build_user_record(
+                header,
+                tuple(convert_content_block(block) for block in blocks),
+                origin_kind=origin_kind,
+                origin_sender=origin_sender,
             )
         ]
     records: list[Record] = []
@@ -140,9 +144,11 @@ def convert_user_blocks(
             other_parts.append(convert_content_block(block))
     if other_parts:
         records.append(
-            UserRecord(
-                header=replace(header, id=f"{header.id}-text"),
-                parts=tuple(other_parts),
+            build_user_record(
+                replace(header, id=f"{header.id}-text"),
+                tuple(other_parts),
+                origin_kind=origin_kind,
+                origin_sender=origin_sender,
             )
         )
     return records

@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+
+type Author = Literal["user", "agent", "system"]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -47,6 +49,12 @@ class Session:
 
     updated: str | None = None
     """ISO 8601 timestamp of the session's last activity."""
+
+    author: Author | None = None
+    """Author of the session's first non-system user-side message."""
+
+    sender: str | None = None
+    """Sender name when the session was started by another agent."""
 
     cwd: str | None = None
     """Working directory recorded for the session."""
@@ -117,10 +125,12 @@ class RecordHeader:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class UserRecord:
-    """One user message in a transcript."""
+    """One user-side message in a transcript."""
 
     header: RecordHeader
     parts: tuple[Part, ...] = ()
+    author: Author = "user"
+    sender: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

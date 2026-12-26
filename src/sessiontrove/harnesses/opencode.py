@@ -15,6 +15,7 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
+from sessiontrove.authors import build_user_record, classify_text
 from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._common import (
     chain_records,
@@ -28,6 +29,7 @@ from sessiontrove.harnesses._common import (
 from sessiontrove.records import (
     AssistantRecord,
     AttachmentPart,
+    Author,
     CustomRecord,
     ImagePart,
     Part,
@@ -41,7 +43,6 @@ from sessiontrove.records import (
     Transcript,
     UnknownPart,
     UnknownRecord,
-    UserRecord,
 )
 
 # Bookkeeping part types for step boundaries and workspace snapshots.
@@ -145,27 +146,34 @@ class OpenCode(Harness):
 
 
 def _summarize_row(
-    db_path: Path, row: tuple[Any, ...], previews: dict[str, str]
+    db_path: Path,
+    row: tuple[Any, ...],
+    previews: dict[str, tuple[str, Author, str | None]],
 ) -> Session | None:
     """Return the session row for one ``session`` table record, or None."""
     session_id, parent_id, directory, title, time_created, time_updated = row
     if not isinstance(session_id, str) or not session_id or parent_id:
         return None
+    preview, author, sender = previews.get(session_id, ("", None, None))
     return Session(
         path=db_path,
         key=session_id,
         name=session_id,
         session_id=session_id,
         title=non_empty_str(title),
-        preview=previews.get(session_id, ""),
+        preview=preview,
         started=timestamp_from_epoch(time_created, milliseconds=True),
         updated=timestamp_from_epoch(time_updated, milliseconds=True),
+        author=author,
+        sender=sender,
         cwd=non_empty_str(directory),
     )
 
 
-def _read_previews(connection: sqlite3.Connection) -> dict[str, str]:
-    """Return the first typed user text of each session in ``opencode.db``."""
+def _read_previews(
+    connection: sqlite3.Connection,
+) -> dict[str, tuple[str, Author, str | None]]:
+    """Return ``(preview, author, sender)`` of the first non-system user text."""
     rows = connection.execute(
         "SELECT p.session_id, p.data "
         "FROM part p JOIN message m ON m.id = p.message_id "
@@ -173,7 +181,7 @@ def _read_previews(connection: sqlite3.Connection) -> dict[str, str]:
         "AND json_valid(p.data) AND json_extract(p.data, '$.type') = 'text' "
         "ORDER BY m.time_created, m.id, p.time_created, p.id"
     ).fetchall()
-    previews: dict[str, str] = {}
+    previews: dict[str, tuple[str, Author, str | None]] = {}
     for session_id, raw_part in rows:
         if not isinstance(session_id, str) or session_id in previews:
             continue
@@ -181,9 +189,14 @@ def _read_previews(connection: sqlite3.Connection) -> dict[str, str]:
         if not isinstance(part, dict) or part.get("synthetic") is True:
             continue
         text = part.get("text")
-        preview = format_preview(text) if isinstance(text, str) else ""
+        if not isinstance(text, str) or not text.strip():
+            continue
+        author, sender = classify_text(text)
+        if author == "system":
+            continue
+        preview = format_preview(text)
         if preview:
-            previews[session_id] = preview
+            previews[session_id] = (preview, author, sender)
     return previews
 
 
@@ -206,7 +219,7 @@ def _convert_message(
             for _, part in parts
             if not (isinstance(part, dict) and part.get("type") in _SKIPPED_PART_TYPES)
         )
-        return [UserRecord(header=header, parts=converted)]
+        return [build_user_record(header, converted)]
     if role == "assistant":
         return _convert_assistant(msg_id, message, parts, header)
     return [UnknownRecord(header=header, raw=message)]

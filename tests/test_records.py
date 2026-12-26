@@ -164,6 +164,7 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
             "id": "r1",
             "timestamp": "t1",
             "kind": "user",
+            "author": "user",
             "parts": [
                 {"type": "text", "text": "hello"},
                 {

@@ -131,6 +131,7 @@ def test_finds_conversations_in_an_export_or_its_parent(tmp_path: Path) -> None:
         preview="What is in this image?",
         started="2024-07-19T12:18:45+00:00",
         updated="2024-07-19T12:18:50+00:00",
+        author="user",
         agent="chatgpt",
         machine="",
     )

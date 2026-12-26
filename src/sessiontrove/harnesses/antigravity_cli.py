@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from sessiontrove.authors import build_user_record, classify_text
 from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._common import (
     TEMPORARY_PATTERNS,
@@ -39,6 +40,7 @@ from sessiontrove.harnesses._common import (
 from sessiontrove.records import (
     AssistantRecord,
     AttachmentPart,
+    Author,
     CompactionRecord,
     CustomRecord,
     Part,
@@ -52,7 +54,6 @@ from sessiontrove.records import (
     Transcript,
     UnknownPart,
     UnknownRecord,
-    UserRecord,
 )
 
 _SUMMARY_QUERY = (
@@ -193,6 +194,8 @@ def _summarize(
     has_record = False
     started: str | None = None
     preview = ""
+    author: Author | None = None
+    sender: str | None = None
     with open(path, encoding="utf-8", errors="replace") as handle:
         for record in iter_head_records(handle):
             if record is None:
@@ -202,14 +205,15 @@ def _summarize(
                 continue
             started = started or non_empty_str(record.get("created_at"))
             if not preview and record.get("type") == "USER_INPUT":
-                content = non_empty_str(record.get("content")) or ""
-                preview = format_preview(unwrap_prompt(content, "USER_REQUEST"))
+                found = _preview_from_text(non_empty_str(record.get("content")) or "")
+                if found is not None:
+                    preview, author, sender = found
             if started and preview:
                 break
     if not has_record:
         return None
-    if not preview and summary and summary.preview:
-        preview = format_preview(summary.preview)
+    if not preview and summary is not None and summary.preview:
+        preview, author, sender = _preview_from_summary(summary.preview)
     return Session(
         path=path,
         name=conversation_id,
@@ -217,8 +221,27 @@ def _summarize(
         title=summary.title if summary else None,
         preview=preview,
         started=started,
+        author=author,
+        sender=sender,
         cwd=summary.cwd if summary else None,
     )
+
+
+def _preview_from_text(content: str) -> tuple[str, Author, str | None] | None:
+    """Return ``(preview, author, sender)`` for non-system text, else None."""
+    msg_author, msg_sender = classify_text(content)
+    if msg_author == "system":
+        return None
+    preview = format_preview(unwrap_prompt(content, "USER_REQUEST"))
+    return (preview, msg_author, msg_sender) if preview else None
+
+
+def _preview_from_summary(text: str) -> tuple[str, Author | None, str | None]:
+    """Return preview and optional non-system author from a DB summary preview."""
+    found = _preview_from_text(text)
+    if found is not None:
+        return found
+    return format_preview(text), None, None
 
 
 def _read_summaries(
@@ -313,11 +336,9 @@ def _convert_record(
     kind = record.get("type")
     if kind == "USER_INPUT":
         pending_tools.clear()
-        return UserRecord(
-            header=header,
-            parts=tuple(
-                _text_and_media_parts(record.get("content"), record.get("media"))
-            ),
+        return build_user_record(
+            header,
+            tuple(_text_and_media_parts(record.get("content"), record.get("media"))),
         )
     if kind == "PLANNER_RESPONSE":
         return _convert_planner(record, pending_tools, header)

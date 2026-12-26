@@ -380,3 +380,97 @@ def test_find_sessions_populates_session_id(tmp_path: Path) -> None:
     [session] = scan_archive(tmp_path, (HARNESS,))
 
     assert session.session_id == "native-sess-1"
+    assert session.author == "user"
+
+
+def test_parse_recovers_queued_command_attachments_without_duplicates(
+    tmp_path: Path,
+) -> None:
+    """``queued_command`` attachments appear in order and never duplicate user rows."""
+    session = tmp_path / "session.jsonl"
+    write_lines(
+        session,
+        [
+            record(
+                "user",
+                "u1",
+                None,
+                origin={"kind": "human"},
+                message={"role": "user", "content": "start work"},
+            ),
+            record(
+                "attachment",
+                "att-other",
+                "u1",
+                attachment={"type": "environment", "text": "skip me"},
+            ),
+            record(
+                "attachment",
+                "q1",
+                "att-other",
+                attachment={
+                    "type": "queued_command",
+                    "prompt": "follow up while busy",
+                    "origin": {"kind": "human"},
+                    "commandMode": "prompt",
+                    "timestamp": "2026-08-20T10:02:00.000Z",
+                    "source_uuid": "src-1",
+                },
+            ),
+            record(
+                "attachment",
+                "q-peer",
+                "q1",
+                attachment={
+                    "type": "queued_command",
+                    "prompt": '<agent-message from="worker">done</agent-message>',
+                    "origin": {"kind": "peer", "name": "worker"},
+                    "commandMode": "prompt",
+                    "isMeta": True,
+                },
+            ),
+            record(
+                "attachment",
+                "q-task",
+                "q-peer",
+                attachment={
+                    "type": "queued_command",
+                    "prompt": "<task-notification>finished</task-notification>",
+                    "commandMode": "task-notification",
+                },
+            ),
+            record(
+                "attachment",
+                "q-dup",
+                "q-task",
+                attachment={
+                    "type": "queued_command",
+                    "prompt": "duplicate prompt",
+                    "origin": {"kind": "human"},
+                    "source_uuid": "u2",
+                },
+            ),
+            record(
+                "user",
+                "u2",
+                "q-dup",
+                origin={"kind": "human"},
+                message={"role": "user", "content": "duplicate prompt"},
+            ),
+        ],
+    )
+
+    parsed = HARNESS.parse(Session(path=session))
+
+    users = [entry for entry in parsed.records if isinstance(entry, UserRecord)]
+    assert [u.header.id for u in users] == ["u1", "q1", "q-peer", "q-task", "u2"]
+    assert [(u.author, u.sender) for u in users] == [
+        ("user", None),
+        ("user", None),
+        ("agent", "worker"),
+        ("system", None),
+        ("user", None),
+    ]
+    assert users[1].header.parent_id == "u1"
+    assert users[1].header.timestamp == "2026-08-20T10:02:00.000Z"
+    assert users[4].header.parent_id == "q-task"

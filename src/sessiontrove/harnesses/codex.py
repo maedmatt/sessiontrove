@@ -18,6 +18,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, TextIO
 
+from sessiontrove.authors import build_user_record, classify_text
 from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._common import (
     chain_records,
@@ -33,6 +34,7 @@ from sessiontrove.harnesses._common import (
 )
 from sessiontrove.records import (
     AssistantRecord,
+    Author,
     CompactionRecord,
     CustomRecord,
     ModelChangeRecord,
@@ -48,7 +50,6 @@ from sessiontrove.records import (
     Transcript,
     UnknownPart,
     UnknownRecord,
-    UserRecord,
 )
 
 # Codex compresses a finished rollout with zstd and keeps the name of the
@@ -224,7 +225,7 @@ def _summarize(path: Path, titles: dict[str, str]) -> Session | None:
         else:
             header = {}
             payload = {}
-        preview = _read_preview(handle)
+        preview, author, sender = _read_preview(handle)
     session_id = non_empty_str(payload.get("id"))
     return Session(
         path=path,
@@ -234,20 +235,27 @@ def _summarize(path: Path, titles: dict[str, str]) -> Session | None:
         cwd=non_empty_str(payload.get("cwd")),
         started=non_empty_str(payload.get("timestamp"))
         or non_empty_str(header.get("timestamp")),
+        author=author,
+        sender=sender,
         preview=preview,
     )
 
 
-def _read_preview(handle: TextIO) -> str:
-    """Return the first user message that the user typed, or ``""``."""
+def _read_preview(handle: TextIO) -> tuple[str, Author | None, str | None]:
+    """Return ``(preview, author, sender)`` from the first non-system user message."""
     for record in iter_head_records(handle):
         if not isinstance(record, dict) or record.get("type") != "event_msg":
             continue
-        payload = record.get("payload")
-        preview = format_preview(_read_user_text(payload))
-        if preview and not preview.startswith("<"):
-            return preview
-    return ""
+        raw_text = _read_user_text(record.get("payload"))
+        if not raw_text.strip():
+            continue
+        author, sender = classify_text(raw_text)
+        if author == "system":
+            continue
+        preview = format_preview(raw_text)
+        if preview:
+            return preview, author, sender
+    return "", None, None
 
 
 def _read_user_text(payload: Any) -> str:
@@ -340,9 +348,7 @@ def _convert_event(
     """Return the viewer records for the payload of an ``event_msg`` envelope."""
     kind = payload.get("type")
     if kind == "user_message":
-        return [
-            UserRecord(header=header, parts=(TextPart(text=payload.get("message")),))
-        ]
+        return [build_user_record(header, (TextPart(text=payload.get("message")),))]
     if kind == "agent_message":
         return [
             AssistantRecord(
@@ -371,7 +377,7 @@ def _convert_completed_item(
         return []
     parts = tuple(_convert_part(part) for part in item.get("content") or [])
     if item.get("type") == "UserMessage":
-        return [UserRecord(header=header, parts=parts)]
+        return [build_user_record(header, parts)]
     if item.get("type") == "AgentMessage":
         return [AssistantRecord(header=header, model=context.model, parts=parts)]
     return []

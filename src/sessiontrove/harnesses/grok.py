@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from sessiontrove.authors import classify_text
 from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._blocks import (
     convert_content_block,
@@ -41,6 +42,7 @@ from sessiontrove.harnesses._common import (
 )
 from sessiontrove.records import (
     AssistantRecord,
+    Author,
     CustomRecord,
     Record,
     RecordHeader,
@@ -171,6 +173,8 @@ def _summarize(path: Path, session_id: str, meta: _SessionMeta) -> Session | Non
     """Return the session row of one transcript file, or None when empty."""
     has_record = False
     preview = ""
+    author: Author | None = None
+    sender: str | None = None
     started = meta.started
     with open(path, encoding="utf-8", errors="replace") as handle:
         for record in iter_head_records(handle):
@@ -181,7 +185,9 @@ def _summarize(path: Path, session_id: str, meta: _SessionMeta) -> Session | Non
                 continue
             started = started or non_empty_str(record.get("timestamp"))
             if not preview:
-                preview = _read_preview(record)
+                found = _read_preview(record)
+                if found is not None:
+                    preview, author, sender = found
             if preview and started:
                 break
     if not has_record:
@@ -193,23 +199,32 @@ def _summarize(path: Path, session_id: str, meta: _SessionMeta) -> Session | Non
         title=meta.title,
         preview=preview,
         started=started,
+        author=author,
+        sender=sender,
         cwd=meta.cwd,
     )
 
 
-def _read_preview(record: JsonObject) -> str:
-    """Return the first typed user text from ``record``, or ``""``."""
+def _read_preview(record: JsonObject) -> tuple[str, Author, str | None] | None:
+    """Return ``(preview, author, sender)`` from a non-system user record, else None."""
     if record.get("role") == "user" and isinstance(record.get("message"), dict):
         content = record["message"].get("content")
     elif record.get("type") == "user" and not record.get("synthetic_reason"):
         content = record.get("content")
     else:
-        return ""
-    for text in extract_block_texts(content):
+        return None
+    texts = extract_block_texts(content)
+    joined = "\n".join(texts)
+    if not joined.strip():
+        return None
+    author, sender = classify_text(joined)
+    if author == "system":
+        return None
+    for text in texts:
         preview = format_preview(unwrap_prompt(text, "user_query"))
-        if preview and not preview.startswith("<"):
-            return preview
-    return ""
+        if preview:
+            return preview, author, sender
+    return None
 
 
 def _read_meta(path: Path, store_dir: Path | None = None) -> _SessionMeta:

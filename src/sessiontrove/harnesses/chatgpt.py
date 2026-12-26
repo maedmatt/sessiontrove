@@ -13,6 +13,7 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
+from sessiontrove.authors import build_user_record, classify_text
 from sessiontrove.harness import (
     Asset,
     Harness,
@@ -34,6 +35,7 @@ from sessiontrove.harnesses._common import (
 from sessiontrove.records import (
     AssistantRecord,
     AttachmentPart,
+    Author,
     CustomRecord,
     ImagePart,
     Part,
@@ -44,7 +46,6 @@ from sessiontrove.records import (
     ThinkingPart,
     Transcript,
     UnknownPart,
-    UserRecord,
     to_json,
 )
 
@@ -152,15 +153,18 @@ def _list_exports(root: Path) -> list[Path]:
 
 def _summarize(shard: Path, conversation_id: str, conversation: JsonObject) -> Session:
     """Return the session row of one ChatGPT conversation object."""
+    preview, author, sender = _read_preview(conversation)
     return Session(
         path=shard,
         key=conversation_id,
         name=conversation_id,
         session_id=conversation_id,
         title=non_empty_str(conversation.get("title")),
-        preview=_read_preview(conversation),
+        preview=preview,
         started=timestamp_from_epoch(conversation.get("create_time")),
         updated=timestamp_from_epoch(conversation.get("update_time")),
+        author=author,
+        sender=sender,
     )
 
 
@@ -199,11 +203,13 @@ def _read_asset_names(export: Path) -> dict[str, str]:
     }
 
 
-def _read_preview(conversation: JsonObject) -> str:
-    """Return the first text that the user wrote, or ``""``."""
+def _read_preview(
+    conversation: JsonObject,
+) -> tuple[str, Author | None, str | None]:
+    """Return ``(preview, author, sender)`` from the first non-system user message."""
     mapping = conversation.get("mapping")
     if not isinstance(mapping, dict):
-        return ""
+        return "", None, None
     for node in mapping.values():
         message = node.get("message") if isinstance(node, dict) else None
         if not isinstance(message, dict):
@@ -211,10 +217,17 @@ def _read_preview(conversation: JsonObject) -> str:
         author = message.get("author")
         if not isinstance(author, dict) or author.get("role") != "user":
             continue
-        preview = format_preview(" ".join(_list_texts(message.get("content"))))
+        texts = _list_texts(message.get("content"))
+        joined = "\n".join(texts)
+        if not joined.strip():
+            continue
+        msg_author, msg_sender = classify_text(joined)
+        if msg_author == "system":
+            continue
+        preview = format_preview(" ".join(texts))
         if preview:
-            return preview
-    return ""
+            return preview, msg_author, msg_sender
+    return "", None, None
 
 
 def _list_texts(content: Any) -> list[str]:
@@ -260,7 +273,7 @@ def _convert_message(
         return None
     part_tuple = tuple(parts)
     if role == "user":
-        return UserRecord(header=header, parts=part_tuple)
+        return build_user_record(header, part_tuple)
     if role == "assistant":
         return AssistantRecord(
             header=header, model=metadata.get("model_slug"), parts=part_tuple
