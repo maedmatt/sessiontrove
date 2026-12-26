@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from sessiontrove.records import Author, Part, RecordHeader, TextPart, UserRecord
 
 _FROM_BRACKET_RE = re.compile(
-    r"^\[from\s+([A-Za-z0-9._-]+)(?:\s+[^\]]*)?\]", re.IGNORECASE
+    r"^\[from\s+([A-Za-z0-9._-]+)(?:\s[^\]]*)?\]", re.IGNORECASE
 )
 _HAND_IN_PREFIX_RE = re.compile(r"^\[hand-in\](?:[^\n]*\n|\s+)", re.IGNORECASE)
 _AGENT_MESSAGE_RE = re.compile(
@@ -96,10 +96,13 @@ def build_user_record(
     *,
     origin_kind: str | None = None,
     origin_sender: str | None = None,
+    classification_parts: Sequence[Part] | None = None,
 ) -> UserRecord:
     """Build a :class:`UserRecord` with its shared ``author`` and ``sender``."""
     author, sender = classify_parts(
-        parts, origin_kind=origin_kind, origin_sender=origin_sender
+        parts if classification_parts is None else classification_parts,
+        origin_kind=origin_kind,
+        origin_sender=origin_sender,
     )
     return UserRecord(header=header, parts=parts, author=author, sender=sender)
 

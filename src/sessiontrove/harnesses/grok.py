@@ -184,11 +184,15 @@ def _summarize(path: Path, session_id: str, meta: _SessionMeta) -> Session | Non
             if not isinstance(record, dict):
                 continue
             started = started or non_empty_str(record.get("timestamp"))
-            if not preview:
-                found = _read_preview(record)
+            if author is None or not preview:
+                found = _read_user_start(record)
                 if found is not None:
-                    preview, author, sender = found
-            if preview and started:
+                    msg_preview, msg_author, msg_sender = found
+                    if author is None:
+                        author, sender = msg_author, msg_sender
+                    if not preview and msg_preview:
+                        preview = msg_preview
+            if preview and author is not None and started:
                 break
     if not has_record:
         return None
@@ -205,7 +209,7 @@ def _summarize(path: Path, session_id: str, meta: _SessionMeta) -> Session | Non
     )
 
 
-def _read_preview(record: JsonObject) -> tuple[str, Author, str | None] | None:
+def _read_user_start(record: JsonObject) -> tuple[str, Author, str | None] | None:
     """Return ``(preview, author, sender)`` from a non-system user record, else None."""
     if record.get("role") == "user" and isinstance(record.get("message"), dict):
         content = record["message"].get("content")
@@ -213,18 +217,27 @@ def _read_preview(record: JsonObject) -> tuple[str, Author, str | None] | None:
         content = record.get("content")
     else:
         return None
-    texts = extract_block_texts(content)
-    joined = "\n".join(texts)
-    if not joined.strip():
+    blocks = list_content_blocks(content)
+    non_results = [
+        block
+        for block in blocks
+        if not (isinstance(block, dict) and block.get("type") == "tool_result")
+    ]
+    if blocks and not non_results:
         return None
-    author, sender = classify_text(joined)
+    texts = extract_block_texts(non_results)
+    author, sender = classify_text("\n".join(filter(None, texts)))
     if author == "system":
         return None
-    for text in texts:
-        preview = format_preview(unwrap_prompt(text, "user_query"))
-        if preview:
-            return preview, author, sender
-    return None
+    preview = next(
+        (
+            candidate
+            for text in texts
+            if (candidate := format_preview(unwrap_prompt(text, "user_query")))
+        ),
+        "",
+    )
+    return preview, author, sender
 
 
 def _read_meta(path: Path, store_dir: Path | None = None) -> _SessionMeta:

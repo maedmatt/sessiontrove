@@ -135,22 +135,35 @@ def _summarize(path: Path) -> Session | None:
 
 
 def _read_preview(messages: list[Any]) -> tuple[str, Author | None, str | None]:
-    """Return ``(preview, author, sender)`` from the first non-system user message."""
+    """Return ``(preview, author, sender)`` from the first non-system user turns."""
+    author: Author | None = None
+    sender: str | None = None
+    preview = ""
     for message in messages:
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
-        texts = extract_block_texts(message.get("content"))
-        joined = "\n".join(texts)
-        if not joined.strip():
+        blocks = list_content_blocks(message.get("content"))
+        non_results = [
+            block
+            for block in blocks
+            if not (isinstance(block, dict) and block.get("type") == "tool_result")
+        ]
+        if blocks and not non_results:
             continue
-        author, sender = classify_text(joined)
-        if author == "system":
+        texts = extract_block_texts(non_results)
+        msg_author, msg_sender = classify_text("\n".join(filter(None, texts)))
+        if msg_author == "system":
             continue
-        for text in texts:
-            preview = format_preview(text)
-            if preview:
-                return preview, author, sender
-    return "", None, None
+        if author is None:
+            author, sender = msg_author, msg_sender
+        if not preview:
+            preview = next(
+                (p for text in texts if (p := format_preview(text))),
+                "",
+            )
+        if author is not None and preview:
+            break
+    return preview, author, sender
 
 
 def _read_cwd(thread: JsonObject) -> str | None:

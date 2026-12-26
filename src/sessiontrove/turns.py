@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from sessiontrove.records import Record, UserRecord
 
@@ -61,10 +61,15 @@ def is_turn_start(record: Record) -> bool:
 
 
 def group_turns(records: Sequence[Record]) -> tuple[Turn, ...]:
-    """Group ``records`` in file order into numbered :class:`Turn` objects."""
+    """Group ``records`` in file order into numbered :class:`Turn` objects.
+
+    A non-turn-start record whose parent belongs to a different turn carries
+    that turn number in ``record.header.parent_turn``.
+    """
     turns: list[Turn] = []
     current_number = 0
     current_records: list[Record] = []
+    branch_turn: dict[str, int] = {}
     for record in records:
         if is_turn_start(record):
             if current_records:
@@ -72,12 +77,34 @@ def group_turns(records: Sequence[Record]) -> tuple[Turn, ...]:
                     Turn(number=current_number, records=tuple(current_records))
                 )
             current_number += 1
-            current_records = [record]
+            entry = _with_parent_turn(record, None)
+            current_records = [entry]
+            if entry.header.id:
+                branch_turn[entry.header.id] = current_number
         else:
-            current_records.append(record)
+            parent_id = record.header.parent_id
+            parent_turn = branch_turn.get(parent_id) if parent_id else None
+            target = (
+                parent_turn
+                if parent_turn is not None and parent_turn != current_number
+                else None
+            )
+            entry = _with_parent_turn(record, target)
+            current_records.append(entry)
+            if entry.header.id:
+                branch_turn[entry.header.id] = (
+                    parent_turn if parent_turn is not None else current_number
+                )
     if current_records:
         turns.append(Turn(number=current_number, records=tuple(current_records)))
     return tuple(turns)
+
+
+def _with_parent_turn(record: Record, parent_turn: int | None) -> Record:
+    """Return ``record`` with ``header.parent_turn`` set to ``parent_turn``."""
+    if record.header.parent_turn == parent_turn:
+        return record
+    return replace(record, header=replace(record.header, parent_turn=parent_turn))
 
 
 def count_turns(records: Sequence[Record]) -> int:

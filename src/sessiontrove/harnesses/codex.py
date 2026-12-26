@@ -57,10 +57,8 @@ from sessiontrove.records import (
 # uncompressed file as a prefix.
 _ROLLOUT_PATTERNS = ("*.jsonl", "*.jsonl.zst")
 _ROLLOUT_SUFFIXES = (".jsonl", ".jsonl.zst")
-_OLDER_COPY_RECORD = CustomRecord(
-    header=RecordHeader(id="older-copy"),
-    custom_type="older copy",
-    raw="The newest archived copy of this session is damaged. This is the other copy.",
+_OLDER_COPY_NOTE = (
+    "The newest archived copy of this session is damaged. This is the other copy."
 )
 _ROLLOUT_DIRS = ("sessions", "archived_sessions")
 _SKIPPED_EVENTS = frozenset(
@@ -132,20 +130,21 @@ class Codex(Harness):
         is_older = sibling is not None and _rank_copy(sibling) > _rank_copy(
             session.path
         )
-        first_records: list[Record] = [_OLDER_COPY_RECORD] if is_older else []
+        note = session.note or (_OLDER_COPY_NOTE if is_older else None)
         try:
-            return self._parse_rollout(session, session.path, first_records)
+            return self._parse_rollout(session, session.path, note)
         except OSError:
             if sibling is None or not _is_same_session(sibling, session):
                 raise
-            return self._parse_rollout(session, sibling, [_OLDER_COPY_RECORD])
+            return self._parse_rollout(session, sibling, _OLDER_COPY_NOTE)
 
     # Private methods.
 
     def _parse_rollout(
-        self, session: Session, path: Path, records: list[Record]
+        self, session: Session, path: Path, note: str | None
     ) -> Transcript:
-        """Return the transcript in ``path``, after the given first records."""
+        """Return the transcript in ``path``, carrying any reader ``note``."""
+        records: list[Record] = []
         session_id: str | None = None
         started: str | None = None
         cwd: str | None = None
@@ -192,6 +191,7 @@ class Codex(Harness):
             title=session.title or _title_for_session(session, session_id),
             started=started,
             cwd=cwd,
+            note=note,
         )
 
 
@@ -235,11 +235,14 @@ def _is_same_session(sibling: Path, session: Session) -> bool:
 
 def _summarize_group(paths: Sequence[Path], titles: dict[str, str]) -> Session | None:
     """Return the session row of the first readable rollout in ``paths``."""
-    for path in paths:
+    for index, path in enumerate(paths):
         try:
-            return _summarize(path, titles)
+            session = _summarize(path, titles)
         except READER_ERRORS:
             continue
+        if session is None:
+            return None
+        return replace(session, note=_OLDER_COPY_NOTE) if index > 0 else session
     return None
 
 
@@ -305,35 +308,43 @@ def _summarize(path: Path, titles: dict[str, str]) -> Session | None:
 
 
 def _read_preview(handle: TextIO) -> tuple[str, Author | None, str | None]:
-    """Return ``(preview, author, sender)`` from the first non-system user message."""
+    """Return ``(preview, author, sender)`` from the first non-system user turns."""
+    author: Author | None = None
+    sender: str | None = None
+    preview = ""
     for record in iter_head_records(handle):
         if not isinstance(record, dict) or record.get("type") != "event_msg":
             continue
-        raw_text = _read_user_text(record.get("payload"))
-        if not raw_text.strip():
+        texts = _read_user_texts(record.get("payload"))
+        if texts is None:
             continue
-        author, sender = classify_text(raw_text)
-        if author == "system":
+        non_empty = [text for text in texts if text]
+        msg_author, msg_sender = classify_text("\n".join(non_empty))
+        if msg_author == "system":
             continue
-        preview = format_preview(raw_text)
-        if preview:
-            return preview, author, sender
-    return "", None, None
+        if author is None:
+            author, sender = msg_author, msg_sender
+        if not preview:
+            preview = format_preview(" ".join(non_empty))
+        if author is not None and preview:
+            break
+    return preview, author, sender
 
 
-def _read_user_text(payload: Any) -> str:
-    """Return the text of a user message event in either format, or ``""``."""
+def _read_user_texts(payload: Any) -> list[str] | None:
+    """Return text parts of a user message event, or None for other events."""
     if not isinstance(payload, dict):
-        return ""
+        return None
     if payload.get("type") == "user_message":
-        return str(payload.get("message") or "")
+        text = payload.get("message")
+        return [text] if isinstance(text, str) else []
     item = payload.get("item")
     if payload.get("type") != "item_completed" or not isinstance(item, dict):
-        return ""
+        return None
     if item.get("type") != "UserMessage":
-        return ""
+        return None
     parts = [_convert_part(part) for part in item.get("content") or []]
-    return " ".join(part.text or "" for part in parts if isinstance(part, TextPart))
+    return [part.text for part in parts if isinstance(part, TextPart) and part.text]
 
 
 def _title_for_session(session: Session, session_id: str | None) -> str | None:

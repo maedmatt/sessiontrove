@@ -155,3 +155,69 @@ def test_system_messages_stay_inside_current_turn_while_agents_start_turns() -> 
     assert [r.header.id for r in turns[1].records] == ["u1", "s1", "a1"]
     assert [r.header.id for r in turns[2].records] == ["ag1"]
     assert count_turns(records) == 2
+
+
+def test_group_turns_keeps_file_order_and_marks_replies_to_another_turn() -> None:
+    """A reply whose parent belongs to another turn carries that turn number."""
+    records = (
+        UserRecord(
+            header=RecordHeader(id="u1", parent_id=None),
+            parts=(TextPart(text="prompt A"),),
+        ),
+        UserRecord(
+            header=RecordHeader(id="u2", parent_id=None),
+            parts=(TextPart(text="prompt B"),),
+        ),
+        AssistantRecord(
+            header=RecordHeader(id="a1", parent_id="u1"),
+            parts=(TextPart(text="reply to A"),),
+        ),
+        ToolResultRecord(
+            header=RecordHeader(id="t1", parent_id="a1"),
+            tool_name="bash",
+            parts=(TextPart(text="out"),),
+        ),
+        AssistantRecord(
+            header=RecordHeader(id="b1", parent_id="u2"),
+            parts=(TextPart(text="reply to B"),),
+        ),
+    )
+
+    turns = group_turns(records)
+
+    assert [t.number for t in turns] == [1, 2]
+    assert [r.header.id for r in turns[0].records] == ["u1"]
+    assert [r.header.id for r in turns[1].records] == ["u2", "a1", "t1", "b1"]
+    assert [r.header.parent_turn for r in turns[0].records] == [None]
+    assert [r.header.parent_turn for r in turns[1].records] == [None, 1, 1, None]
+
+
+def test_group_turns_linear_replies_and_self_cycles_leave_parent_turn_none() -> None:
+    """Linear replies and malformed self-parent links do not invent foreign turns."""
+    records = (
+        UserRecord(
+            header=RecordHeader(id="u1", parent_id=None),
+            parts=(TextPart(text="one"),),
+        ),
+        AssistantRecord(
+            header=RecordHeader(id="a1", parent_id="u1"),
+            parts=(TextPart(text="reply 1"),),
+        ),
+        UserRecord(
+            header=RecordHeader(id="u2", parent_id="a1"),
+            parts=(TextPart(text="two"),),
+        ),
+        AssistantRecord(
+            header=RecordHeader(id="a2", parent_id="a2"),
+            parts=(TextPart(text="self cycle"),),
+        ),
+    )
+
+    turns = group_turns(records)
+
+    assert [r.header.parent_turn for t in turns for r in t.records] == [
+        None,
+        None,
+        None,
+        None,
+    ]

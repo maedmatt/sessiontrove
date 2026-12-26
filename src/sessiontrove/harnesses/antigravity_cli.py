@@ -196,29 +196,14 @@ def _summarize(
     """Return the session row of one transcript file, or None when empty."""
     if summary is not None and summary.is_subagent:
         return None
-    has_record = False
-    started: str | None = None
-    preview = ""
-    author: Author | None = None
-    sender: str | None = None
-    with open(path, encoding="utf-8", errors="replace") as handle:
-        for record in iter_head_records(handle):
-            if record is None:
-                continue
-            has_record = True
-            if not isinstance(record, dict):
-                continue
-            started = started or non_empty_str(record.get("created_at"))
-            if not preview and record.get("type") == "USER_INPUT":
-                found = _preview_from_text(non_empty_str(record.get("content")) or "")
-                if found is not None:
-                    preview, author, sender = found
-            if started and preview:
-                break
-    if not has_record:
+    head = _read_head_summary(path)
+    if head is None:
         return None
+    started, preview, author, sender = head
     if not preview and summary is not None and summary.preview:
-        preview, author, sender = _preview_from_summary(summary.preview)
+        preview, summary_author, summary_sender = _preview_from_summary(summary.preview)
+        if author is None:
+            author, sender = summary_author, summary_sender
     return Session(
         path=path,
         name=conversation_id,
@@ -232,20 +217,55 @@ def _summarize(
     )
 
 
-def _preview_from_text(content: str) -> tuple[str, Author, str | None] | None:
-    """Return ``(preview, author, sender)`` for non-system text, else None."""
+def _read_head_summary(
+    path: Path,
+) -> tuple[str | None, str, Author | None, str | None] | None:
+    """Return ``(started, preview, author, sender)`` from head records, or None."""
+    has_record = False
+    started: str | None = None
+    preview = ""
+    author: Author | None = None
+    sender: str | None = None
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for record in iter_head_records(handle):
+            if record is None:
+                continue
+            has_record = True
+            if not isinstance(record, dict):
+                continue
+            started = started or non_empty_str(record.get("created_at"))
+            if (author is None or not preview) and record.get("type") == "USER_INPUT":
+                author, sender, preview = _update_user_start(
+                    non_empty_str(record.get("content")) or "", author, sender, preview
+                )
+            if started and preview and author is not None:
+                break
+    return (started, preview, author, sender) if has_record else None
+
+
+def _update_user_start(
+    content: str,
+    author: Author | None,
+    sender: str | None,
+    preview: str,
+) -> tuple[Author | None, str | None, str]:
+    """Update starter ``(author, sender)`` and ``preview`` from one USER_INPUT."""
     msg_author, msg_sender = classify_text(content)
     if msg_author == "system":
-        return None
-    preview = format_preview(unwrap_prompt(content, "USER_REQUEST"))
-    return (preview, msg_author, msg_sender) if preview else None
+        return author, sender, preview
+    if author is None:
+        author, sender = msg_author, msg_sender
+    if not preview:
+        preview = format_preview(unwrap_prompt(content, "USER_REQUEST"))
+    return author, sender, preview
 
 
 def _preview_from_summary(text: str) -> tuple[str, Author | None, str | None]:
     """Return preview and optional non-system author from a DB summary preview."""
-    found = _preview_from_text(text)
-    if found is not None:
-        return found
+    msg_author, msg_sender = classify_text(text)
+    preview = format_preview(unwrap_prompt(text, "USER_REQUEST"))
+    if msg_author != "system" and preview:
+        return preview, msg_author, msg_sender
     return format_preview(text), None, None
 
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from sessiontrove.authors import (
@@ -149,3 +151,26 @@ def test_format_author_label() -> None:
     assert format_author_label("agent", "claude") == "agent (claude)"
     assert format_author_label("agent", None) == "agent"
     assert format_author_label("system", None) == "system"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[from peer" + " " * 100_000 + "x",
+        "[from peer" + "\t" * 100_000 + "]",
+        "[hand-in]" + " " * 100_000 + "x",
+        "<agent-message" + " " * 100_000 + "x",
+        "<agent-message" + " from=!" * 15_000,
+        "<teammate-message" + " teammate_id=!" * 10_000,
+        "<timestamp>" + "a" * 100_000,
+        "<USER_REQUEST>" + " " * 100_000 + "x",
+        "<USER_REQUEST>" + "</USER_REQUEST> " * 6_000 + "x",
+        "<pasted_content " + "a" * 100_000 + ">x",
+    ],
+)
+def test_classify_text_stays_linear_on_long_unclosed_markers(text: str) -> None:
+    """Every author and wrapper pattern finishes quickly on 100,000-char inputs."""
+    start = time.perf_counter()
+    classify_text(text)
+    elapsed_s = time.perf_counter() - start
+    assert elapsed_s < 0.5, f"classify_text took {elapsed_s:.3f}s"

@@ -9,11 +9,16 @@ holds a list of conversations, next to the attachment files, which are named
 
 from __future__ import annotations
 
+import os
+import stat
+import threading
+from collections import OrderedDict
 from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from sessiontrove.authors import build_user_record, classify_text
+from sessiontrove.authors import build_user_record
 from sessiontrove.harness import (
     Asset,
     Harness,
@@ -46,6 +51,7 @@ from sessiontrove.records import (
     ThinkingPart,
     Transcript,
     UnknownPart,
+    UserRecord,
     to_json,
 )
 
@@ -62,6 +68,22 @@ _EMPTY_CONTENT_VALUES: tuple[Any, ...] = (None, "", [], {})
 _RECOGNIZED_CONTENT_TYPES = frozenset(
     {"text", "multimodal_text", "code", "execution_output"}
 )
+_SHARD_CACHE_SIZE = 16
+
+type _FileStamp = tuple[str, int, int, int, int]
+
+
+@dataclass(frozen=True, slots=True)
+class _CachedShard:
+    """Decoded conversations of one shard file, in file order and by id."""
+
+    items: tuple[tuple[str, JsonObject], ...]
+    by_id: dict[str, JsonObject]
+
+
+_CACHE_LOCK = threading.Lock()
+_SHARD_CACHE: OrderedDict[_FileStamp, _CachedShard] = OrderedDict()
+_ASSET_NAMES_CACHE: OrderedDict[_FileStamp, dict[str, str]] = OrderedDict()
 
 
 class ChatGpt(Harness):
@@ -77,7 +99,7 @@ class ChatGpt(Harness):
             if not shard.name.startswith("conversations-"):
                 continue
             yield from iter_sessions(
-                _read_conversations(shard),
+                _read_shard(shard).items,
                 lambda item, s=shard: _summarize(s, item[0], item[1]),
             )
 
@@ -163,7 +185,7 @@ def _list_exports(root: Path) -> list[Path]:
 
 def _summarize(shard: Path, conversation_id: str, conversation: JsonObject) -> Session:
     """Return the session row of one ChatGPT conversation object."""
-    preview, author, sender = _read_preview(conversation)
+    preview, author, sender = _read_preview(conversation, shard.parent)
     return Session(
         path=shard,
         key=conversation_id,
@@ -178,93 +200,123 @@ def _summarize(shard: Path, conversation_id: str, conversation: JsonObject) -> S
     )
 
 
-def _read_conversations(shard: Path) -> list[tuple[str, JsonObject]]:
-    """Return ``(id, conversation)`` pairs for the conversations in one file."""
+def _file_stamp(path: Path) -> _FileStamp | None:
+    """Return a regular-file identity stamp for ``path``, or None for links/missing."""
+    try:
+        status = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(status.st_mode):
+        return None
+    return (
+        os.path.realpath(path),
+        status.st_dev,
+        status.st_ino,
+        status.st_mtime_ns,
+        status.st_size,
+    )
+
+
+def _read_shard(shard: Path) -> _CachedShard:
+    """Decode ``shard`` once per file state, reusing a bounded LRU cache."""
+    stamp = _file_stamp(shard)
+    if stamp is None:
+        return _CachedShard((), {})
+    with _CACHE_LOCK:
+        cached = _SHARD_CACHE.get(stamp)
+        if cached is not None:
+            _SHARD_CACHE.move_to_end(stamp)
+            return cached
     conversations = read_json_file(shard)
     if not isinstance(conversations, list):
-        return []
-    found: list[tuple[str, JsonObject]] = []
+        return _CachedShard((), {})
+    items: list[tuple[str, JsonObject]] = []
+    by_id: dict[str, JsonObject] = {}
     for conversation in conversations:
         if not isinstance(conversation, dict):
             continue
         conversation_id = conversation.get("id") or conversation.get("conversation_id")
         if conversation_id:
-            found.append((str(conversation_id), conversation))
-    return found
+            cid = str(conversation_id)
+            items.append((cid, conversation))
+            by_id.setdefault(cid, conversation)
+    result = _CachedShard(tuple(items), by_id)
+    with _CACHE_LOCK:
+        _SHARD_CACHE[stamp] = result
+        _SHARD_CACHE.move_to_end(stamp)
+        while len(_SHARD_CACHE) > _SHARD_CACHE_SIZE:
+            _SHARD_CACHE.popitem(last=False)
+    return result
 
 
 def _load_conversation(session: Session) -> JsonObject:
     """Return the conversation that ``session`` refers to."""
-    for conversation_id, conversation in _read_conversations(session.path):
-        if conversation_id == session.key:
-            return conversation
+    conversation = _read_shard(session.path).by_id.get(session.key)
+    if conversation is not None:
+        return conversation
     raise OSError(f"conversation not found in {session.path}")
 
 
 def _read_asset_names(export: Path) -> dict[str, str]:
     """Return the original file name of each attachment file in the export."""
-    value = read_json_file(export / "conversation_asset_file_names.json")
+    path = export / "conversation_asset_file_names.json"
+    stamp = _file_stamp(path)
+    if stamp is None:
+        return {}
+    with _CACHE_LOCK:
+        cached = _ASSET_NAMES_CACHE.get(stamp)
+        if cached is not None:
+            _ASSET_NAMES_CACHE.move_to_end(stamp)
+            return cached
+    value = read_json_file(path)
     if not isinstance(value, dict):
         return {}
-    return {
+    names = {
         key: name
         for key, name in value.items()
         if isinstance(key, str) and isinstance(name, str)
     }
+    with _CACHE_LOCK:
+        _ASSET_NAMES_CACHE[stamp] = names
+        _ASSET_NAMES_CACHE.move_to_end(stamp)
+        while len(_ASSET_NAMES_CACHE) > _SHARD_CACHE_SIZE:
+            _ASSET_NAMES_CACHE.popitem(last=False)
+    return names
 
 
 def _read_preview(
-    conversation: JsonObject,
+    conversation: JsonObject, export: Path
 ) -> tuple[str, Author | None, str | None]:
-    """Return ``(preview, author, sender)`` from the first non-system user message."""
+    """Return ``(preview, author, sender)`` from the first non-system user turns."""
     mapping = conversation.get("mapping")
     if not isinstance(mapping, dict):
         return "", None, None
+    author: Author | None = None
+    sender: str | None = None
+    preview = ""
+    placeholder = RecordHeader(id="preview")
     for node in mapping.values():
         message = node.get("message") if isinstance(node, dict) else None
         if not isinstance(message, dict):
             continue
-        author = message.get("author")
-        if not isinstance(author, dict) or author.get("role") != "user":
+        msg_author_obj = message.get("author")
+        if not isinstance(msg_author_obj, dict) or msg_author_obj.get("role") != "user":
             continue
-        texts = _list_texts(message.get("content"))
-        joined = "\n".join(texts)
-        if not joined.strip():
+        converted = _convert_message(message, export, {}, placeholder)
+        if not isinstance(converted, UserRecord) or converted.author == "system":
             continue
-        msg_author, msg_sender = classify_text(joined)
-        if msg_author == "system":
-            continue
-        preview = format_preview(" ".join(texts))
-        if preview:
-            return preview, msg_author, msg_sender
-    return "", None, None
-
-
-def _list_texts(content: Any) -> list[str]:
-    """Return the texts in the content of one message, including transcriptions."""
-    if not isinstance(content, dict):
-        return []
-    parts = content.get("parts")
-    texts = [
-        text
-        for part in (parts if isinstance(parts, list) else ())
-        if (text := _part_preview_text(part)) is not None
-    ]
-    if texts:
-        return texts
-    fallback = non_empty_str(content.get("text")) or non_empty_str(
-        content.get("content")
-    )
-    return [fallback] if fallback is not None else []
-
-
-def _part_preview_text(part: Any) -> str | None:
-    """Return the text of one content part for previews, or None."""
-    if isinstance(part, str):
-        return part
-    if isinstance(part, dict) and part.get("content_type") == "audio_transcription":
-        return non_empty_str(part.get("text"))
-    return None
+        if author is None:
+            author, sender = converted.author, converted.sender
+        if not preview:
+            texts = [
+                part.text
+                for part in converted.parts
+                if isinstance(part, TextPart) and part.text
+            ]
+            preview = format_preview(" ".join(texts))
+        if author is not None and preview:
+            break
+    return preview, author, sender
 
 
 def _convert_message(

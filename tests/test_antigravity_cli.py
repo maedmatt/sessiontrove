@@ -460,3 +460,42 @@ def test_brain_skips_temporary_and_lock_files(
     assert (archived / "note.md").is_file()
     assert not (archived / "partial.tmp").exists()
     assert not (archived / "active.lock").exists()
+
+
+def test_media_only_first_user_turn_keeps_user_starter(tmp_path: Path) -> None:
+    """A media-only first USER_INPUT keeps starter ``user`` before a peer turn."""
+    store = tmp_path / "antigravity-cli"
+    transcript = store / "brain/conv-img/.system_generated/logs/transcript_full.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "USER_INPUT",
+                        "created_at": "2026-03-01T10:00:00Z",
+                        "media": [
+                            {"uri": "file:///tmp/shot.png", "mime_type": "image/png"}
+                        ],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "USER_INPUT",
+                        "created_at": "2026-03-01T10:01:00Z",
+                        "content": "[from peer] follow up",
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    [session] = list(HARNESS.find_sessions(store))
+    first_user = HARNESS.parse(session).records[0]
+
+    assert isinstance(first_user, UserRecord)
+    assert (first_user.author, first_user.sender) == ("user", None)
+    assert (session.author, session.sender) == ("user", None)
+    assert session.preview == "[from peer] follow up"

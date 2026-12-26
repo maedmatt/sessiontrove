@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
+import pytest
+
+import sessiontrove.harnesses.chatgpt as chatgpt_module
 from sessiontrove.harness import Asset, Host
 from sessiontrove.harnesses.chatgpt import HARNESS
 from sessiontrove.records import (
@@ -345,3 +349,102 @@ def test_malformed_parts_do_not_hide_a_conversation(tmp_path: Path) -> None:
     shard.write_text(json.dumps([conversation]), encoding="utf-8")
 
     assert len(scan_archive(export, (HARNESS,))) == 1
+
+
+def test_image_only_first_user_turn_keeps_user_starter(tmp_path: Path) -> None:
+    """An image-only first user turn keeps starter ``user`` before a peer turn."""
+    export = tmp_path / "export"
+    export.mkdir()
+    (export / "file-img.dat").write_bytes(b"\x89PNG\r\n\x1a\nimg")
+    conversation = {
+        "id": "c-img",
+        "mapping": {
+            "n1": {
+                "id": "n1",
+                "parent": None,
+                "message": {
+                    "author": {"role": "user"},
+                    "content": {
+                        "content_type": "multimodal_text",
+                        "parts": [
+                            {
+                                "content_type": "image_asset_pointer",
+                                "asset_pointer": "file-service://file-img",
+                            }
+                        ],
+                    },
+                },
+            },
+            "n2": {
+                "id": "n2",
+                "parent": "n1",
+                "message": {
+                    "author": {"role": "user"},
+                    "content": {"content_type": "text", "parts": ["[from peer] hi"]},
+                },
+            },
+        },
+    }
+    (export / "conversations-000.json").write_text(
+        json.dumps([conversation]), encoding="utf-8"
+    )
+
+    [session] = scan_archive(export, (HARNESS,))
+    first_user = HARNESS.parse(session).records[0]
+
+    assert isinstance(first_user, UserRecord)
+    assert (first_user.author, first_user.sender) == ("user", None)
+    assert (session.author, session.sender) == ("user", None)
+    assert session.preview == "[from peer] hi"
+
+
+def test_shard_is_decoded_once_across_listing_and_batch_parses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 15-conversation shard decodes once across reads and reloads on edit."""
+    export = tmp_path / "export"
+    export.mkdir()
+    conversations = [
+        {
+            "id": f"conv-{index}",
+            "title": f"Chat {index}",
+            "mapping": {
+                "u1": {
+                    "id": "u1",
+                    "parent": None,
+                    "message": {
+                        "author": {"role": "user"},
+                        "content": {"content_type": "text", "parts": [f"msg {index}"]},
+                    },
+                }
+            },
+        }
+        for index in range(15)
+    ]
+    shard = export / "conversations-000.json"
+    shard.write_text(json.dumps(conversations), encoding="utf-8")
+
+    real_read = chatgpt_module.read_json_file
+    decode_count = 0
+
+    def counting_read(path: Path) -> Any:
+        nonlocal decode_count
+        if path == shard:
+            decode_count += 1
+        return real_read(path)
+
+    monkeypatch.setattr(chatgpt_module, "read_json_file", counting_read)
+
+    sessions = scan_archive(export, (HARNESS,))
+    assert len(sessions) == 15
+    for session in sessions:
+        parsed = HARNESS.parse(session)
+        assert len(parsed.records) == 1
+    assert decode_count == 1
+
+    # Updating the shard invalidates the cached decode.
+    conversations[0]["title"] = "Updated Chat 0"
+    shard.write_text(json.dumps(conversations), encoding="utf-8")
+    updated = HARNESS.parse(sessions[0])
+    assert updated.title == "Updated Chat 0"
+    assert decode_count == 2

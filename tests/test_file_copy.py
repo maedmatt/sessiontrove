@@ -77,10 +77,11 @@ def test_same_size_rewrite_within_two_seconds_is_copied(
     outcome = ArchiveWriter(machine_dir).copy(
         session, "agent", Path("sessions/session.jsonl")
     )
-    assert outcome == CopyOutcome(copied=True, kept_previous=False)
+    assert outcome == CopyOutcome(copied=True, kept_previous=True)
     copied = machine_dir / "agent/sessions/session.jsonl"
     assert copied.read_text(encoding="utf-8") == "BBBB"
-    assert not (machine_dir / "agent/.previous").exists()
+    previous = list((machine_dir / "agent/.previous/sessions").iterdir())
+    assert [path.read_text(encoding="utf-8") for path in previous] == ["AAAA"]
 
 
 def test_dry_run_agrees_with_a_real_run_on_whole_second_times(

@@ -13,6 +13,8 @@ from typing import Literal
 from sessiontrove.private_files import ensure_private_file_mode
 from sessiontrove.sqlite_snapshot import has_sqlite_data_loss
 
+_COMPARE_CHUNK_BYTES = 65536
+
 # ENOTSUP and EOPNOTSUPP are one number on Linux and two on macOS, where exFAT
 # answers with ENOTSUP.
 _HARDLINK_UNSUPPORTED_ERRNOS = frozenset(
@@ -46,9 +48,29 @@ def has_data_loss(
     if kind == "sqlite":
         return has_sqlite_data_loss(archived, candidate)
     try:
-        return os.lstat(candidate).st_size < archived_stat.st_size
+        candidate_size = os.lstat(candidate).st_size
     except OSError:
         return True
+    if candidate_size < archived_stat.st_size:
+        return True
+    if archived.suffix.lower() == ".jsonl":
+        return not _is_byte_prefix(archived, candidate)
+    return False
+
+
+def _is_byte_prefix(prefix_path: Path, full_path: Path) -> bool:
+    """Return whether every byte of ``prefix_path`` begins ``full_path``."""
+    try:
+        with (
+            open(prefix_path, "rb") as prefix_handle,
+            open(full_path, "rb") as full_handle,
+        ):
+            while chunk := prefix_handle.read(_COMPARE_CHUNK_BYTES):
+                if full_handle.read(len(chunk)) != chunk:
+                    return False
+    except OSError:
+        return False
+    return True
 
 
 def install_copy(
