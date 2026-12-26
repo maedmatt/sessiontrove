@@ -62,11 +62,12 @@ local player, while PDFs and other attachments get local open or download
 links. This only reads the export; the `archive` command does not copy it yet.
 
 The interface is agent-neutral: each agent has a small reader that adapts its
-native session format to the records the viewer renders. ChatGPT, Pi, Claude
-Code, Codex, OMP, and OpenClaw readers exist today; further agents can be added
-the same way. OMP and OpenClaw store Pi-format sessions, so their readers share
-the Pi core. When an archive holds several machines, a selector in the sidebar
-narrows the list to one.
+native session format to the records the viewer renders. Readers exist for all
+supported agents (Amp, Antigravity CLI, ChatGPT, Claude Code, Codex, Grok, OMP,
+OpenClaw, OpenCode, and Pi); further agents can be added the same way. OMP and
+OpenClaw store Pi-format sessions, so their readers share the Pi core. When an
+archive holds several machines, a selector in the sidebar narrows the list to
+one.
 
 ## Supported agents
 
@@ -144,7 +145,7 @@ HARNESS = Example()
 
 `name` is the agent's directory inside `<archive>/<machine>`. `host` gives the home directory, the environment, and the platform of the computer. Each `Source` is a file or directory tree to copy: `path` on this computer, `target` inside the agent's directory, and optional `patterns` and `exclude_patterns`. A pattern without `/` is matched against the file name, and one with `/` against the path below `path`. `kind="sqlite"` marks files that are SQLite databases, so they are copied as consistent snapshots. Sources that do not exist are skipped. Modules whose names start with an underscore are not loaded, so shared code can live there. `tests/test_pi.py` is the shortest test to copy, and `harnesses/antigravity_cli.py` shows every option in use.
 
-To show the agent's sessions in the viewer, the same class also implements `find_sessions(store_dir)`, which yields a `Session` for each session in one harness directory of one machine, and `parse(session)`, which returns a `Transcript` of typed records from `sessiontrove.records`. `asset(session, filename)` is optional and serves attachments. An agent without these methods is archived but not listed in the viewer. `harnesses/pi.py` with the shared `harnesses/_pi_format.py` is the shortest reader to copy.
+To show the agent's sessions in the viewer, the same class also implements `find_sessions(store_dir)`, which yields a `Session` for each session in one harness directory of one machine, and `parse(session)`, which returns a `Transcript` of typed records from `sessiontrove.records`. `asset(session, filename)` is optional and serves attachments, and `store_dirs(root)` is optional for stores outside `<machine>/<name>`. An agent without these methods is archived but not listed in the viewer. Shared file, JSONL, SQLite, URI, timestamp, and chaining helpers live in `harnesses/_common.py`, and shared Anthropic-style content-block converters live in `harnesses/_blocks.py`. `harnesses/amp.py` is the shortest standalone reader to copy, and `harnesses/pi.py` with `harnesses/_pi_format.py` shows how Pi-format harnesses share a reader.
 
 ## Development
 
