@@ -48,7 +48,7 @@ _SYSTEM_PREFIXES = (
     "Stop hook feedback:",
 )
 _AGENT_ORIGINS = frozenset({"peer", "coordinator"})
-_SYSTEM_ORIGINS = frozenset({"task-notification", "auto-continuation"})
+SYSTEM_ORIGINS = frozenset({"task-notification", "auto-continuation"})
 
 
 def classify_text(
@@ -68,7 +68,7 @@ def classify_text(
     if origin_kind in _AGENT_ORIGINS:
         fallback = "coordinator" if origin_kind == "coordinator" else None
         return "agent", origin_sender or fallback
-    if origin_kind in _SYSTEM_ORIGINS:
+    if origin_kind in SYSTEM_ORIGINS:
         return "system", None
 
     if _is_system_text(raw) or (unwrapped != raw and _is_system_text(unwrapped)):

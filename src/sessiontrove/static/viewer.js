@@ -32,7 +32,7 @@ const state = {
   sessions: [],
   filter: "",
   authorFilter: loadAuthorFilter(),
-  agentFilter: null,
+  agentFilter: "",
   machineFilter: "",
   session: null,
   activeLeaf: null,
@@ -102,51 +102,110 @@ function renderAuthorFilter() {
       saveAuthorFilter(value);
       renderAuthorFilter();
       renderSessionList();
-      if (state.session) renderConversation(state.session);
+      if (state.session) showConversation();
     });
     box.append(button);
   }
 }
 
-function renderFilters() {
-  const box = $("filters");
-  const agents = [...new Set(state.sessions.map((s) => s.agent))].sort();
-  box.replaceChildren();
-  box.hidden = agents.length < 2;
-  if (box.hidden) return;
-  for (const agent of agents) {
-    const count = state.sessions.filter((s) => s.agent === agent).length;
-    const chip = el("button", "filter-chip", `${agent} ${count}`);
-    chip.dataset.agent = agent;
-    chip.title = "filter by agent; click again to clear";
-    if (state.agentFilter === agent) chip.classList.add("active");
-    chip.addEventListener("click", () => {
-      state.agentFilter = state.agentFilter === agent ? null : agent;
+/* Dropdown of the values of one session field, with their counts. */
+function renderMenu(menu, field, allLabel, selected, choose) {
+  const counts = new Map();
+  for (const session of state.sessions) {
+    const value = session[field];
+    if (value) counts.set(value, (counts.get(value) || 0) + 1);
+  }
+  menu.hidden = counts.size < 2;
+  if (menu.hidden) return;
+  const choices = [["", allLabel, state.sessions.length]];
+  for (const value of [...counts.keys()].sort()) {
+    choices.push([value, value, counts.get(value)]);
+  }
+  const button = el("button", "menu-button");
+  button.setAttribute("aria-haspopup", "listbox");
+  button.setAttribute("aria-expanded", "false");
+  button.classList.toggle("active", selected !== "");
+  const options = el("div", "menu-options");
+  options.setAttribute("role", "listbox");
+  options.setAttribute("aria-label", field);
+  options.hidden = true;
+  for (const [value, label, count] of choices) {
+    const option = el("button", "menu-option");
+    option.append(el("span", "menu-label", label), el("span", "menu-count", count));
+    option.setAttribute("role", "option");
+    option.setAttribute("aria-selected", String(value === selected));
+    option.tabIndex = -1;
+    option.addEventListener("click", () => {
+      choose(value);
       renderFilters();
       renderSessionList();
+      menu.querySelector(".menu-button").focus();
     });
-    box.append(chip);
+    options.append(option);
+    if (value !== selected) continue;
+    button.append(el("span", "menu-label", label), el("span", "menu-count", count));
+  }
+  button.addEventListener("click", () => openMenu(menu, options.hidden));
+  menu.replaceChildren(button, options);
+}
+
+function openMenu(menu, open) {
+  const options = menu.querySelector(".menu-options");
+  if (!options) return;
+  options.hidden = !open;
+  menu.querySelector(".menu-button").setAttribute("aria-expanded", String(open));
+  if (open) options.querySelector('[aria-selected="true"]').focus();
+}
+
+/* Move through an open menu with the arrow keys, Home, and End. */
+function handleMenuKey(event) {
+  const menu = event.currentTarget;
+  const options = [...menu.querySelectorAll(".menu-option")];
+  const isOpen = !menu.querySelector(".menu-options").hidden;
+  const last = options.length - 1;
+  const current = options.indexOf(document.activeElement);
+  const targets = {
+    ArrowDown: Math.min(current + 1, last),
+    ArrowUp: Math.max(current - 1, 0),
+    Home: 0,
+    End: last,
+  };
+  if (isOpen && event.key === "Escape") {
+    openMenu(menu, false);
+    menu.querySelector(".menu-button").focus();
+  } else if (isOpen && event.key in targets) {
+    options[targets[event.key]].focus();
+  } else if (!isOpen && event.key === "ArrowDown") {
+    openMenu(menu, true);
+  } else {
+    return;
+  }
+  event.preventDefault();
+}
+
+function setUpMenus() {
+  const menus = [...document.querySelectorAll(".menu")];
+  for (const menu of menus) {
+    menu.addEventListener("keydown", handleMenuKey);
+  }
+  /* Not focusout: Safari does not focus a clicked button, so the menu would
+     close before the click arrives. */
+  for (const type of ["pointerdown", "focusin"]) {
+    document.addEventListener(type, (event) => {
+      for (const menu of menus) {
+        if (!menu.contains(event.target)) openMenu(menu, false);
+      }
+    });
   }
 }
 
-function renderMachines() {
-  const select = $("machine");
-  const machines = [
-    ...new Set(state.sessions.map((s) => s.machine).filter(Boolean)),
-  ].sort();
-  select.hidden = machines.length < 2;
-  if (select.hidden) return;
-  select.replaceChildren();
-  const all = el("option", "", `all machines (${state.sessions.length})`);
-  all.value = "";
-  select.append(all);
-  for (const machine of machines) {
-    const count = state.sessions.filter((s) => s.machine === machine).length;
-    const option = el("option", "", `${machine} (${count})`);
-    option.value = machine;
-    select.append(option);
-  }
-  select.value = state.machineFilter;
+function renderFilters() {
+  renderMenu($("agent"), "agent", "all harnesses", state.agentFilter, (value) => {
+    state.agentFilter = value;
+  });
+  renderMenu($("machine"), "machine", "all machines", state.machineFilter, (value) => {
+    state.machineFilter = value;
+  });
 }
 
 function renderSessionList() {
@@ -221,7 +280,72 @@ async function openSession(id) {
   renderSessionList();
   renderMeta(session);
   renderBranches(session);
-  renderConversation(session);
+  showConversation();
+}
+
+/* Switch from the context back to the conversation of the open session. */
+function showConversation() {
+  state.showsContext = false;
+  $("toggle-context").classList.toggle("on", false);
+  renderConversation(state.session);
+}
+
+async function toggleContext() {
+  const session = state.session;
+  if (!session) return;
+  if (state.showsContext) {
+    showConversation();
+    return;
+  }
+  state.showsContext = true;
+  $("toggle-context").classList.toggle("on", true);
+  let context;
+  try {
+    context = await fetchJSON(`/api/context?id=${encodeURIComponent(session.id)}`);
+  } catch (error) {
+    context = null;
+  }
+  // The user may have opened another session or gone back in the meantime.
+  if (state.session !== session || !state.showsContext) return;
+  renderContext(context);
+}
+
+function renderContext(context) {
+  const container = $("conversation");
+  container.replaceChildren();
+  if (state.expanded) setExpanded(false);
+  if (!context) {
+    container.append(el("p", "session-empty", "Failed to load the context."));
+    return;
+  }
+  const entries = context.entries;
+  if (context.note) container.append(el("p", "context-note", context.note));
+  container.append(
+    el(
+      "p",
+      "context-note",
+      entries.length
+        ? "Added by the agent program, not typed by a person. Only what it saved " +
+          "to disk; the model may have received more."
+        : "No added context found in this session."
+    )
+  );
+  for (const entry of entries) {
+    const facts = [`${entry.chars.toLocaleString("en")} chars`];
+    if (entry.times > 1) facts.push(`saved ${entry.times}x`);
+    if (entry.versions > 1) facts.push(`${entry.versions} versions`);
+    const body = el("div", "tool-body");
+    for (const version of entry.texts) {
+      if (entry.versions > 1) {
+        const when = fmtDate(version.first);
+        body.append(el("div", "context-version", `${when}, saved ${version.times}x`));
+      }
+      body.append(el("pre", "raw", version.text));
+    }
+    const card = el("article", "record system");
+    card.append(collapsible(`${entry.name} (${facts.join(", ")})`, body));
+    container.append(card);
+  }
 }
 
 function indexRecords(session) {
@@ -378,7 +502,7 @@ function renderSegments(session, segments) {
     button.addEventListener("click", () => {
       state.activeLeaf = tipBelow(session, tip);
       renderBranches(session);
-      renderConversation(session);
+      showConversation();
     });
     item.append(button);
     if (segment.children.length) {
@@ -1009,14 +1133,13 @@ async function init() {
     renderSessionList();
   });
   document.addEventListener("keydown", (event) => {
-    if (event.target.closest("input") || event.metaKey || event.ctrlKey) return;
+    if (event.target.closest("input, .menu") || event.metaKey || event.ctrlKey) return;
     if (event.key === "e") toggleExpand();
+    if (event.key === "c") toggleContext();
   });
   $("toggle-expand").addEventListener("click", toggleExpand);
-  $("machine").addEventListener("change", (event) => {
-    state.machineFilter = event.target.value;
-    renderSessionList();
-  });
+  $("toggle-context").addEventListener("click", toggleContext);
+  setUpMenus();
   try {
     state.sessions = await fetchJSON("/api/sessions");
   } catch (error) {
@@ -1027,7 +1150,6 @@ async function init() {
   }
   renderAuthorFilter();
   renderFilters();
-  renderMachines();
   renderSessionList();
   const agents = new Set(state.sessions.map((s) => s.agent)).size;
   $("placeholder-stats").textContent = state.sessions.length

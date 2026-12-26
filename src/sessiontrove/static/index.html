@@ -12,9 +12,10 @@
   <header>
     <h1 id="logo">sessiontrove</h1>
     <input id="search" type="search" placeholder="search" autocomplete="off">
-    <div id="author-filter" role="group" aria-label="author filter"></div>
-    <div id="filters" hidden></div>
-    <select id="machine" hidden></select>
+    <div id="agent" class="menu" hidden></div>
+    <div id="machine" class="menu" hidden></div>
+    <div id="author-label">messages from</div>
+    <div id="author-filter" role="group" aria-labelledby="author-label"></div>
   </header>
   <ul id="session-list"></ul>
 </aside>
@@ -30,6 +31,7 @@
     <aside id="context">
       <div id="controls">
         <button id="toggle-expand" title="expand everything (e)">expand all</button>
+        <button id="toggle-context" title="what the agent program added (c)">context</button>
       </div>
       <div id="facts"></div>
       <details id="branches" hidden>

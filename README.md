@@ -51,11 +51,14 @@ sessiontrove search "rate limit" --project .
 sessiontrove show a1b2c3d4 --turns 12-15
 sessiontrove show a1b2c3d4 --tools --match apply_patch
 sessiontrove stats --by project
+sessiontrove context a1b2c3d4
 ```
 
 `search` looks for whole words in what you and the agents wrote; `--tools` and `--reasoning` add the rest. Each hit names a session id and a turn, and `show` prints them. A turn starts with a message from you or another agent. `show --match` prints only the parts that contain the text, which keeps long sessions readable. `stats` counts sessions, turns, and messages by agent, project, or sender.
 
 `list`, `search`, and `stats` share the filters `--agent`, `--project`, `--since`, `--from`, and `--limit`. `--from user` keeps your own messages apart from those that other agents wrote into the prompt, which Sessiontrove recognizes by markers such as `[from NAME]`. A marker is plain text and proves nothing about the sender.
+
+`context` shows what the agent program itself added to a session, such as the system prompt, instruction files, skill lists, tool definitions, and reminders. It prints one line per kind with its length, and `--item N` prints the text. This works for Claude Code, Codex, Pi, and OMP, and only for what they saved to disk; the model may have received more.
 
 When there is a clear follow-up, the output ends with a next command, and `--json` gives the same data for scripts. Run `sessiontrove <command> --help` for all options.
 
@@ -92,7 +95,8 @@ and an author filter (`All`, `User`, `Agents`, `System`) is remembered in the
 browser: `User` hides agent-started sessions and folds other messages into one
 expandable line so nothing disappears silently. What the agent did within a
 turn starts collapsed behind a one-line summary; open blocks one at a time, or
-everything at once with the expand-all button or the `e` key. Records the
+everything at once with the expand-all button or the `e` key. The context button or
+the `c` key switches to what the agent program added to the session. Records the
 viewer does not recognize fall back to their raw JSON. It follows the system
 light or dark preference and ships the [Fira Code](https://github.com/tonsky/FiraCode)
 font, which is redistributed under the SIL Open Font License.
@@ -279,7 +283,7 @@ HARNESS = Example()
 
 `name` is the agent's directory inside `<archive>/<machine>`. `host` gives the home directory, the environment, and the platform of the computer. Each `Source` is a file or directory tree to copy: `path` on this computer, `target` inside the agent's directory, `is_file=True` when the source is one file rather than a directory, and optional `patterns` and `exclude_patterns`. A pattern without `/` is matched against the file name, and one with `/` against the path below `path`. `kind="sqlite"` marks files that are SQLite databases, so they are copied as consistent snapshots. Sources that do not exist are skipped. Modules whose names start with an underscore are not loaded, so shared code can live there. `tests/test_omp.py` is the shortest test to copy, and `harnesses/antigravity_cli.py` shows every option in use.
 
-To show the agent's sessions in the viewer, the same class implements `find_sessions(store_dir)` and `parse(session)`. `find_sessions(store_dir)` yields a `Session` for each session in one harness directory of one machine, setting `path` and any list fields (`name`, `session_id`, `title`, `preview`, `started`, `cwd`, plus `key` when one file holds several sessions). `scan_archive()` fills in `id`, `agent`, and `machine`, skips symlinked store directories and session files, and isolates failing harnesses. `parse(session)` returns a `Transcript` of typed records from `sessiontrove.records` and raises `OSError` when the session cannot be read. Linear formats link records with `chain_records()`, while tree formats set `parent_id` on each `RecordHeader` directly. `asset(session, filename)` is optional and serves attachments, and `store_dirs(root)` is optional for stores outside `<machine>/<name>`. An agent without `find_sessions` and `parse` is archived but not listed in the viewer. Shared file, JSONL, SQLite, URI, timestamp, guard, and chaining helpers live in `harnesses/_common.py`, and shared Anthropic-style content-block converters live in `harnesses/_blocks.py`. `harnesses/amp.py` is the shortest standalone reader to copy, `harnesses/pi.py` with `harnesses/_pi_format.py` shows how Pi-format harnesses share a reader, and `static/viewer.css` holds optional per-agent tag colors.
+To show the agent's sessions in the viewer, the same class implements `find_sessions(store_dir)` and `parse(session)`. `find_sessions(store_dir)` yields a `Session` for each session in one harness directory of one machine, setting `path` and any list fields (`name`, `session_id`, `title`, `preview`, `started`, `cwd`, plus `key` when one file holds several sessions). `scan_archive()` fills in `id`, `agent`, and `machine`, skips symlinked store directories and session files, and isolates failing harnesses. `parse(session)` returns a `Transcript` of typed records from `sessiontrove.records` and raises `OSError` when the session cannot be read. Linear formats link records with `chain_records()`, while tree formats set `parent_id` on each `RecordHeader` directly. `asset(session, filename)` is optional and serves attachments, `context(session)` is optional and returns a `SessionContext` with a `ContextItem` for each text that the agent program added, and `store_dirs(root)` is optional for stores outside `<machine>/<name>`. An agent without `find_sessions` and `parse` is archived but not listed in the viewer. Shared file, JSONL, SQLite, URI, timestamp, guard, and chaining helpers live in `harnesses/_common.py`, and shared Anthropic-style content-block converters live in `harnesses/_blocks.py`. `harnesses/amp.py` is the shortest standalone reader to copy, `harnesses/pi.py` with `harnesses/_pi_format.py` shows how Pi-format harnesses share a reader, and `static/viewer.css` holds optional per-agent tag colors.
 
 ## Development
 

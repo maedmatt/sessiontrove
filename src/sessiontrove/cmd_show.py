@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -21,13 +20,13 @@ from sessiontrove.session_index import (
     AmbiguousSessionError,
     IndexedSession,
     load_indexed_sessions,
+    print_ambiguous_error,
     resolve_session_id,
     session_json_fields,
 )
 from sessiontrove.show_budget import BoundedOutput, ShowConfig, fit_within_budget
 from sessiontrove.text_format import (
     encode_json,
-    format_cli_command,
     format_timestamp,
     format_timezone_label,
     parse_timestamp,
@@ -48,7 +47,6 @@ from sessiontrove.turns import (
     select_turns,
 )
 
-_MAX_AMBIGUOUS_CANDIDATES = 10
 _HEADER_FIELD_MAX_CHARS = 200
 
 
@@ -77,7 +75,7 @@ def run_show(
         indexed, harnesses = load_indexed_sessions(root)
         target = resolve_session_id(session_query, indexed)
     except AmbiguousSessionError as error:
-        _print_ambiguous_error(error, explicit_archive=explicit_archive)
+        print_ambiguous_error(error, command="show", explicit_archive=explicit_archive)
         return 1
     except (OSError, ValueError) as error:
         return error_exit_code(error)
@@ -254,31 +252,6 @@ def _parse_match(match: str | None) -> tuple[str, ...]:
         raise UsageError(
             '--match text must not be empty. Example: --match "rate limit".'
         ) from None
-
-
-def _print_ambiguous_error(
-    error: AmbiguousSessionError, *, explicit_archive: Path | None
-) -> None:
-    """Print ambiguous session candidates and an example ``show`` command."""
-    print(f"error: {sanitize_line(str(error))}", file=sys.stderr)
-    for candidate in error.candidates[:_MAX_AMBIGUOUS_CANDIDATES]:
-        date_str = format_timestamp(candidate.activity_at, candidate.activity_raw)
-        agent = sanitize_line(candidate.session.agent or "-")
-        cwd = sanitize_line(candidate.session.cwd or "-")
-        print(
-            f"  {sanitize_line(candidate.short_id)}  {date_str}  {agent}  {cwd}",
-            file=sys.stderr,
-        )
-    if len(error.candidates) > _MAX_AMBIGUOUS_CANDIDATES:
-        extra = len(error.candidates) - _MAX_AMBIGUOUS_CANDIDATES
-        print(f"  ... and {extra} more", file=sys.stderr)
-    example = format_cli_command(
-        ["show"],
-        explicit_archive=explicit_archive,
-        positionals=(error.candidates[0].short_id,),
-    )
-    if example is not None:
-        print(f"Example: {example}", file=sys.stderr)
 
 
 def _show_timezone_label(target: IndexedSession, rendered: Sequence[Any]) -> str | None:

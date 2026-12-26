@@ -7,7 +7,7 @@ from pathlib import Path
 
 from sessiontrove.harness import Harness, Host, Source
 from sessiontrove.harnesses import _pi_format
-from sessiontrove.records import Session, Transcript
+from sessiontrove.records import Session, SessionContext, Transcript
 
 
 class Pi(Harness):
@@ -31,6 +31,9 @@ class Pi(Harness):
 
     def parse(self, session: Session) -> Transcript:
         return _pi_format.parse_session(session.path, self.name)
+
+    def context(self, session: Session) -> SessionContext:
+        return _pi_format.read_context(session.path)
 
 
 HARNESS = Pi()

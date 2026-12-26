@@ -39,10 +39,11 @@ Use `sessiontrove` when the user asks about a past conversation, an earlier desi
 | `sessiontrove list` | Recent sessions, newest activity first, with starter author and turn counts |
 | `sessiontrove search TEXT` | Whole-word search (auto-fallback to word prefixes); `TEXT` optional with filters |
 | `sessiontrove show ID` | Conversation of one session (`--turns`, `--last`, `--match`, `--from`, `--tools`, `--reasoning`, `--full`) |
+| `sessiontrove context ID` | What the agent program added to a session: system prompt, instruction files, skills, tool definitions (`--item N` prints one; Claude Code, Codex, Pi, OMP) |
 | `sessiontrove archive` | Back up new and changed sessions (`--machine`, `--agent`, `--dry-run`) |
 | `sessiontrove view` | Open the read-only local web viewer (`--port`, `--no-browser`) |
 
-Add `--json` on `archive`, `list`, `search`, `show`, or `stats` for structured JSON (`total_sessions`, `matched_sessions`, `total`, `shown`, `turns`, `author`, `sender`, `next`). Run `sessiontrove <command> --help` for full options.
+Add `--json` on `archive`, `list`, `search`, `show`, `context`, or `stats` for structured JSON (`total_sessions`, `matched_sessions`, `total`, `shown`, `turns`, `author`, `sender`, `next`). Run `sessiontrove <command> --help` for full options.
 
 ## Filters, matching, authors, dates, turns, and IDs
 
@@ -52,6 +53,8 @@ Add `--json` on `archive`, `list`, `search`, `show`, or `stats` for structured J
 - Matching (`search` and `show --match`): case-insensitive whole words in any order (quotes for a phrase). When whole words find nothing, matches at the start of longer words automatically and prints one notice line. `search` checks messages only by default (`--tools` and `--reasoning` widen scope).
 - Dates: `search` hits and `show` messages print each message's local date and time (omitted if a store has none), with the local timezone named once.
 - Turns: turn 1 starts at the first user or agent message, numbered in file order. System messages stay inside the current turn; earlier records are turn 0. Ranges: `12`, `12-15`, `12-`, `-5`.
+- Totals: `--since` selects sessions by last activity; turns, messages, and first activity in `stats` cover those whole sessions.
+- Context: `chars` is the longest version of an item, `times` how often it was saved, `versions` how many different texts. For other agents than the four listed, a note says that added context is not read; that is not proof that there was none.
 - IDs: short id is the last 8 characters of the agent's session id (longer if ambiguous). `show` accepts a short id, full native id, or any unique substring.
 - Forks: forked Pi sessions show `forked from ID` in `list` and `show`; `search` prints shared hits once for the original.
 - Author markers (`[from NAME]`, `<agent-message>`, etc.) are plain text and prove nothing about who really typed a message.

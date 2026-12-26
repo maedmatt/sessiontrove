@@ -14,7 +14,13 @@ from typing import Any, TextIO
 from urllib.parse import unquote, urlsplit
 
 from sessiontrove.harness import JsonObject
-from sessiontrove.records import Record, RecordHeader, Session, UnknownRecord
+from sessiontrove.records import (
+    ContextItem,
+    Record,
+    RecordHeader,
+    Session,
+    UnknownRecord,
+)
 
 READER_ERRORS = (
     OSError,
@@ -44,6 +50,7 @@ PREVIEW_RECORDS = 50
 
 PREVIEW_CHARS = 160
 """Maximum length of a session preview string."""
+_MAX_INDENT_GROWTH = 5
 
 
 class _OversizedLine:
@@ -107,11 +114,20 @@ def open_sqlite_readonly(path: Path) -> Generator[sqlite3.Connection]:
         yield connection
 
 
-def parse_json_line(line: str) -> JsonObject | None:
-    """Return the JSON object on ``line``, or None when the line holds none."""
+def parse_json_line(line: str, *, strict: bool = False) -> JsonObject | None:
+    """Return the JSON object on ``line``, or None when the line holds none.
+
+    Raises:
+      ValueError: ``strict`` is set, and a number is too long to convert or the
+        data is nested too deeply.
+    """
     try:
         record = json.loads(line)
     except json.JSONDecodeError:
+        return None
+    except (ValueError, RecursionError) as error:
+        if strict:
+            raise ValueError(f"cannot decode a JSON line: {error}") from error
         return None
     return record if isinstance(record, dict) else None
 
@@ -121,12 +137,14 @@ def iter_head_records(
     max_records: int = PREVIEW_RECORDS,
     *,
     line_limit: int = LINE_LIMIT,
+    strict: bool = False,
 ) -> Iterator[JsonObject | _OversizedLine | None]:
     """Yield up to ``max_records`` parsed JSONL records from ``handle``.
 
     Blank lines are skipped. A JSON-object line longer than ``line_limit``
     characters is discarded as a whole and yields :data:`OVERSIZED_LINE` once,
     counting as one record. A line that is not a JSON object yields ``None``.
+    ``strict`` is passed to :func:`parse_json_line`.
     """
     seen = 0
     while seen < max_records:
@@ -141,7 +159,7 @@ def iter_head_records(
         if not line:
             continue
         seen += 1
-        yield parse_json_line(line)
+        yield parse_json_line(line, strict=strict)
 
 
 def _drain_line(handle: TextIO, line_limit: int) -> bool:
@@ -172,6 +190,46 @@ def read_json_file(path: Path) -> Any:
             return json.load(handle)
     except OSError, ValueError, RecursionError:
         return None
+
+
+def format_tool_definitions(tools: Any) -> list[tuple[str, str]]:
+    """Return a named context text for a non-empty list of tool definitions."""
+    if not isinstance(tools, list) or not tools:
+        return []
+    return [("tool definitions", format_json(tools))]
+
+
+def format_json(value: Any) -> str:
+    """Format ``value`` as indented JSON, or compact when indenting inflates it.
+
+    The indentation of deeply nested data grows with the square of its depth.
+    """
+    compact = json.dumps(value, ensure_ascii=False)
+    limit = _MAX_INDENT_GROWTH * len(compact) + 1_000
+    chunks: list[str] = []
+    length = 0
+    try:
+        for chunk in json.JSONEncoder(indent=2, ensure_ascii=False).iterencode(value):
+            chunks.append(chunk)
+            length += len(chunk)
+            if length > limit:
+                return compact
+    except RecursionError:
+        return compact
+    return "".join(chunks)
+
+
+def build_context_items(
+    texts: Iterable[tuple[str, str]], timestamp: str | None
+) -> list[ContextItem]:
+    """Build one item per name from the ``(name, text)`` pairs of one record."""
+    by_name: dict[str, list[str]] = {}
+    for name, text in texts:
+        by_name.setdefault(name, []).append(text)
+    return [
+        ContextItem(name, "\n\n".join(parts), timestamp)
+        for name, parts in by_name.items()
+    ]
 
 
 def real_dir(base: Path, *parts: str) -> Path | None:

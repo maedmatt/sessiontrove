@@ -23,6 +23,7 @@ Commands:
   list         List recent archived sessions, newest first
   search [TEXT]  Search sessions and print matching turns with snippets
   show ID        Show the conversation of one session
+  context ID     Show what an agent program added to one session
   stats          Summarize sessions, turns, messages, and activity by group
   view           Browse the archive read-only in the web viewer
 
@@ -134,6 +135,17 @@ def _dispatch(command: Any) -> int:
                 include_tools=command.tools,
                 include_reasoning=command.reasoning,
                 full=command.full,
+                max_chars=command.max_chars,
+                as_json=command.json,
+            )
+        )
+    if kind == "ContextCommand":
+        mod = importlib.import_module("sessiontrove.cmd_context")
+        return int(
+            mod.run_context(
+                explicit_archive=explicit_archive,
+                session_query=command.id,
+                item=command.item,
                 max_chars=command.max_chars,
                 as_json=command.json,
             )

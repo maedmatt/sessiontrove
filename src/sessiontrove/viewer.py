@@ -14,6 +14,7 @@ import stat
 import threading
 import time
 import webbrowser
+from collections.abc import Callable
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
@@ -25,7 +26,10 @@ from sessiontrove.harness import Asset, Harness
 from sessiontrove.records import Session, to_json
 from sessiontrove.registry import load_harnesses
 from sessiontrove.scan import scan_archive
+from sessiontrove.session_context import context_entry_json, group_context
 from sessiontrove.text_format import encode_json
+
+type _Payload = dict[str, Any] | list[dict[str, Any]]
 
 _WRITE_CHUNK_BYTES = 65536
 _ENOBUFS_BACKOFF_S = 0.01
@@ -140,6 +144,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(200, "application/json", body)
             elif url.path == "/api/session":
                 self._send_session(query.get("id", [""])[0])
+            elif url.path == "/api/context":
+                self._send_context(query.get("id", [""])[0])
             elif url.path == "/api/asset":
                 self._send_asset(
                     query.get("session", [""])[0], query.get("file", [""])[0]
@@ -175,6 +181,23 @@ class _Handler(BaseHTTPRequestHandler):
         return origins[0].strip().lower() in allowed_origins
 
     def _send_session(self, session_id: str) -> None:
+        self._send_from_session(
+            session_id,
+            lambda harness, session: to_json(
+                replace(harness.parse(session), id=session_id)
+            ),
+        )
+
+    def _send_context(self, session_id: str) -> None:
+        self._send_from_session(
+            session_id,
+            _read_context_payload,
+        )
+
+    def _send_from_session(
+        self, session_id: str, read: Callable[[Harness, Session], _Payload]
+    ) -> None:
+        """Send what ``read`` returns for one session of the archive."""
         entry = self._viewer.lookup(session_id)
         if entry is None:
             self._send_not_found()
@@ -184,9 +207,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_not_found()
             return
         try:
-            parsed = harness.parse(session)
-            payload = to_json(replace(parsed, id=session_id))
-            body = _encode_payload(payload)
+            body = _encode_payload(read(harness, session))
         except OSError:
             self._send_not_found()
             return
@@ -281,7 +302,14 @@ def _send_bytes(sender: _ByteSender, data: bytes | memoryview) -> None:
         backoff_s = _ENOBUFS_BACKOFF_S
 
 
-def _encode_payload(payload: dict[str, Any] | list[dict[str, Any]]) -> bytes:
+def _read_context_payload(harness: Harness, session: Session) -> _Payload:
+    """Return the note and the full context entries of one session."""
+    context = harness.context(session)
+    entries = [context_entry_json(entry) for entry in group_context(context.items)]
+    return {"note": context.note, "entries": entries}
+
+
+def _encode_payload(payload: _Payload) -> bytes:
     """Encode ``payload`` as the body of a JSON response."""
     return encode_json(payload, indent=None).encode()
 

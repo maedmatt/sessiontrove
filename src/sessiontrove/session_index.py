@@ -17,6 +17,8 @@ from sessiontrove.records import Record, Session
 from sessiontrove.registry import load_harnesses
 from sessiontrove.scan import scan_archive
 from sessiontrove.text_format import (
+    format_cli_command,
+    format_timestamp,
     is_safe_cli_arg,
     sanitize_line,
 )
@@ -24,6 +26,7 @@ from sessiontrove.text_format import (
     parse_timestamp as parse_timestamp,
 )
 
+_MAX_AMBIGUOUS_CANDIDATES = 10
 _SHORT_ID_MIN_LEN = 8
 _SHORT_ID_MAX_LEN = 64
 _LAST_RESORT_ID_LEN = 16
@@ -267,6 +270,31 @@ def resolve_session_id(query: str, indexed: Sequence[IndexedSession]) -> Indexed
         f"no session matching {cleaned!r}. "
         "Run 'sessiontrove list' or 'sessiontrove search' to find session ids."
     )
+
+
+def print_ambiguous_error(
+    error: AmbiguousSessionError, *, command: str, explicit_archive: Path | None
+) -> None:
+    """Print ambiguous session candidates and an example for ``command``."""
+    print(f"error: {sanitize_line(str(error))}", file=sys.stderr)
+    for candidate in error.candidates[:_MAX_AMBIGUOUS_CANDIDATES]:
+        date_str = format_timestamp(candidate.activity_at, candidate.activity_raw)
+        agent = sanitize_line(candidate.session.agent or "-")
+        cwd = sanitize_line(candidate.session.cwd or "-")
+        print(
+            f"  {sanitize_line(candidate.short_id)}  {date_str}  {agent}  {cwd}",
+            file=sys.stderr,
+        )
+    if len(error.candidates) > _MAX_AMBIGUOUS_CANDIDATES:
+        extra = len(error.candidates) - _MAX_AMBIGUOUS_CANDIDATES
+        print(f"  ... and {extra} more", file=sys.stderr)
+    example = format_cli_command(
+        [command],
+        explicit_archive=explicit_archive,
+        positionals=(error.candidates[0].short_id,),
+    )
+    if example is not None:
+        print(f"Example: {example}", file=sys.stderr)
 
 
 def parse_session_records(

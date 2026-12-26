@@ -16,18 +16,22 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from sessiontrove.authors import build_user_record
+from sessiontrove.authors import SYSTEM_ORIGINS, build_user_record
 from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._blocks import (
     convert_content_block,
     convert_user_blocks,
+    extract_block_texts,
     list_content_blocks,
     record_tool_names,
 )
 from sessiontrove.harnesses._common import (
     TEMPORARY_PATTERNS,
+    build_context_items,
     follow_redirects,
+    format_json,
     format_preview,
+    format_tool_definitions,
     iter_head_records,
     iter_json_lines,
     iter_sessions,
@@ -42,11 +46,13 @@ from sessiontrove.records import (
     AssistantRecord,
     Author,
     CompactionRecord,
+    ContextItem,
     CustomRecord,
     Part,
     Record,
     RecordHeader,
     Session,
+    SessionContext,
     TextPart,
     Transcript,
     UnknownRecord,
@@ -74,6 +80,17 @@ _STATE_RECORD_TYPES = frozenset(
     }
 )
 
+
+# Attachments that hold bookkeeping of Claude Code and no text for the model.
+_OTHER_ATTACHMENTS = frozenset(
+    {
+        "command_permissions",
+        "credential_org",
+        "deferred_tools_record",
+        "thinking_drop",
+    }
+)
+_ATTACHMENT_TEXT_KEYS = ("text", "content", "addedBlocks", "addedLines")
 
 type _Origin = tuple[str | None, str | None]
 
@@ -163,6 +180,75 @@ class ClaudeCode(Harness):
             started=started,
             cwd=cwd,
         )
+
+    def context(self, session: Session) -> SessionContext:
+        items: list[ContextItem] = []
+        with open(session.path, encoding="utf-8", errors="replace") as handle:
+            for _, _, record in iter_json_lines(handle):
+                if record is not None:
+                    timestamp = non_empty_str(record.get("timestamp"))
+                    items += build_context_items(_read_context_texts(record), timestamp)
+        return SessionContext(tuple(items))
+
+
+def _read_context_texts(record: JsonObject) -> list[tuple[str, str]]:
+    """Return ``(name, text)`` for each text that ``record`` adds to the context."""
+    attachment = record.get("attachment")
+    if _is_queued_command(record) and isinstance(attachment, dict):
+        return _read_queued_texts(record, attachment)
+    if record.get("type") == "attachment" and isinstance(attachment, dict):
+        return _read_attachment_texts(attachment)
+    message = record.get("message")
+    if record.get("isMeta") is True and isinstance(message, dict):
+        texts = extract_block_texts(message.get("content"))
+        return [("message added by Claude Code", text) for text in texts]
+    return []
+
+
+def _read_queued_texts(
+    record: JsonObject, attachment: JsonObject
+) -> list[tuple[str, str]]:
+    """Return the texts of a queued message that Claude Code itself wrote."""
+    kind, _ = _read_queued_origin(record, attachment)
+    if kind not in SYSTEM_ORIGINS:
+        return []
+    texts = extract_block_texts(attachment.get("prompt"))
+    return [("notification", text) for text in texts]
+
+
+def _read_attachment_texts(attachment: JsonObject) -> list[tuple[str, str]]:
+    """Return ``(name, text)`` for each text in one attachment record."""
+    kind = str(attachment.get("type"))
+    if kind in _OTHER_ATTACHMENTS:
+        return []
+    if kind == "prompt_snapshot":
+        prompt = ("system prompt", _join_text(attachment.get("systemPrompt")))
+        return [prompt, *format_tool_definitions(attachment.get("tools"))]
+    files = [attachment] if kind == "nested_memory" else attachment.get("files")
+    if kind in ("instructions", "nested_memory") and isinstance(files, list):
+        return [
+            (f"instructions: {file.get('path')}", _join_text(file.get("content")))
+            for file in files
+            if isinstance(file, dict)
+        ]
+    name = kind.replace("_", " ")
+    for key in _ATTACHMENT_TEXT_KEYS:
+        if text := _join_text(attachment.get(key)):
+            return [(name, text)]
+    details = {key: value for key, value in attachment.items() if key != "type"}
+    return [(name, format_json(details))]
+
+
+def _join_text(value: Any) -> str:
+    """Return the text of a string, a list of texts or blocks, or an object."""
+    if isinstance(value, dict):
+        value = value.get("content")
+    if isinstance(value, list):
+        blocks = [
+            block.get("text") if isinstance(block, dict) else block for block in value
+        ]
+        return "\n\n".join(text for text in blocks if isinstance(text, str))
+    return value if isinstance(value, str) else ""
 
 
 def _list_session_files(store_dir: Path) -> list[Path]:
