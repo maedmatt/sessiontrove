@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import warnings
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -66,8 +67,10 @@ def scan_archive(root: Path, harnesses: Sequence[Harness]) -> list[Session]:
                             machine=machine,
                         )
                     )
-        except Exception:
-            continue
+        except Exception as error:
+            # One failing harness must not hide the sessions of the others.
+            message = f"cannot list the sessions of {harness.name}: {error!r}"
+            warnings.warn(message, UserWarning, stacklevel=2)
     return found
 
 

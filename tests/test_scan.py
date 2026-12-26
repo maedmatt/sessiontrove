@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
+import pytest
+
 from sessiontrove.harness import Harness, Host, Source
 from sessiontrove.records import Session, Transcript
 from sessiontrove.scan import list_machine_dirs, scan_archive
@@ -82,7 +84,8 @@ def test_scan_archive_isolates_a_failing_harness(tmp_path: Path) -> None:
     (root / "mac/notes").mkdir(parents=True)
     (root / "mac/notes/a.txt").write_text("hi", encoding="utf-8")
 
-    found = scan_archive(root, (_BrokenHarness(), _NotesHarness()))
+    with pytest.warns(UserWarning, match="cannot list the sessions of broken"):
+        found = scan_archive(root, (_BrokenHarness(), _NotesHarness()))
 
     assert [session.id for session in found] == ["mac/notes/a.txt"]
 

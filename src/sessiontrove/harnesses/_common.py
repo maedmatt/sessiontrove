@@ -33,8 +33,12 @@ DATA_ERRORS = (TypeError, ValueError, AttributeError, KeyError)
 TEMPORARY_PATTERNS = ("*.lock", "*.tmp")
 """Globs for lock and temporary files skipped during archiving."""
 
-LINE_LIMIT = 65536
-"""Maximum bytes read per line when scanning headers and previews."""
+LINE_LIMIT = 16 * 1024 * 1024
+"""Longest line, in characters, that is read when summarizing a session.
+
+A prompt with an attached image is one line of several megabytes, so the limit
+only guards against a damaged file without line breaks.
+"""
 
 PREVIEW_RECORDS = 50
 """Maximum lines inspected at the start of a file when summarizing a session."""

@@ -12,6 +12,7 @@ import pytest
 
 from sessiontrove.archive import archive
 from sessiontrove.harness import Host
+from sessiontrove.harnesses._common import LINE_LIMIT
 from sessiontrove.harnesses.antigravity_cli import HARNESS
 from sessiontrove.records import (
     AssistantRecord,
@@ -427,7 +428,9 @@ def test_find_lists_session_with_overlong_first_line(tmp_path: Path) -> None:
             {
                 "type": "USER_INPUT",
                 "created_at": "2026-03-01T10:00:00Z",
-                "content": "<USER_REQUEST>" + "a" * 70_000 + "</USER_REQUEST>",
+                "content": "<USER_REQUEST>"
+                + "a" * (LINE_LIMIT + 1)
+                + "</USER_REQUEST>",
             }
         )
         + "\n",

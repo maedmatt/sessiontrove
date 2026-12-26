@@ -10,6 +10,7 @@ import pytest
 
 from sessiontrove.archive import archive
 from sessiontrove.harness import Host
+from sessiontrove.harnesses._common import LINE_LIMIT
 from sessiontrove.harnesses.pi import HARNESS
 from sessiontrove.records import (
     AssistantRecord,
@@ -297,7 +298,7 @@ def test_find_lists_session_with_overlong_header_line(tmp_path: Path) -> None:
     session = store / "sessions/big.jsonl"
     session.parent.mkdir(parents=True)
     session.write_text(
-        json.dumps({"type": "session", "id": "s-big", "extra": "x" * 70_000})
+        json.dumps({"type": "session", "id": "s-big", "extra": "x" * (LINE_LIMIT + 1)})
         + "\n"
         + json.dumps(
             {
