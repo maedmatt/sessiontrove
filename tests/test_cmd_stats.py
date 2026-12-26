@@ -1,0 +1,216 @@
+"""Tests for :mod:`sessiontrove.cmd_stats`."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from sessiontrove.cmd_stats import run_stats
+
+
+def _write_pi(
+    archive: Path,
+    filename: str,
+    *,
+    session_id: str,
+    started: str,
+    cwd: str,
+    messages: list[tuple[str, str]],
+    mtime: float | None = None,
+) -> None:
+    path = archive / "laptop/pi/sessions/proj" / filename
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        json.dumps(
+            {
+                "type": "session",
+                "version": 3,
+                "id": session_id,
+                "timestamp": started,
+                "cwd": cwd,
+            }
+        )
+    ]
+    parent: str | None = None
+    for index, (role, text) in enumerate(messages, start=1):
+        rec_id = f"m{index}"
+        lines.append(
+            json.dumps(
+                {
+                    "type": "message",
+                    "id": rec_id,
+                    "parentId": parent,
+                    "timestamp": started,
+                    "message": {
+                        "role": role,
+                        "content": [{"type": "text", "text": text}],
+                    },
+                }
+            )
+        )
+        parent = rec_id
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if mtime is not None:
+        os.utime(path, (mtime, mtime))
+
+
+def test_stats_groups_by_agent_project_and_sender(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``stats`` aggregates sessions, turns, messages, and dates per group."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "s1.jsonl",
+        session_id="sess-11111111",
+        started="2026-12-10T10:00:00Z",
+        cwd="/work/alpha",
+        messages=[
+            ("user", "human prompt"),
+            ("assistant", "reply 1"),
+            ("user", "[from paper] check fig 1"),
+            ("assistant", "reply 2"),
+            ("user", "[from paper] check fig 2"),
+        ],
+        mtime=1_796_896_800.0,
+    )
+    _write_pi(
+        archive,
+        "s2.jsonl",
+        session_id="sess-22222222",
+        started="2026-12-18T12:00:00Z",
+        cwd="/work/beta",
+        messages=[
+            ("user", "[from claude] run tests"),
+            ("assistant", "done"),
+            ("user", "[from paper] final check"),
+        ],
+        mtime=1_797_595_200.0,
+    )
+
+    assert (
+        run_stats(
+            explicit_archive=archive,
+            by="agent",
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            as_json=True,
+        )
+        == 0
+    )
+    agent_payload = json.loads(capsys.readouterr().out)
+    assert agent_payload["by"] == "agent"
+    assert agent_payload["total_sessions"] == 2
+    assert agent_payload["matched_sessions"] == 2
+    assert agent_payload["total"] == 1
+    assert agent_payload["shown"] == 1
+    row = agent_payload["groups"][0]
+    assert (row["key"], row["sessions"], row["turns"], row["messages"]) == (
+        "pi",
+        2,
+        5,
+        8,
+    )
+    assert row["first"].startswith("2026-12-10")
+    assert row["last"].startswith("2026-12-18")
+
+    # --by sender --from agents finds paper even inside user-started session s1.
+    assert (
+        run_stats(
+            explicit_archive=archive,
+            by="sender",
+            agents=(),
+            project=None,
+            since=None,
+            from_author="agents",
+            limit=20,
+            as_json=True,
+        )
+        == 0
+    )
+    sender_payload = json.loads(capsys.readouterr().out)
+    assert [
+        (g["key"], g["sessions"], g["turns"], g["messages"])
+        for g in sender_payload["groups"]
+    ] == [
+        ("paper", 2, 3, 3),
+        ("claude", 1, 1, 1),
+    ]
+    assert (
+        f"sessiontrove search --from paper --archive {archive}"
+        == (sender_payload["next"])
+    )
+
+    # --by project prints aligned text table.
+    assert (
+        run_stats(
+            explicit_archive=archive,
+            by="project",
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            as_json=False,
+        )
+        == 0
+    )
+    text_out = capsys.readouterr().out
+    assert "/work/alpha" in text_out
+    assert "/work/beta" in text_out
+    assert "Showing 2 of 2 groups (2 sessions)." in text_out
+
+
+def test_stats_respects_limit_and_reports_outside_filters(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``stats`` honors ``--limit`` and explains zero-match filter results."""
+    archive = tmp_path / "arc"
+    for index in range(3):
+        _write_pi(
+            archive,
+            f"p{index}.jsonl",
+            session_id=f"sess-0000000{index}",
+            started="2025-05-26T09:52:00Z",
+            cwd=f"/work/proj-{index}",
+            messages=[("user", f"hello {index}")],
+            mtime=1_748_253_120.0,
+        )
+
+    assert (
+        run_stats(
+            explicit_archive=archive,
+            by="project",
+            agents=(),
+            project=None,
+            since=None,
+            limit=2,
+            as_json=True,
+        )
+        == 0
+    )
+    limited = json.loads(capsys.readouterr().out)
+    assert limited["total"] == 3
+    assert limited["shown"] == 2
+
+    assert (
+        run_stats(
+            explicit_archive=archive,
+            by="agent",
+            agents=("pi",),
+            project=None,
+            since="14d",
+            limit=20,
+            as_json=False,
+        )
+        == 0
+    )
+    zero_out = capsys.readouterr().out
+    assert "3 pi sessions exist, last used 2025-05-26." in zero_out
+    assert f"Next: sessiontrove stats --by agent --agent pi --archive {archive}" in (
+        zero_out
+    )

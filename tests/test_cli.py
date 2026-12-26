@@ -46,7 +46,7 @@ def test_bare_command_prints_overview_and_exits_zero(
     """Running ``sessiontrove`` with no arguments prints the overview and exits 0."""
     assert main([]) == 0
     out = capsys.readouterr().out
-    for name in ("archive", "list", "search", "show", "view", "--skill"):
+    for name in ("archive", "list", "search", "show", "stats", "view", "--skill"):
         assert name in out
 
 
@@ -99,6 +99,7 @@ def test_skill_flag_prints_bounded_skill_with_front_matter(
         ["list", "--help"],
         ["search", "--help"],
         ["show", "--help"],
+        ["stats", "--help"],
         ["view", "--help"],
     ],
 )
@@ -130,6 +131,8 @@ def test_progressive_help_exits_zero(
         ["show", "abc", "--turns", "15-12"],
         ["show", "abc", "--match", "   "],
         ["show", "abc", "--max-chars", "-5"],
+        ["stats", "--by", "invalid"],
+        ["stats", "--limit", "-1"],
         ["view", "--port", "70000"],
     ],
 )

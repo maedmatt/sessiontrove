@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, cast
+from typing import Annotated, Literal, cast
 
 import tyro
 from tyro.conf import (
@@ -24,6 +24,7 @@ SUBCOMMAND_SUMMARIES: dict[str, str] = {
     "list": "List recent archived sessions, newest activity first.",
     "search": "Search archived sessions and print matching turns with snippets.",
     "show": "Show the conversation of one archived session.",
+    "stats": "Summarize sessions, turns, messages, and activity by group.",
     "view": "Browse an archive read-only in the web viewer.",
 }
 
@@ -52,6 +53,13 @@ SUBCOMMAND_DESCRIPTIONS: dict[str, str] = {
         "Examples:\n"
         "  sessiontrove show a1b2c3d4\n"
         '  sessiontrove show a1b2c3d4 --turns 12-15 --tools --match "rate limit"'
+    ),
+    "stats": (
+        f"{SUBCOMMAND_SUMMARIES['stats']}\n\n"
+        "Examples:\n"
+        "  sessiontrove stats\n"
+        "  sessiontrove stats --by sender --from agents\n"
+        "  sessiontrove stats --by project --since 30d"
     ),
     "view": (
         f"{SUBCOMMAND_SUMMARIES['view']}\n\n"
@@ -186,6 +194,14 @@ class ShowCommand(ArchiveOptions):
 
 
 @dataclass(frozen=True, kw_only=True)
+class StatsCommand(FilterOptions):
+    """Summarize sessions, turns, messages, and activity by group."""
+
+    by: Literal["agent", "project", "sender"] = "agent"
+    """Group results by agent, project, or message sender."""
+
+
+@dataclass(frozen=True, kw_only=True)
 class ViewCommand(ArchiveOptions):
     """Browse an archive read-only in the browser."""
 
@@ -214,6 +230,10 @@ type Command = (
         subcommand("show", description=SUBCOMMAND_SUMMARIES["show"]),
     ]
     | Annotated[
+        StatsCommand,
+        subcommand("stats", description=SUBCOMMAND_SUMMARIES["stats"]),
+    ]
+    | Annotated[
         ViewCommand,
         subcommand("view", description=SUBCOMMAND_SUMMARIES["view"]),
     ]
@@ -224,6 +244,7 @@ _SUBCOMMAND_TYPES: dict[str, type[ArchiveOptions]] = {
     "list": ListCommand,
     "search": SearchCommand,
     "show": ShowCommand,
+    "stats": StatsCommand,
     "view": ViewCommand,
 }
 

@@ -22,8 +22,9 @@ Commands:
   archive      Copy new and changed sessions into the archive
   list         List recent archived sessions, newest first
   search [TEXT]  Search sessions and print matching turns with snippets
-  show ID      Show the conversation of one session
-  view         Browse the archive read-only in the web viewer
+  show ID        Show the conversation of one session
+  stats          Summarize sessions, turns, messages, and activity by group
+  view           Browse the archive read-only in the web viewer
 
 Options:
   --skill      Print agent instructions for using sessiontrove
@@ -127,6 +128,20 @@ def _dispatch(command: Any) -> int:
                 include_reasoning=command.reasoning,
                 full=command.full,
                 max_chars=command.max_chars,
+                as_json=command.json,
+            )
+        )
+    if kind == "StatsCommand":
+        mod = importlib.import_module("sessiontrove.cmd_stats")
+        return int(
+            mod.run_stats(
+                explicit_archive=command.archive,
+                by=command.by,
+                agents=command.agent,
+                project=command.project,
+                since=command.since,
+                from_author=command.from_author,
+                limit=command.limit,
                 as_json=command.json,
             )
         )
