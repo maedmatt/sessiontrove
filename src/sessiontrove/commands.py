@@ -91,6 +91,11 @@ class FilterOptions(ArchiveOptions):
     since: Annotated[str | None, arg(metavar="WHEN", help_behavior_hint="")] = None
     """Only sessions active since a duration or date (e.g. 7d, 24h, 2026-12-01)."""
 
+    from_author: Annotated[
+        str | None, arg(name="from", metavar="WHO", help_behavior_hint="")
+    ] = None
+    """Filter by message author: user, agents, system, or an agent name."""
+
     limit: Annotated[int, arg(metavar="N")] = 20
     """Maximum results to show (0 for no limit)."""
 
@@ -142,6 +147,11 @@ class ShowCommand(ArchiveOptions):
 
     turns: Annotated[str | None, arg(metavar="RANGE", help_behavior_hint="")] = None
     """Turn number or range to show (e.g. 12, 12-15, 12-, -5)."""
+
+    from_author: Annotated[
+        str | None, arg(name="from", metavar="WHO", help_behavior_hint="")
+    ] = None
+    """Filter by message author: user, agents, system, or an agent name."""
 
     tools: Annotated[bool, arg(help_behavior_hint="")] = False
     """Include tool calls and tool output."""

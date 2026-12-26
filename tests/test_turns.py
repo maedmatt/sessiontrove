@@ -123,3 +123,35 @@ def test_turn_range_format_round_trips() -> None:
     for spec in ("12", "12-15", "12-", "-5"):
         parsed = parse_turn_range(spec)
         assert parsed.format() == spec
+
+
+def test_system_messages_stay_inside_current_turn_while_agents_start_turns() -> None:
+    """User and agent messages start turns; system messages stay inside the turn."""
+    records = (
+        UserRecord(
+            header=_header("s0"),
+            parts=(TextPart(text="<task-notification>early</task-notification>"),),
+            author="system",
+        ),
+        _user("u1", "first"),
+        UserRecord(
+            header=_header("s1"),
+            parts=(TextPart(text="[Request interrupted by user]"),),
+            author="system",
+        ),
+        _assistant("a1", "reply"),
+        UserRecord(
+            header=_header("ag1"),
+            parts=(TextPart(text="[from claude] follow up"),),
+            author="agent",
+            sender="claude",
+        ),
+    )
+
+    turns = group_turns(records)
+
+    assert [t.number for t in turns] == [0, 1, 2]
+    assert [r.header.id for r in turns[0].records] == ["s0"]
+    assert [r.header.id for r in turns[1].records] == ["u1", "s1", "a1"]
+    assert [r.header.id for r in turns[2].records] == ["ag1"]
+    assert count_turns(records) == 2

@@ -7,9 +7,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from sessiontrove.authors import format_author_label, matches_author_filter
 from sessiontrove.records import (
     AssistantRecord,
     AttachmentPart,
+    Author,
     CompactionRecord,
     ImagePart,
     Part,
@@ -33,6 +35,7 @@ class RenderOptions:
     include_tools: bool
     include_reasoning: bool
     full: bool
+    from_filter: tuple[Author, str | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,18 +55,41 @@ class RenderedTurn:
     omitted_tools: int
 
 
-def render_turn(turn: Turn, options: RenderOptions) -> RenderedTurn:
-    """Convert one :class:`Turn` into formatted blocks and an omitted tool count."""
+def render_turn(turn: Turn, options: RenderOptions) -> RenderedTurn | None:
+    """Convert one :class:`Turn` into formatted blocks, or None if filtered out."""
+    from_filter = options.from_filter
+    if from_filter is not None and from_filter[0] != "system":
+        starter = turn.records[0] if turn.records else None
+        if not isinstance(starter, UserRecord) or not matches_author_filter(
+            starter.author, starter.sender, from_filter[0], from_filter[1]
+        ):
+            return None
     blocks: list[RenderedBlock] = []
     omitted_tools = 0
     for record in turn.records:
+        if from_filter is not None and not _record_passes_from(record, from_filter):
+            continue
         block, skipped = _render_record(record, options)
         omitted_tools += skipped
         if block is not None:
             blocks.append(block)
+    if from_filter is not None and not blocks:
+        return None
     return RenderedTurn(
         number=turn.number, blocks=tuple(blocks), omitted_tools=omitted_tools
     )
+
+
+def _record_passes_from(record: Record, from_filter: tuple[Author, str | None]) -> bool:
+    """Return whether ``record`` should appear under ``--from``."""
+    filter_author, filter_sender = from_filter
+    if filter_author == "system":
+        return isinstance(record, UserRecord) and record.author == "system"
+    if isinstance(record, UserRecord):
+        return matches_author_filter(
+            record.author, record.sender, filter_author, filter_sender
+        )
+    return True
 
 
 def format_turn_text(turn: RenderedTurn) -> str:
@@ -100,16 +126,19 @@ def _render_record(
 
 
 def _render_user(record: UserRecord) -> RenderedBlock | None:
-    """Render a user message with text and named media markers."""
+    """Render a user-side message with its author label and named media markers."""
     lines, parts_json = _render_common_parts(record.parts)
     if not lines:
         return None
+    label = sanitize_line(format_author_label(record.author, record.sender))
     data: dict[str, Any] = {
         "role": "user",
+        "author": record.author,
+        "sender": record.sender,
         "timestamp": record.header.timestamp,
         "parts": parts_json,
     }
-    return RenderedBlock(text="user:\n" + "\n".join(lines), data=data)
+    return RenderedBlock(text=f"{label}:\n" + "\n".join(lines), data=data)
 
 
 def _render_assistant(
@@ -144,6 +173,8 @@ def _render_assistant(
     )
     data: dict[str, Any] = {
         "role": "assistant",
+        "author": "assistant",
+        "sender": None,
         "timestamp": record.header.timestamp,
         "model": record.model,
         "parts": parts_json,
@@ -174,6 +205,8 @@ def _render_tool_result(
     body = "\n".join(lines) if lines else "(empty)"
     data: dict[str, Any] = {
         "role": "tool_result",
+        "author": "tool_result",
+        "sender": None,
         "timestamp": record.header.timestamp,
         "tool_name": record.tool_name,
         "is_error": record.is_error,

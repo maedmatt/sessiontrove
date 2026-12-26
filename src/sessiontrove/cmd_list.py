@@ -14,6 +14,7 @@ from sessiontrove.archive_query import (
     error_exit_code,
     load_filtered_archive,
 )
+from sessiontrove.authors import format_author_label
 from sessiontrove.harness import Harness
 from sessiontrove.registry import load_harnesses
 from sessiontrove.text_format import (
@@ -37,6 +38,7 @@ def run_list(
     agents: Sequence[str],
     project: str | None,
     since: str | None,
+    from_author: str | None = None,
     limit: int,
     as_json: bool,
 ) -> int:
@@ -44,14 +46,18 @@ def run_list(
     try:
         check_non_negative("--limit", limit)
         loaded = load_filtered_archive(
-            explicit_archive, agents=agents, project=project, since=since
+            explicit_archive,
+            agents=agents,
+            project=project,
+            since=since,
+            from_author=from_author,
         )
     except (OSError, ValueError) as error:
         return error_exit_code(error)
 
     shown = loaded.filtered[:limit] if limit > 0 else loaded.filtered
     turn_counts = _count_turns_many(shown, loaded.harnesses)
-    has_filters = bool(agents or project or since)
+    has_filters = bool(agents or project or since or from_author)
     next_cmd = _next_command(
         shown, has_filters=has_filters, explicit_archive=explicit_archive
     )
@@ -146,7 +152,7 @@ def _print_text(
             print(
                 f"No sessions matched filters ({len(all_indexed)} sessions in archive)."
             )
-            print("Try removing or broadening --agent, --project, or --since.")
+            print("Try removing or broadening --agent, --project, --since, or --from.")
         else:
             print(f"No sessions found in {root}.")
         print(f"Next: {next_cmd}")
@@ -157,9 +163,14 @@ def _print_text(
         short_id = sanitize_line(item.short_id)
         date_str = format_timestamp(item.activity_at, item.activity_raw)
         agent = sanitize_line(session.agent or "-")
+        author_str = (
+            sanitize_line(format_author_label(session.author, session.sender))
+            if session.author is not None
+            else "-"
+        )
         turns_str = f"{num_turns}t" if num_turns is not None else "-"
         cwd = sanitize_line(session.cwd or "-")
-        print(f"{short_id}  {date_str}  {agent}  {turns_str}  {cwd}")
+        print(f"{short_id}  {date_str}  {agent}  {author_str}  {turns_str}  {cwd}")
         summary = sanitize_line(session.title or session.preview or "")
         if summary:
             print(f"  {summary[:_PREVIEW_MAX_CHARS]}")
@@ -196,6 +207,8 @@ def _print_json(
                 "machine": item.session.machine,
                 "started": item.session.started,
                 "updated": item.session.updated,
+                "author": item.session.author,
+                "sender": item.session.sender,
                 "cwd": item.session.cwd,
                 "title": item.session.title,
                 "preview": item.session.preview,

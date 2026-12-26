@@ -93,6 +93,7 @@ def _dispatch(command: Any) -> int:
                 agents=command.agent,
                 project=command.project,
                 since=command.since,
+                from_author=command.from_author,
                 limit=command.limit,
                 as_json=command.json,
             )
@@ -106,6 +107,7 @@ def _dispatch(command: Any) -> int:
                 agents=command.agent,
                 project=command.project,
                 since=command.since,
+                from_author=command.from_author,
                 limit=command.limit,
                 include_tools=command.tools,
                 as_json=command.json,
@@ -118,6 +120,7 @@ def _dispatch(command: Any) -> int:
                 explicit_archive=command.archive,
                 session_query=command.id,
                 turns_spec=command.turns,
+                from_author=command.from_author,
                 include_tools=command.tools,
                 include_reasoning=command.reasoning,
                 full=command.full,

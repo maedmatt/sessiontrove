@@ -200,3 +200,59 @@ def test_list_warns_on_stderr_when_archive_is_stale(
     captured = capsys.readouterr()
     assert json.loads(captured.out)["shown"] == 1
     assert "sessiontrove archive" in captured.err
+
+
+def test_list_from_filters_by_session_starter(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``list --from`` filters sessions by user, agents, or a specific sender."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "user.jsonl",
+        session_id="sess-11111111",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/proj",
+        messages=[("user", "human prompt")],
+    )
+    _write_pi(
+        archive,
+        "agent.jsonl",
+        session_id="sess-22222222",
+        started="2026-12-18T11:00:00Z",
+        cwd="/work/proj",
+        messages=[("user", "[from claude] agent task")],
+    )
+
+    assert (
+        run_list(
+            explicit_archive=archive,
+            agents=(),
+            project=None,
+            since=None,
+            from_author="user",
+            limit=20,
+            as_json=True,
+        )
+        == 0
+    )
+    user_payload = json.loads(capsys.readouterr().out)
+    assert [s["id"] for s in user_payload["sessions"]] == ["11111111"]
+    assert user_payload["sessions"][0]["author"] == "user"
+
+    assert (
+        run_list(
+            explicit_archive=archive,
+            agents=(),
+            project=None,
+            since=None,
+            from_author="claude",
+            limit=20,
+            as_json=True,
+        )
+        == 0
+    )
+    agent_payload = json.loads(capsys.readouterr().out)
+    assert [s["id"] for s in agent_payload["sessions"]] == ["22222222"]
+    assert agent_payload["sessions"][0]["author"] == "agent"
+    assert agent_payload["sessions"][0]["sender"] == "claude"

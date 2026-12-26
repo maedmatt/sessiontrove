@@ -253,3 +253,77 @@ def test_search_parallel_pool_path_returns_newest_first(
         "00000014",
         "00000013",
     ]
+
+
+def test_search_from_filters_by_message_author_and_outputs_author_keys(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``search --from`` matches only the requested author and emits author/sender."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "mixed.jsonl",
+        session_id="sess-3333cccc",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/repo",
+        records=[
+            _msg("m1", None, "user", [{"type": "text", "text": "deploy token check"}]),
+            _msg(
+                "m2",
+                "m1",
+                "user",
+                [
+                    {
+                        "type": "text",
+                        "text": (
+                            "<task-notification>deploy token done</task-notification>"
+                        ),
+                    }
+                ],
+            ),
+            _msg(
+                "m3",
+                "m2",
+                "user",
+                [{"type": "text", "text": "[from claude] deploy token verified"}],
+            ),
+        ],
+    )
+
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="deploy token",
+            agents=(),
+            project=None,
+            since=None,
+            from_author="claude",
+            limit=20,
+            include_tools=False,
+            as_json=True,
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert [(m["turn"], m["author"], m["sender"]) for m in payload["matches"]] == [
+        (2, "agent", "claude")
+    ]
+
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="deploy token",
+            agents=(),
+            project=None,
+            since=None,
+            from_author="system",
+            limit=20,
+            include_tools=False,
+            as_json=True,
+        )
+        == 0
+    )
+    sys_payload = json.loads(capsys.readouterr().out)
+    assert [(m["turn"], m["author"], m["sender"]) for m in sys_payload["matches"]] == [
+        (1, "system", None)
+    ]

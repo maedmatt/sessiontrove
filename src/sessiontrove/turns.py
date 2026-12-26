@@ -1,8 +1,9 @@
 """Turn grouping and turn-range selection shared by list, search, and show.
 
-A turn starts at a user message and ends before the next user message, numbered
-from 1 in file order so turn numbers stay valid as a session grows. Records
-before the first user message form turn 0.
+A turn starts at a user or agent message and ends before the next one, numbered
+from 1 in file order so turn numbers stay valid as a session grows. System
+messages stay inside the current turn. Records before the first user or agent
+message form turn 0.
 """
 
 from __future__ import annotations
@@ -54,13 +55,18 @@ class TurnRange:
         return f"{left}-{right}"
 
 
+def is_turn_start(record: Record) -> bool:
+    """Return whether ``record`` starts a new turn (user or agent message)."""
+    return isinstance(record, UserRecord) and record.author != "system"
+
+
 def group_turns(records: Sequence[Record]) -> tuple[Turn, ...]:
     """Group ``records`` in file order into numbered :class:`Turn` objects."""
     turns: list[Turn] = []
     current_number = 0
     current_records: list[Record] = []
     for record in records:
-        if isinstance(record, UserRecord):
+        if is_turn_start(record):
             if current_records:
                 turns.append(
                     Turn(number=current_number, records=tuple(current_records))
@@ -75,8 +81,8 @@ def group_turns(records: Sequence[Record]) -> tuple[Turn, ...]:
 
 
 def count_turns(records: Sequence[Record]) -> int:
-    """Return the number of user-started turns in ``records``."""
-    return sum(1 for record in records if isinstance(record, UserRecord))
+    """Return the number of user- or agent-started turns in ``records``."""
+    return sum(1 for record in records if is_turn_start(record))
 
 
 def parse_turn_range(spec: str) -> TurnRange:

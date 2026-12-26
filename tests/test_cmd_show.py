@@ -251,3 +251,97 @@ def test_show_ambiguous_id_lists_candidates_on_stderr(
     assert "matches 2 sessions" in err
     assert "a-shared99" in err
     assert "Example: sessiontrove show" in err
+
+
+def test_show_labels_authors_and_filters_with_from(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``show`` names every author in text/JSON and filters turns via ``--from``."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "mixed.jsonl",
+        session_id="sess-4444dddd",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/repo",
+        records=[
+            _msg("m1", None, "user", [{"type": "text", "text": "human start"}]),
+            _msg(
+                "m2",
+                "m1",
+                "user",
+                [
+                    {
+                        "type": "text",
+                        "text": "<task-notification>bg done</task-notification>",
+                    }
+                ],
+            ),
+            _msg("m3", "m2", "assistant", [{"type": "text", "text": "human reply"}]),
+            _msg(
+                "m4",
+                "m3",
+                "user",
+                [{"type": "text", "text": "[from claude] peer task"}],
+            ),
+            _msg("m5", "m4", "assistant", [{"type": "text", "text": "peer reply"}]),
+        ],
+    )
+
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="4444dddd",
+            turns_spec=None,
+            from_author=None,
+            include_tools=False,
+            include_reasoning=False,
+            full=False,
+            max_chars=20000,
+            as_json=False,
+        )
+        == 0
+    )
+    full_out = capsys.readouterr().out
+    assert "user:\nhuman start" in full_out
+    assert "system:\n<task-notification>bg done</task-notification>" in full_out
+    assert "agent (claude):\n[from claude] peer task" in full_out
+
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="4444dddd",
+            turns_spec=None,
+            from_author="user",
+            include_tools=False,
+            include_reasoning=False,
+            full=False,
+            max_chars=20000,
+            as_json=True,
+        )
+        == 0
+    )
+    user_payload = json.loads(capsys.readouterr().out)
+    assert [t["turn"] for t in user_payload["turns"]] == [1]
+    assert [m["author"] for m in user_payload["turns"][0]["messages"]] == [
+        "user",
+        "assistant",
+    ]
+
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="4444dddd",
+            turns_spec=None,
+            from_author="system",
+            include_tools=False,
+            include_reasoning=False,
+            full=False,
+            max_chars=20000,
+            as_json=True,
+        )
+        == 0
+    )
+    sys_payload = json.loads(capsys.readouterr().out)
+    assert [t["turn"] for t in sys_payload["turns"]] == [1]
+    assert [m["author"] for m in sys_payload["turns"][0]["messages"]] == ["system"]

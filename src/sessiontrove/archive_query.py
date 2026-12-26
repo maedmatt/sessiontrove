@@ -12,8 +12,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from sessiontrove.authors import matches_author_filter, parse_from_filter
 from sessiontrove.harness import Harness
-from sessiontrove.records import Session
+from sessiontrove.records import Author, Session
 from sessiontrove.registry import load_harnesses
 from sessiontrove.scan import list_machine_dirs, scan_archive
 from sessiontrove.text_format import format_cli_command
@@ -222,12 +223,23 @@ def load_indexed_sessions(
     return indexed, {harness.name: harness for harness in loaded}
 
 
+def parse_from_option(value: str | None) -> tuple[Author, str | None] | None:
+    """Parse ``--from`` into ``(author, sender)`` or raise :class:`UsageError`."""
+    if value is None:
+        return None
+    try:
+        return parse_from_filter(value)
+    except ValueError as error:
+        raise UsageError(str(error)) from None
+
+
 def load_filtered_archive(
     explicit_archive: Path | None,
     *,
     agents: Sequence[str] = (),
     project: str | None = None,
     since: str | None = None,
+    from_author: str | None = None,
 ) -> LoadedArchive:
     """Resolve, scan, and filter an archive for ``list`` or ``search``."""
     root = require_archive_dir(resolve_archive_path(explicit_archive))
@@ -237,6 +249,7 @@ def load_filtered_archive(
         agents=agents,
         project=project,
         since=since,
+        from_author=from_author,
         known_agents=tuple(harnesses),
     )
     return LoadedArchive(
@@ -305,12 +318,14 @@ def filter_sessions(
     project: str | None,
     since: str | None,
     known_agents: Sequence[str],
+    from_author: str | None = None,
     now: datetime | None = None,
 ) -> list[IndexedSession]:
-    """Filter ``indexed`` sessions by ``--agent``, ``--project``, and ``--since``."""
+    """Filter ``indexed`` sessions by agent, project, activity time, and author."""
     agent_filter = _validate_agents(agents, known_agents)
     cutoff = parse_since(since, now=now) if since is not None else None
     project_match = _build_project_matcher(project) if project is not None else None
+    parsed_from = parse_from_option(from_author)
     result: list[IndexedSession] = []
     for item in indexed:
         if agent_filter is not None and item.session.agent not in agent_filter:
@@ -319,6 +334,10 @@ def filter_sessions(
         if cutoff is not None and (activity is None or activity < cutoff):
             continue
         if project_match is not None and not project_match(item.session.cwd):
+            continue
+        if parsed_from is not None and not matches_author_filter(
+            item.session.author, item.session.sender, parsed_from[0], parsed_from[1]
+        ):
             continue
         result.append(item)
     return result

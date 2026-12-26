@@ -16,6 +16,7 @@ from sessiontrove.archive_query import (
     emit_freshness_warning,
     error_exit_code,
     load_indexed_sessions,
+    parse_from_option,
     require_archive_dir,
     resolve_archive_path,
     resolve_session_id,
@@ -53,6 +54,7 @@ class _ShowConfig:
 
     explicit_archive: Path | None
     turn_range: TurnRange | None
+    from_author: str | None
     render: RenderOptions
     max_chars: int
     as_json: bool
@@ -72,6 +74,7 @@ def run_show(
     explicit_archive: Path | None,
     session_query: str,
     turns_spec: str | None,
+    from_author: str | None = None,
     include_tools: bool,
     include_reasoning: bool,
     full: bool,
@@ -82,6 +85,7 @@ def run_show(
     try:
         check_non_negative("--max-chars", max_chars)
         turn_range = _parse_turns(turns_spec)
+        from_filter = parse_from_option(from_author)
         root = require_archive_dir(resolve_archive_path(explicit_archive))
         indexed, harnesses = load_indexed_sessions(root)
         target = resolve_session_id(session_query, indexed)
@@ -110,15 +114,21 @@ def run_show(
         include_tools=include_tools,
         include_reasoning=include_reasoning,
         full=full,
+        from_filter=from_filter,
     )
     config = _ShowConfig(
         explicit_archive=explicit_archive,
         turn_range=turn_range,
+        from_author=from_author,
         render=render_options,
         max_chars=max_chars,
         as_json=as_json,
     )
-    rendered = tuple(render_turn(turn, render_options) for turn in selected)
+    rendered = tuple(
+        item
+        for turn in selected
+        if (item := render_turn(turn, render_options)) is not None
+    )
     header_lines = _format_header(target, total_turns)
     bounded = _fit_within_budget(
         rendered,
@@ -357,6 +367,8 @@ def _build_show_command(
 ) -> str:
     """Assemble a ``sessiontrove show`` command preserving active flags."""
     parts = ["show", short_id, "--turns", turns_spec]
+    if config.from_author is not None:
+        parts.extend(["--from", config.from_author])
     if config.render.include_tools:
         parts.append("--tools")
     if config.render.include_reasoning:
@@ -380,7 +392,9 @@ def _render_full_text(
     """Render the complete text output of ``show`` as a single string."""
     parts = ["\n".join(header_lines)]
     if not bounded.turns:
-        if config.turn_range is not None:
+        if config.from_author is not None:
+            parts.append(f"No messages matching --from {config.from_author}.")
+        elif config.turn_range is not None:
             parts.append(
                 f"No turns in range {config.turn_range.format()} "
                 f"(session has {total_turns} turns)."
@@ -427,6 +441,8 @@ def _build_json_payload(
             "machine": session.machine,
             "started": session.started,
             "updated": session.updated,
+            "author": session.author,
+            "sender": session.sender,
             "cwd": session.cwd,
             "title": session.title,
             "total_turns": total_turns,
