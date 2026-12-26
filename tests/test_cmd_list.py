@@ -453,3 +453,34 @@ def test_list_skips_unreadable_session_and_handles_overflow_date_and_surrogate(
     assert [row["id"] for row in payload["sessions"]] == ["1111aaaa"]
     assert payload["skipped"] == 1
     assert "skipped 1 damaged or unreadable session" in captured.err
+
+
+def test_list_reads_through_symlink_archive_root(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A symlink passed as ``--archive`` works for reading commands."""
+    real_archive = tmp_path / "real-arc"
+    _write_pi(
+        real_archive,
+        "s1.jsonl",
+        session_id="sess-7777eeee",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/repo",
+        messages=[("user", "hello via symlink")],
+    )
+    link_archive = tmp_path / "arc-link"
+    link_archive.symlink_to(real_archive)
+
+    assert (
+        run_list(
+            explicit_archive=link_archive,
+            agents=(),
+            project=None,
+            since=None,
+            limit=10,
+            as_json=True,
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert [row["id"] for row in payload["sessions"]] == ["7777eeee"]

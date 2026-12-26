@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 
 from sessiontrove.archive_query import (
@@ -24,11 +24,7 @@ from sessiontrove.project_filter import (
     resolve_project_matcher,
 )
 from sessiontrove.records import Author
-from sessiontrove.session_index import (
-    IndexedSession,
-    load_indexed_sessions,
-    parse_timestamp,
-)
+from sessiontrove.session_index import IndexedSession, load_indexed_sessions
 from sessiontrove.text_format import sanitize_line
 
 _DURATION_RE = re.compile(r"^(\d+)([smhdw])$", re.IGNORECASE)
@@ -109,8 +105,10 @@ class SessionFilter:
         return f" ({', '.join(parts)})" if parts else ""
 
 
-def parse_since(spec: str, *, now: datetime | None = None) -> datetime:
-    """Parse ``--since`` such as ``7d``, ``24h``, or ``2026-12-01`` into UTC."""
+def parse_since(
+    spec: str, *, now: datetime | None = None, tz: tzinfo | None = None
+) -> datetime:
+    """Parse ``--since`` (``7d``, ``24h``, or local date ``2026-12-01``) into UTC."""
     cleaned = spec.strip()
     match = _DURATION_RE.fullmatch(cleaned)
     if match:
@@ -122,14 +120,23 @@ def parse_since(spec: str, *, now: datetime | None = None) -> datetime:
             )
         unit = _DURATION_UNITS[match.group(2).lower()]
         anchor = datetime.now(UTC) if now is None else now.astimezone(UTC)
-        return anchor - timedelta(**{unit: amount})
-    parsed = parse_timestamp(cleaned)
-    if parsed is None:
+        try:
+            return anchor - timedelta(**{unit: amount})
+        except OverflowError:
+            raise UsageError(
+                f"invalid --since duration {spec!r}: duration is out of range."
+            ) from None
+    try:
+        parsed = datetime.fromisoformat(cleaned)
+        if parsed.tzinfo is None:
+            local_tz = datetime.now().astimezone().tzinfo if tz is None else tz
+            parsed = parsed.replace(tzinfo=local_tz)
+        return parsed.astimezone(UTC)
+    except ValueError, OverflowError, OSError:
         raise UsageError(
             f"invalid --since value {spec!r}. "
             "Use a duration like 7d or 24h, or a date like 2026-12-01."
-        )
-    return parsed
+        ) from None
 
 
 def parse_from_option(value: str | None) -> tuple[Author, str | None] | None:

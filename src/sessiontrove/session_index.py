@@ -85,11 +85,13 @@ def _safe_fallback_id(seed: str, length: int = _SHORT_ID_MIN_LEN) -> str:
 def assign_short_ids(sessions: Sequence[Session]) -> list[str]:
     """Assign each session a unique printable short id (>= 8 trailing chars).
 
-    Unsafe or duplicate ids fall back to a printable archive id or hash id.
+    Unsafe or duplicate ids fall back immediately to a printable archive id
+    or hash id without extending identical suffixes.
     """
     natives = [native_session_id(session) for session in sessions]
+    native_counts = Counter(natives)
     short_ids = [
-        _initial_short_id(session, native)
+        _initial_short_id(session, native, is_duplicate=native_counts[native] > 1)
         for session, native in zip(sessions, natives, strict=True)
     ]
     pending = _colliding_indices(short_ids)
@@ -98,7 +100,12 @@ def assign_short_ids(sessions: Sequence[Session]) -> list[str]:
         advanced: list[int] = []
         for idx in pending:
             native = natives[idx]
-            if _is_printable_id(native) and length <= len(native):
+            is_extensible = (
+                native_counts[native] == 1
+                and _is_printable_id(native)
+                and length <= len(native)
+            )
+            if is_extensible:
                 short_ids[idx] = native[-length:]
                 advanced.append(idx)
             else:
@@ -112,9 +119,11 @@ def assign_short_ids(sessions: Sequence[Session]) -> list[str]:
     return short_ids
 
 
-def _initial_short_id(session: Session, native: str) -> str:
-    """Choose the starting short id for ``session``, replacing unsafe ids."""
-    if _is_printable_id(native):
+def _initial_short_id(
+    session: Session, native: str, *, is_duplicate: bool = False
+) -> str:
+    """Choose the starting short id for ``session``, replacing unsafe or dup ids."""
+    if not is_duplicate and _is_printable_id(native):
         return native[-_SHORT_ID_MIN_LEN:]
     return _fallback_archive_id(session, native, _SHORT_ID_MIN_LEN)
 

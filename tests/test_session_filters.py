@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
+from sessiontrove.archive_query import UsageError
 from sessiontrove.filter_hints import describe_outside_filters
 from sessiontrove.records import Session
 from sessiontrove.session_filters import (
@@ -40,16 +41,24 @@ def _session(
 
 
 def test_parse_since_accepts_durations_and_dates() -> None:
-    """Durations like ``7d`` and ``24h`` and ISO dates parse into UTC datetimes."""
+    """Durations, local-midnight dates, and overflowing durations are handled."""
     now = datetime(2026, 12, 20, 15, 0, tzinfo=UTC)
+    cet = timezone(timedelta(hours=1), "CET")
     assert parse_since("7d", now=now) == now - timedelta(days=7)
     assert parse_since("24h", now=now) == now - timedelta(hours=24)
-    assert parse_since("2026-12-01", now=now) == datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
+    assert parse_since("2026-12-01", now=now, tz=cet) == datetime(
+        2026, 11, 30, 23, 0, tzinfo=UTC
+    )
+    assert parse_since("2026-12-01T00:00:00Z", now=now, tz=cet) == datetime(
+        2026, 12, 1, 0, 0, tzinfo=UTC
+    )
 
-    with pytest.raises(ValueError, match="invalid --since"):
+    with pytest.raises(UsageError, match="invalid --since"):
         parse_since("last-week", now=now)
-    with pytest.raises(ValueError, match="must be positive"):
+    with pytest.raises(UsageError, match="must be positive"):
         parse_since("0d", now=now)
+    with pytest.raises(UsageError, match="out of range"):
+        parse_since("99999999d", now=now)
 
 
 def test_filter_sessions_by_agent_project_and_since(

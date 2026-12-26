@@ -45,10 +45,16 @@ def test_resolve_archive_path_priority(tmp_path: Path) -> None:
 
 
 def test_require_archive_dir_names_archive_command_when_missing(tmp_path: Path) -> None:
-    """A missing archive raises ValueError pointing to ``sessiontrove archive``."""
+    """A missing archive raises ValueError; a symlink root resolves to its target."""
     missing = tmp_path / "missing"
     with pytest.raises(ValueError, match="sessiontrove archive"):
         require_archive_dir(missing)
+
+    real_dir = tmp_path / "real-archive"
+    real_dir.mkdir()
+    link = tmp_path / "link-archive"
+    link.symlink_to(real_dir)
+    assert require_archive_dir(link) == real_dir.resolve()
 
 
 def test_validate_agent_names_rejects_unknown_with_available_list() -> None:

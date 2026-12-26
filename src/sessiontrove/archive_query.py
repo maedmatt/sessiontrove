@@ -52,9 +52,9 @@ def resolve_archive_path(
 
 
 def require_archive_dir(path: Path) -> Path:
-    """Return ``path`` when it is an existing directory, else raise with next step."""
+    """Return resolved ``path`` when it is an existing directory, else raise."""
     if path.is_dir():
-        return path
+        return path.resolve()
     raise ValueError(
         f"archive not found at {path}. "
         "Run 'sessiontrove archive' to create one, or pass --archive PATH."

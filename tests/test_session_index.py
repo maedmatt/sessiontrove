@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -116,3 +117,19 @@ def test_unsafe_session_id_gets_unique_printable_fallback_without_collision(
     assert "\x1b" not in short_ids[1]
     assert resolve_session_id("bad", indexed) == indexed[0]
     assert resolve_session_id(short_ids[1], indexed) == indexed[1]
+
+
+def test_assign_short_ids_handles_equal_long_ids_immediately(tmp_path: Path) -> None:
+    """Two identical 250,000-character native ids resolve in milliseconds."""
+    huge_id = "x" * 250_000
+    sessions = [
+        _session(tmp_path, archive_id="m/a.jsonl", session_id=huge_id),
+        _session(tmp_path, archive_id="m/b.jsonl", session_id=huge_id),
+    ]
+
+    start = time.perf_counter()
+    short_ids = assign_short_ids(sessions)
+    elapsed = time.perf_counter() - start
+
+    assert short_ids == ["m/a.jsonl", "m/b.jsonl"]
+    assert elapsed < 0.2
