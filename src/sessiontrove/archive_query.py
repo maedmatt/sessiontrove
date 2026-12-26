@@ -41,8 +41,8 @@ def resolve_archive_path(
         return explicit.expanduser()
     env = os.environ if environ is None else environ
     if ARCHIVE_ENV_VAR in env:
-        override = env[ARCHIVE_ENV_VAR].strip()
-        if not override:
+        override = env[ARCHIVE_ENV_VAR]
+        if not override.strip():
             raise UsageError(
                 f"{ARCHIVE_ENV_VAR} is set but empty. "
                 "Unset it or set it to a directory path."

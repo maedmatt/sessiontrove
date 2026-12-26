@@ -68,7 +68,6 @@ class SearchHit:
     source: HitSource
     timestamp: str | None = None
     whole_word: bool = True
-    record_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +168,7 @@ def search_sessions(
     worker = partial(
         _search_batch,
         query=query,
+        ancestors=_find_ancestors(items, items if all_items is None else all_items),
         include_tools=include_tools,
         include_reasoning=include_reasoning,
         from_filter=from_filter,
@@ -182,23 +182,22 @@ def search_sessions(
     )
     raw_hits = [hit for outcome in outcomes for hit in outcome.hits]
     skipped = sum(outcome.skipped for outcome in outcomes)
-    lineage = items if all_items is None else all_items
     if query.is_empty:
         return SearchResult(
-            hits=_dedupe_forked_hits(raw_hits, lineage),
+            hits=tuple(raw_hits),
             matched_prefix_fallback=False,
             skipped=skipped,
         )
     whole_hits = tuple(hit for hit in raw_hits if hit.whole_word)
     if whole_hits:
         return SearchResult(
-            hits=_dedupe_forked_hits(whole_hits, lineage),
+            hits=whole_hits,
             matched_prefix_fallback=False,
             skipped=skipped,
         )
     if raw_hits:
         return SearchResult(
-            hits=_dedupe_forked_hits(raw_hits, lineage),
+            hits=tuple(raw_hits),
             matched_prefix_fallback=True,
             skipped=skipped,
         )
@@ -216,50 +215,46 @@ def search_sessions(
     )
 
 
-def _dedupe_forked_hits(
-    hits: Sequence[SearchHit], all_items: Sequence[IndexedSession]
-) -> tuple[SearchHit, ...]:
-    """Drop hits in forked sessions whose record also matched an ancestor."""
-    parent_of = {
-        _session_key(item): item.parent_id
-        for item in all_items
-        if item.parent_id is not None
-    }
-    if not parent_of:
-        return tuple(hits)
-    records_by_session: dict[str, set[str]] = {}
-    for hit in hits:
-        if hit.record_id:
-            records_by_session.setdefault(_session_key(hit.item), set()).add(
-                hit.record_id
-            )
-    return tuple(
-        hit
-        for hit in hits
-        if not (
-            hit.record_id
-            and _has_ancestor_hit(
-                _session_key(hit.item), hit.record_id, parent_of, records_by_session
-            )
+def _find_ancestors(
+    items: Sequence[IndexedSession], all_items: Sequence[IndexedSession]
+) -> dict[str, tuple[IndexedSession, ...]]:
+    """Map each forked session to those of its ancestors that are searched too.
+
+    Sessions that name each other as parent have no original, so they are left out.
+    """
+    by_key = {_session_key(item): item for item in all_items}
+    searched = {_session_key(item) for item in items}
+    ancestors: dict[str, tuple[IndexedSession, ...]] = {}
+    for item in items:
+        chain: list[str] = []
+        current = item.parent_id
+        while current in by_key and current not in chain:
+            chain.append(current)
+            current = by_key[current].parent_id
+        key = _session_key(item)
+        if chain and key not in chain:
+            ancestors[key] = tuple(by_key[name] for name in chain if name in searched)
+    return ancestors
+
+
+def _find_shared_ids(
+    records: Sequence[Record],
+    ancestors: Sequence[IndexedSession],
+    harnesses: Mapping[str, Harness],
+) -> frozenset[str]:
+    """Return ids of ``records`` that an ancestor holds with the same content."""
+    shared: set[str] = set()
+    for ancestor in ancestors:
+        originals = {
+            record.header.id: record
+            for record in parse_session_records(ancestor, harnesses) or ()
+        }
+        shared.update(
+            record.header.id
+            for record in records
+            if originals.get(record.header.id) == record
         )
-    )
-
-
-def _has_ancestor_hit(
-    session_key: str,
-    record_id: str,
-    parent_of: Mapping[str, str],
-    records_by_session: Mapping[str, set[str]],
-) -> bool:
-    """Return whether any ancestor of ``session_key`` already matched ``record_id``."""
-    seen = {session_key}
-    current = parent_of.get(session_key)
-    while current is not None and current not in seen:
-        seen.add(current)
-        if record_id in records_by_session.get(current, ()):
-            return True
-        current = parent_of.get(current)
-    return False
+    return frozenset(shared)
 
 
 def _merge_other_scopes(
@@ -290,6 +285,7 @@ def _search_batch(
     harnesses: Mapping[str, Harness],
     *,
     query: CompiledQuery,
+    ancestors: Mapping[str, tuple[IndexedSession, ...]],
     include_tools: bool,
     include_reasoning: bool,
     from_filter: tuple[Author, str | None] | None,
@@ -307,6 +303,7 @@ def _search_batch(
             item,
             harnesses,
             query=query,
+            ancestors=ancestors.get(_session_key(item), ()),
             include_tools=include_tools,
             include_reasoning=include_reasoning,
             from_filter=from_filter,
@@ -348,6 +345,7 @@ def _search_one_session(
     harnesses: Mapping[str, Harness],
     *,
     query: CompiledQuery,
+    ancestors: Sequence[IndexedSession],
     include_tools: bool,
     include_reasoning: bool,
     from_filter: tuple[Author, str | None] | None,
@@ -360,6 +358,7 @@ def _search_one_session(
         records = parse_session_records(item, harnesses)
         if records is None:
             return None
+        shared = _find_shared_ids(records, ancestors, harnesses)
         turns = group_turns(records)
         session_hits = _search_turns(
             item,
@@ -368,6 +367,7 @@ def _search_one_session(
             include_tools,
             include_reasoning,
             from_filter,
+            shared=shared,
             collect_fallback=collect_fallback,
         )
         if session_hits or not (check_tools or check_reasoning):
@@ -388,6 +388,7 @@ def _search_turns(
     include_reasoning: bool,
     from_filter: tuple[Author, str | None] | None,
     *,
+    shared: frozenset[str],
     collect_fallback: bool,
 ) -> list[SearchHit]:
     """Return at most one :class:`SearchHit` per matching turn."""
@@ -396,7 +397,7 @@ def _search_turns(
         hit = _match_turn(
             item,
             turn.number,
-            turn.records,
+            [record for record in turn.records if record.header.id not in shared],
             query,
             include_tools,
             include_reasoning,
@@ -436,7 +437,6 @@ def _match_turn(
                 turn_number,
                 matched,
                 record.header.timestamp,
-                record.header.id,
                 query,
                 whole_word=True,
             )
@@ -455,7 +455,6 @@ def _match_turn(
                     turn_number,
                     sub,
                     record.header.timestamp,
-                    record.header.id,
                     query,
                     whole_word=False,
                 )
@@ -467,7 +466,6 @@ def _build_hit(
     turn_number: int,
     matched: tuple[str, str, str | None, str, HitSource],
     timestamp: str | None,
-    record_id: str,
     query: CompiledQuery,
     *,
     whole_word: bool,
@@ -486,5 +484,4 @@ def _build_hit(
         source=source,
         timestamp=timestamp,
         whole_word=whole_word,
-        record_id=record_id,
     )

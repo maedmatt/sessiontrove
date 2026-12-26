@@ -189,12 +189,25 @@ def run_show(
         config=config,
         render_output=render_output,
     )
-    print(render_output(bounded))
+    exit_code = _print_within_limit(render_output(bounded), max_chars)
     emit_freshness_warning(
         root,
         [item.session for item in indexed],
         explicit_archive=explicit_archive,
     )
+    return exit_code
+
+
+def _print_within_limit(output: str, max_chars: int) -> int:
+    """Print ``output``, or an error when even its shortest form is too long."""
+    if 0 < max_chars < len(output):
+        return error_exit_code(
+            UsageError(
+                f"--max-chars {max_chars} is too small for this session. "
+                f"Use at least {len(output)}, or 0 for no limit."
+            )
+        )
+    print(output)
     return 0
 
 
@@ -278,7 +291,8 @@ def _show_timezone_label(target: IndexedSession, rendered: Sequence[Any]) -> str
 
 
 def _bound_header_field(value: str, max_chars: int) -> str:
-    """Truncate oversized header metadata so it cannot exceed ``--max-chars``."""
+    """Clean one metadata value and shorten it so it fits in ``--max-chars``."""
+    value = sanitize_line(value)
     if max_chars <= 0:
         return value
     limit = min(_HEADER_FIELD_MAX_CHARS, max(80, max_chars // 4))
@@ -299,21 +313,21 @@ def _format_header(
     updated_str = format_timestamp(target.activity_at, target.activity_raw)
     tz_part = f"  (times in {tz_label})" if tz_label else ""
     fork_part = (
-        f"  forked from {sanitize_line(target.forked_from)}"
+        f"  forked from {_bound_header_field(target.forked_from, max_chars)}"
         if target.forked_from
         else ""
     )
-    cwd_display = _bound_header_field(sanitize_line(session.cwd or "-"), max_chars)
+    cwd_display = _bound_header_field(session.cwd or "-", max_chars)
     lines = [
         f"session: {sanitize_line(target.short_id)} "
-        f"({sanitize_line(target.native_id)}){fork_part}",
+        f"({_bound_header_field(target.native_id, max_chars)}){fork_part}",
         f"agent: {sanitize_line(session.agent or '-')}  "
         f"started: {started_str}  updated: {updated_str}  "
         f"turns: {total_turns}{tz_part}",
         f"cwd: {cwd_display}",
     ]
     if session.title:
-        title_display = _bound_header_field(sanitize_line(session.title), max_chars)
+        title_display = _bound_header_field(session.title, max_chars)
         lines.append(f"title: {title_display}")
     return lines
 
@@ -407,10 +421,9 @@ def _build_json_payload(
     """Build the JSON payload for ``show --json``."""
     session_meta = session_json_fields(target, turns=total_turns)
     if max_chars > 0:
-        for field_name in ("title", "cwd"):
-            value = session_meta.get(field_name)
-            if isinstance(value, str) and value:
-                session_meta[field_name] = _bound_header_field(value, max_chars)
+        for name, value in session_meta.items():
+            if name != "id" and isinstance(value, str):
+                session_meta[name] = _bound_header_field(value, max_chars)
     payload: dict[str, Any] = {
         "archive": str(root),
         "session": session_meta,

@@ -28,8 +28,11 @@ _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 # Every character that sanitize_multiline() can change, escape sequences included.
 _UNSAFE_RE = re.compile(
     r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069"
-    r"\ud800-\udfff]"
+    r"\u2028\u2029\ud800-\udfff]"
 )
+_LINE_BREAK_RE = re.compile(r"\r\n|[\r\u2028\u2029]")
+# Characters that json.dumps() writes as they are, but that can steer a terminal.
+_JSON_ESCAPE_RE = re.compile(r"[\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]")
 
 _WHITESPACE_RE = re.compile(r"\s+")
 DEFAULT_MAX_CHARS = 20000
@@ -61,7 +64,7 @@ def sanitize_multiline(text: str) -> str:
     """Remove escape sequences, control chars, and unpaired surrogates."""
     if _UNSAFE_RE.search(text) is None:
         return text
-    normalized = replace_surrogates(text).replace("\r\n", "\n").replace("\r", "\n")
+    normalized = _LINE_BREAK_RE.sub("\n", replace_surrogates(text))
     without_escapes = _ESCAPE_RE.sub("", normalized)
     return _CONTROL_RE.sub("", without_escapes)
 
@@ -277,9 +280,10 @@ def format_tool_arguments(arguments: Any) -> str:
 
 
 def encode_json(payload: Any, *, indent: int | None = 2) -> str:
-    """Serialize ``payload`` as strict UTF-8 JSON without ``\\u`` escapes for text."""
+    """Serialize ``payload`` as strict UTF-8 JSON, escaping only control characters."""
     cleaned = _sanitize_json_value(payload)
-    return json.dumps(cleaned, allow_nan=False, indent=indent, ensure_ascii=False)
+    text = json.dumps(cleaned, allow_nan=False, indent=indent, ensure_ascii=False)
+    return _JSON_ESCAPE_RE.sub(lambda match: f"\\u{ord(match[0]):04x}", text)
 
 
 def _sanitize_json_value(value: Any) -> Any:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import sys
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -17,12 +18,15 @@ from sessiontrove.registry import load_harnesses
 from sessiontrove.scan import scan_archive
 from sessiontrove.text_format import (
     is_safe_cli_arg,
+    sanitize_line,
 )
 from sessiontrove.text_format import (
     parse_timestamp as parse_timestamp,
 )
 
 _SHORT_ID_MIN_LEN = 8
+_SHORT_ID_MAX_LEN = 64
+_LAST_RESORT_ID_LEN = 16
 
 
 class SessionNotFoundError(ValueError):
@@ -85,47 +89,31 @@ def _safe_fallback_id(seed: str, length: int = _SHORT_ID_MIN_LEN) -> str:
 def assign_short_ids(sessions: Sequence[Session]) -> list[str]:
     """Assign each session a unique printable short id (>= 8 trailing chars).
 
-    Unsafe or duplicate ids fall back immediately to a printable archive id
-    or hash id without extending identical suffixes.
+    A colliding id grows up to ``_SHORT_ID_MAX_LEN`` characters. An unsafe or
+    duplicate native id, or one that still collides, becomes the archive id or a
+    hash of it. Archive ids are unique, see :func:`scan_archive`.
     """
     natives = [native_session_id(session) for session in sessions]
-    native_counts = Counter(natives)
-    short_ids = [
-        _initial_short_id(session, native, is_duplicate=native_counts[native] > 1)
-        for session, native in zip(sessions, natives, strict=True)
-    ]
-    pending = _colliding_indices(short_ids)
-    length = _SHORT_ID_MIN_LEN + 1
-    while pending:
-        advanced: list[int] = []
-        for idx in pending:
-            native = natives[idx]
-            is_extensible = (
-                native_counts[native] == 1
-                and _is_printable_id(native)
-                and length <= len(native)
-            )
-            if is_extensible:
-                short_ids[idx] = native[-length:]
-                advanced.append(idx)
-            else:
-                short_ids[idx] = _fallback_archive_id(sessions[idx], native, length)
-                if not _is_printable_id(sessions[idx].id or ""):
-                    advanced.append(idx)
-        if not advanced:
-            break
+    counts = Counter(natives)
+    usable = [counts[native] == 1 and _is_printable_id(native) for native in natives]
+
+    def choose(index: int, length: int) -> str:
+        native = natives[index]
+        if usable[index] and (length <= len(native) or length == _SHORT_ID_MIN_LEN):
+            return native[-length:]
+        return _fallback_archive_id(sessions[index], native, length)
+
+    short_ids = [choose(index, _SHORT_ID_MIN_LEN) for index in range(len(sessions))]
+    for length in range(_SHORT_ID_MIN_LEN + 1, _SHORT_ID_MAX_LEN + 1):
         pending = _colliding_indices(short_ids)
-        length += 1
+        if not pending:
+            return short_ids
+        for index in pending:
+            short_ids[index] = choose(index, length)
+    for index in _colliding_indices(short_ids):
+        seed = sessions[index].id or str(sessions[index].path)
+        short_ids[index] = _safe_fallback_id(seed, _LAST_RESORT_ID_LEN)
     return short_ids
-
-
-def _initial_short_id(
-    session: Session, native: str, *, is_duplicate: bool = False
-) -> str:
-    """Choose the starting short id for ``session``, replacing unsafe or dup ids."""
-    if not is_duplicate and _is_printable_id(native):
-        return native[-_SHORT_ID_MIN_LEN:]
-    return _fallback_archive_id(session, native, _SHORT_ID_MIN_LEN)
 
 
 def _fallback_archive_id(session: Session, native: str, length: int) -> str:
@@ -134,7 +122,7 @@ def _fallback_archive_id(session: Session, native: str, length: int) -> str:
     if _is_printable_id(archive_id):
         return archive_id
     seed = archive_id or native or str(session.path)
-    return _safe_fallback_id(seed, min(length, 64))
+    return _safe_fallback_id(seed, length)
 
 
 def _colliding_indices(values: Sequence[str]) -> list[int]:
@@ -284,14 +272,21 @@ def resolve_session_id(query: str, indexed: Sequence[IndexedSession]) -> Indexed
 def parse_session_records(
     item: IndexedSession, harnesses: Mapping[str, Harness]
 ) -> tuple[Record, ...] | None:
-    """Parse ``item`` records, returning None when unreadable or unsupported."""
+    """Parse ``item`` records, returning None when unreadable or unsupported.
+
+    A note from the reader, such as the use of an older copy, goes to stderr.
+    """
     harness = harnesses.get(item.session.agent or "")
     if harness is None:
         return None
     try:
-        return harness.parse(item.session).records
+        transcript = harness.parse(item.session)
     except Exception:
         return None
+    if transcript.note:
+        note = sanitize_line(transcript.note)
+        print(f"note: session {item.short_id}: {note}", file=sys.stderr)
+    return transcript.records
 
 
 def session_json_fields(

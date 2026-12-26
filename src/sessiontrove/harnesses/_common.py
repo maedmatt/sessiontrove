@@ -170,7 +170,7 @@ def read_json_file(path: Path) -> Any:
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
             return json.load(handle)
-    except OSError, json.JSONDecodeError:
+    except OSError, ValueError, RecursionError:
         return None
 
 

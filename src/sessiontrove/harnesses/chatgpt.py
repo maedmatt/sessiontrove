@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import stat
 import threading
+import warnings
 from collections import OrderedDict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -229,6 +230,8 @@ def _read_shard(shard: Path) -> _CachedShard:
             return cached
     conversations = read_json_file(shard)
     if not isinstance(conversations, list):
+        message = f"cannot read the conversations in {shard}"
+        warnings.warn(message, UserWarning, stacklevel=2)
         return _CachedShard((), {})
     items: list[tuple[str, JsonObject]] = []
     by_id: dict[str, JsonObject] = {}

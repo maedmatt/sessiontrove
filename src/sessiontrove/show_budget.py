@@ -16,6 +16,8 @@ from sessiontrove.text_format import (
 from sessiontrove.turn_render import RenderedBlock, RenderedTurn, RenderOptions
 from sessiontrove.turns import Turn, TurnRange
 
+_FIELD_MAX_CHARS = 200
+
 
 @dataclass(frozen=True, slots=True)
 class ShowConfig:
@@ -153,7 +155,7 @@ def _fit_oversized_block(
 
 
 def _block_data_text_len(data: dict[str, Any]) -> int:
-    """Return total character length of textual fields inside ``data['parts']``."""
+    """Return the total length of the parts in ``data`` when written out."""
     parts = data.get("parts")
     if not isinstance(parts, list):
         return 0
@@ -161,10 +163,7 @@ def _block_data_text_len(data: dict[str, Any]) -> int:
     for part in parts:
         if not isinstance(part, dict):
             continue
-        for key in ("text", "arguments"):
-            val = part.get(key)
-            if isinstance(val, str):
-                total += len(val)
+        total += len(str(part))
     return total
 
 
@@ -173,7 +172,12 @@ def _shorten_block(block: RenderedBlock, char_limit: int) -> RenderedBlock:
     cut_text, _ = truncate_text(
         block.text, max(1, char_limit), hint="pass --max-chars 0"
     )
-    new_data = dict(block.data)
+    new_data = {
+        key: truncate_text(value, _FIELD_MAX_CHARS, hint="")[0]
+        if isinstance(value, str)
+        else value
+        for key, value in block.data.items()
+    }
     new_data["truncated"] = True
     parts = block.data.get("parts")
     if isinstance(parts, list):
@@ -194,6 +198,9 @@ def _shorten_parts(parts: list[Any], char_limit: int) -> list[Any]:
         if key is None and isinstance(copy.get("arguments"), str):
             key = "arguments"
         if key is None:
+            remaining -= len(str(copy))
+            if remaining < 0:
+                break
             shortened.append(copy)
             continue
         raw = copy[key]

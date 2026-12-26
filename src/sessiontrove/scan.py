@@ -72,6 +72,7 @@ def _collect_store_sessions(
     found: list[Session],
 ) -> None:
     """Append stamped sessions from one harness store directory to ``found``."""
+    known_ids: set[str] = set()
     for session in harness.find_sessions(store_dir):
         if session.path.is_symlink() or not session.path.is_file():
             continue
@@ -79,6 +80,11 @@ def _collect_store_sessions(
         session_id = (
             f"{harness.name}:{relative}#{session.key}" if session.key else relative
         )
+        if session_id in known_ids:
+            message = f"skipped a second session with the id {session_id!r}"
+            warnings.warn(message, UserWarning, stacklevel=2)
+            continue
+        known_ids.add(session_id)
         updated = session.updated or _file_updated(session.path)
         found.append(
             replace(
