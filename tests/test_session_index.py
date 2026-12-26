@@ -94,3 +94,25 @@ def test_load_indexed_sessions_falls_back_when_fork_parent_is_missing(
     assert len(indexed) == 1
     assert indexed[0].forked_from == "9999ffff"
     assert indexed[0].parent_id is None
+
+
+def test_unsafe_session_id_gets_unique_printable_fallback_without_collision(
+    tmp_path: Path,
+) -> None:
+    """An id with escapes gets a unique printable fallback distinct from plain ids."""
+    sessions = [
+        _session(tmp_path, archive_id="m/clean.jsonl", session_id="bad"),
+        _session(tmp_path, archive_id="m/dirty.jsonl", session_id="\x1b[2Jbad"),
+    ]
+
+    short_ids = assign_short_ids(sessions)
+    indexed = [
+        IndexedSession(s, sid, s.session_id or "", None)
+        for s, sid in zip(sessions, short_ids, strict=True)
+    ]
+
+    assert short_ids[0] == "bad"
+    assert short_ids[1] != "bad"
+    assert "\x1b" not in short_ids[1]
+    assert resolve_session_id("bad", indexed) == indexed[0]
+    assert resolve_session_id(short_ids[1], indexed) == indexed[1]

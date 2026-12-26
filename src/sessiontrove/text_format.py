@@ -28,6 +28,23 @@ _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
 _WHITESPACE_RE = re.compile(r"\s+")
 DEFAULT_MAX_CHARS = 20000
+_VALUE_OPTIONS = frozenset(
+    {
+        "--archive",
+        "--agent",
+        "--project",
+        "--since",
+        "--from",
+        "--limit",
+        "--turns",
+        "--last",
+        "--match",
+        "--max-chars",
+        "--by",
+        "--machine",
+        "--port",
+    }
+)
 
 
 def replace_surrogates(text: str) -> str:
@@ -50,6 +67,15 @@ def sanitize_line(text: str) -> str:
 def indent_archived_text(text: str) -> str:
     """Prefix every line of archived ``text`` with two spaces."""
     return "\n".join(f"  {line}" for line in text.split("\n"))
+
+
+def is_safe_cli_arg(value: str) -> bool:
+    """Return whether ``value`` can appear safely in a printed shell suggestion."""
+    if not value:
+        return False
+    if any(ch in value for ch in "\r\n\t"):
+        return False
+    return sanitize_multiline(value) == value
 
 
 def truncate_text(
@@ -186,13 +212,51 @@ def _tz_name_or_offset(sample: datetime) -> str:
 
 
 def format_cli_command(
-    parts: Sequence[str], *, explicit_archive: Path | None = None
-) -> str:
-    """Format a shell-safe ``sessiontrove`` command, appending ``--archive`` if set."""
-    tokens = ["sessiontrove", *parts]
-    if explicit_archive is not None:
-        tokens.extend(["--archive", str(explicit_archive)])
+    parts: Sequence[str],
+    *,
+    explicit_archive: Path | None = None,
+    positionals: Sequence[str] = (),
+) -> str | None:
+    """Format a safe ``sessiontrove`` command, or None when any token is unsafe."""
+    archive_str = str(explicit_archive) if explicit_archive is not None else None
+    all_tokens = [*parts, *positionals]
+    if archive_str is not None:
+        all_tokens.append(archive_str)
+    if not parts or any(not is_safe_cli_arg(token) for token in all_tokens):
+        return None
+    subcommand = parts[0]
+    options = _format_option_tokens(parts[1:], archive_str)
+    if any(pos.startswith("-") for pos in positionals):
+        tokens = ["sessiontrove", subcommand, *options, "--", *positionals]
+    else:
+        tokens = ["sessiontrove", subcommand, *positionals, *options]
     return " ".join(shlex.quote(token) for token in tokens)
+
+
+def _format_option_tokens(
+    raw_options: Sequence[str], archive_str: str | None
+) -> list[str]:
+    """Use ``--opt=val`` when ``val`` starts with ``-``, and append ``--archive``."""
+    tokens: list[str] = []
+    index = 0
+    while index < len(raw_options):
+        token = raw_options[index]
+        if token in _VALUE_OPTIONS and index + 1 < len(raw_options):
+            value = raw_options[index + 1]
+            tokens.extend(
+                (f"{token}={value}",) if value.startswith("-") else (token, value)
+            )
+            index += 2
+            continue
+        tokens.append(token)
+        index += 1
+    if archive_str is not None:
+        tokens.extend(
+            (f"--archive={archive_str}",)
+            if archive_str.startswith("-")
+            else ("--archive", archive_str)
+        )
+    return tokens
 
 
 def format_tool_arguments(arguments: Any) -> str:

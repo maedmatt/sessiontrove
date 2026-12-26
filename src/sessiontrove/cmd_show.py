@@ -237,7 +237,7 @@ def _print_ambiguous_error(
     error: AmbiguousSessionError, *, explicit_archive: Path | None
 ) -> None:
     """Print ambiguous session candidates and an example ``show`` command."""
-    print(f"error: {error}", file=sys.stderr)
+    print(f"error: {sanitize_line(str(error))}", file=sys.stderr)
     for candidate in error.candidates[:_MAX_AMBIGUOUS_CANDIDATES]:
         date_str = format_timestamp(candidate.activity_at, candidate.activity_raw)
         agent = sanitize_line(candidate.session.agent or "-")
@@ -250,9 +250,12 @@ def _print_ambiguous_error(
         extra = len(error.candidates) - _MAX_AMBIGUOUS_CANDIDATES
         print(f"  ... and {extra} more", file=sys.stderr)
     example = format_cli_command(
-        ["show", error.candidates[0].short_id], explicit_archive=explicit_archive
+        ["show"],
+        explicit_archive=explicit_archive,
+        positionals=(error.candidates[0].short_id,),
     )
-    print(f"Example: {example}", file=sys.stderr)
+    if example is not None:
+        print(f"Example: {example}", file=sys.stderr)
 
 
 def _show_timezone_label(target: IndexedSession, rendered: Sequence[Any]) -> str | None:
@@ -356,7 +359,7 @@ def _empty_show_message(
             f"({omitted_items} other items omitted).{suffix}"
         )
     if config.from_author is not None:
-        return f"No messages matching --from {config.from_author}."
+        return f"No messages matching --from {sanitize_line(config.from_author)}."
     if config.turn_range is not None:
         return (
             f"No turns in range {config.turn_range.format()} "

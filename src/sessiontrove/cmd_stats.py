@@ -160,7 +160,7 @@ def _next_group_command(
     by: GroupBy,
     full_filter: SessionFilter,
     explicit_archive: Path | None,
-) -> str:
+) -> str | None:
     """Build the drill-down ``list`` or ``search`` command for the top group row."""
     if by == "agent" and top != "-":
         refined = SessionFilter(
@@ -202,7 +202,7 @@ def _print_text(report: _StatsReport) -> None:
     """Print a compact aligned summary table and next-step command."""
     if not report.shown:
         if report.total_sessions == 0:
-            print(f"No sessions found in {report.root}.")
+            print(f"No sessions found in {sanitize_line(str(report.root))}.")
         elif report.outside is not None:
             print(
                 f"No sessions matched filters "

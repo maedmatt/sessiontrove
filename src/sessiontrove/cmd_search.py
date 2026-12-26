@@ -77,18 +77,19 @@ def run_search(
     )
     groups = cap_hits_per_session(result.hits, limit=limit)
     shown = tuple(hit for group in groups for hit in group.hits)
-    more_commands = {
-        group.item.short_id: _more_in_session_command(
-            group,
-            text=text,
-            from_author=from_author,
-            include_tools=include_tools,
-            include_reasoning=include_reasoning,
-            explicit_archive=explicit_archive,
-        )
-        for group in groups
-        if group.more_count > 0
-    }
+    more_commands: dict[str, str] = {}
+    for group in groups:
+        if group.more_count > 0:
+            more_cmd = _more_in_session_command(
+                group,
+                text=text,
+                from_author=from_author,
+                include_tools=include_tools,
+                include_reasoning=include_reasoning,
+                explicit_archive=explicit_archive,
+            )
+            if more_cmd is not None:
+                more_commands[group.item.short_id] = more_cmd
     outside = (
         describe_outside_filters(
             loaded.indexed, session_filter, known_agents=tuple(loaded.harnesses)
@@ -219,12 +220,15 @@ def _next_command(
     if num_total == 0:
         return format_cli_command(["archive"], explicit_archive=explicit_archive)
     if outside is not None:
-        base = ["search", *([text] if text is not None else []), *outside.relaxed_args]
+        base = ["search", *outside.relaxed_args]
         if include_tools:
             base.append("--tools")
         if include_reasoning:
             base.append("--reasoning")
-        return format_cli_command(base, explicit_archive=explicit_archive)
+        pos = (text,) if text is not None else ()
+        return format_cli_command(
+            base, explicit_archive=explicit_archive, positionals=pos
+        )
     if text is None:
         return None
     extra_scope_cmd = _next_other_scope_command(
@@ -238,7 +242,9 @@ def _next_command(
     if extra_scope_cmd is not None:
         return extra_scope_cmd
     if full_filter.has_any:
-        return format_cli_command(["search", text], explicit_archive=explicit_archive)
+        return format_cli_command(
+            ["search"], explicit_archive=explicit_archive, positionals=(text,)
+        )
     return None
 
 
@@ -258,12 +264,14 @@ def _next_other_scope_command(
     want_reasoning = (other_scopes.reasoning or 0) > 0
     if not (want_tools or want_reasoning):
         return None
-    parts = ["search", text, *full_filter.to_cli_args()]
+    parts = ["search", *full_filter.to_cli_args()]
     if include_tools or want_tools:
         parts.append("--tools")
     if include_reasoning or want_reasoning:
         parts.append("--reasoning")
-    return format_cli_command(parts, explicit_archive=explicit_archive)
+    return format_cli_command(
+        parts, explicit_archive=explicit_archive, positionals=(text,)
+    )
 
 
 def _more_in_session_command(
@@ -274,13 +282,13 @@ def _more_in_session_command(
     include_tools: bool,
     include_reasoning: bool,
     explicit_archive: Path | None,
-) -> str:
+) -> str | None:
     """Build the ``show`` command displaying remaining hits in a capped session."""
     assert group.hidden_turns  # Only called when group.more_count > 0.
     turns_spec = TurnRange(
         start=group.hidden_turns[0], end=group.hidden_turns[-1]
     ).format()
-    parts = ["show", group.item.short_id, "--turns", turns_spec]
+    parts = ["show", "--turns", turns_spec]
     if include_tools:
         parts.append("--tools")
     if include_reasoning:
@@ -289,7 +297,9 @@ def _more_in_session_command(
         parts.extend(["--from", from_author])
     if text is not None:
         parts.extend(["--match", text])
-    return format_cli_command(parts, explicit_archive=explicit_archive)
+    return format_cli_command(
+        parts, explicit_archive=explicit_archive, positionals=(group.item.short_id,)
+    )
 
 
 def _next_hit_command(
@@ -298,9 +308,9 @@ def _next_hit_command(
     text: str | None,
     from_author: str | None,
     explicit_archive: Path | None,
-) -> str:
+) -> str | None:
     """Build the targeted ``show`` command for the top search hit."""
-    parts = ["show", hit.item.short_id, "--turns", str(hit.turn)]
+    parts = ["show", "--turns", str(hit.turn)]
     if hit.source == "tools":
         parts.append("--tools")
     elif hit.source == "reasoning":
@@ -309,4 +319,6 @@ def _next_hit_command(
         parts.extend(["--from", from_author])
     if text is not None:
         parts.extend(["--match", text])
-    return format_cli_command(parts, explicit_archive=explicit_archive)
+    return format_cli_command(
+        parts, explicit_archive=explicit_archive, positionals=(hit.item.short_id,)
+    )

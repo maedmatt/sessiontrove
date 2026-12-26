@@ -15,7 +15,7 @@ from sessiontrove.harness import Harness
 from sessiontrove.records import Session
 from sessiontrove.registry import load_harnesses
 from sessiontrove.scan import list_machine_dirs
-from sessiontrove.text_format import format_cli_command
+from sessiontrove.text_format import format_cli_command, sanitize_line
 
 ARCHIVE_ENV_VAR = "SESSIONTROVE_ARCHIVE"
 DEFAULT_ARCHIVE = Path("~/.sessiontrove")
@@ -149,7 +149,7 @@ def emit_skipped_warning(skipped: int) -> None:
 
 def error_exit_code(error: Exception) -> int:
     """Print ``error`` to stderr and return 2 for :class:`UsageError`, else 1."""
-    print(f"error: {error}", file=sys.stderr)
+    print(f"error: {sanitize_line(str(error))}", file=sys.stderr)
     return 2 if isinstance(error, UsageError) else 1
 
 
@@ -190,6 +190,8 @@ def format_freshness_warning(
     stamp = datetime.fromtimestamp(last_updated, UTC).strftime("%Y-%m-%d %H:%M UTC")
     age_label = _format_age(age_s)
     refresh_cmd = format_cli_command(["archive"], explicit_archive=explicit_archive)
+    if refresh_cmd is None:
+        return f"note: archive last updated {stamp} ({age_label})"
     return (
         f"note: archive last updated {stamp} ({age_label}); "
         f"run '{refresh_cmd}' to refresh"

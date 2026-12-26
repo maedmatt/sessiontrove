@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from sessiontrove.cli import main
+from sessiontrove.cmd_list import run_list
 from sessiontrove.cmd_search import run_search
+from sessiontrove.cmd_stats import run_stats
+from sessiontrove.commands import parse_command
 from sessiontrove.search_engine import parse_search_query
 from sessiontrove.text_format import format_optional_timestamp
 
@@ -1211,3 +1215,95 @@ def test_search_skips_damaged_session_and_reports_skipped_count(
     assert payload["skipped"] == 1
     assert payload["total"] == num_healthy
     assert "skipped 1 damaged or unreadable session" in captured.err
+
+
+def test_all_suggestions_sanitize_controls_and_parse_with_dash_and_quotes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Suggestions never leak escapes and always round-trip through the CLI parser."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "dash.jsonl",
+        session_id="-dash1234",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/-o'brien",
+        records=[
+            _msg("m1", None, "user", [{"type": "text", "text": "pass --tools now"}]),
+            _msg("m2", "m1", "user", [{"type": "text", "text": "pass --tools 2"}]),
+            _msg("m3", "m2", "user", [{"type": "text", "text": "pass --tools 3"}]),
+            _msg("m4", "m3", "user", [{"type": "text", "text": "pass --tools 4"}]),
+        ],
+    )
+    _write_pi(
+        archive,
+        "sibling.jsonl",
+        session_id="sib-56789012",
+        started="2026-12-18T09:00:00Z",
+        cwd="/work/-o'brien-extra",
+        records=[_msg("m1", None, "user", [{"type": "text", "text": "other"}])],
+    )
+    _write_pi(
+        archive,
+        "esc.jsonl",
+        session_id="esc-11112222",
+        started="2026-12-18T08:00:00Z",
+        cwd="/work/\x1b[2J\nbadproj",
+        records=[_msg("m1", None, "user", [{"type": "text", "text": "dirty cwd"}])],
+    )
+
+    # Search for literal flag "--tools" in a dash/quote folder with dash session id.
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="--tools",
+            agents=(),
+            project="-o'brien",
+            since=None,
+            limit=20,
+            include_tools=False,
+            as_json=True,
+        )
+        == 0
+    )
+    search_payload = json.loads(capsys.readouterr().out)
+    assert search_payload["next"] is not None
+    parse_command(shlex.split(search_payload["next"])[1:])
+    more_cmd = search_payload["matches"][-1]["more_command"]
+    parse_command(shlex.split(more_cmd)[1:])
+    note = search_payload["project_note"]
+    hint_flag = note.split("use ", 1)[1].split(" to include", 1)[0]
+    parse_command(["list", *shlex.split(hint_flag)])
+
+    # List emits a parseable show command for dash-prefixed id and strips escapes.
+    assert (
+        run_list(
+            explicit_archive=archive,
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            as_json=False,
+        )
+        == 0
+    )
+    list_out = capsys.readouterr().out
+    assert "\x1b" not in list_out
+    next_line = [line for line in list_out.splitlines() if line.startswith("Next:")][0]
+    parse_command(shlex.split(next_line.removeprefix("Next: "))[1:])
+
+    # Stats over a project path with terminal controls omits the unsafe Next command.
+    assert (
+        run_stats(
+            explicit_archive=archive,
+            by="project",
+            agents=(),
+            project="badproj",
+            since=None,
+            limit=20,
+            as_json=True,
+        )
+        == 0
+    )
+    stats_payload = json.loads(capsys.readouterr().out)
+    assert stats_payload["next"] is None

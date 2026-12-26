@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import shlex
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -11,6 +12,7 @@ from pathlib import Path
 
 from sessiontrove.archive_query import UsageError
 from sessiontrove.session_index import IndexedSession
+from sessiontrove.text_format import is_safe_cli_arg, sanitize_line
 
 _MAX_OTHER_FOLDERS = 3
 
@@ -73,30 +75,44 @@ def build_other_folders_note(
     if not counts:
         return None
     ordered = tuple(
-        name for name, _ in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))
+        sanitize_line(name)
+        for name, _ in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))
     )
+    clean_exact = sanitize_line(exact_name)
     include_arg = f"*{exact_name}*"
+    hint_suffix = _format_project_hint(include_arg, plural=len(ordered) > 1)
     if len(ordered) == 1:
         message = (
-            f"Matched folder '{exact_name}' only "
-            f"(1 other folder contains '{exact_name}': {ordered[0]}; "
-            f"use --project '{include_arg}' to include it)."
+            f"Matched folder '{clean_exact}' only "
+            f"(1 other folder contains '{clean_exact}': {ordered[0]}{hint_suffix})."
         )
     else:
         shown = ", ".join(ordered[:_MAX_OTHER_FOLDERS])
         extra = len(ordered) - _MAX_OTHER_FOLDERS
         listed = f"{shown}, +{extra} more" if extra > 0 else shown
         message = (
-            f"Matched folder '{exact_name}' only "
-            f"({len(ordered)} other folders contain '{exact_name}': {listed}; "
-            f"use --project '{include_arg}' to include all)."
+            f"Matched folder '{clean_exact}' only "
+            f"({len(ordered)} other folders contain '{clean_exact}': "
+            f"{listed}{hint_suffix})."
         )
     return ProjectMatchNote(
-        matched_name=exact_name,
+        matched_name=clean_exact,
         other_folders=ordered,
         include_all_arg=include_arg,
         message=message,
     )
+
+
+def _format_project_hint(include_arg: str, *, plural: bool) -> str:
+    """Format the safe ``--project`` wildcard suggestion, or empty if unsafe."""
+    if not is_safe_cli_arg(include_arg):
+        return ""
+    quoted = shlex.quote(include_arg)
+    flag = (
+        f"--project={quoted}" if include_arg.startswith("-") else f"--project {quoted}"
+    )
+    target = "all" if plural else "it"
+    return f"; use {flag} to include {target}"
 
 
 def _build_exact_folder_matcher(name: str) -> Callable[[str | None], bool]:

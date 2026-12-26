@@ -9,7 +9,7 @@ from datetime import datetime
 
 from sessiontrove.session_filters import SessionFilter, filter_sessions
 from sessiontrove.session_index import IndexedSession
-from sessiontrove.text_format import format_local_day
+from sessiontrove.text_format import format_local_day, sanitize_line
 
 _MAX_LISTED_AGENTS = 6
 
@@ -84,7 +84,7 @@ def _single_relaxations(
         reason = (
             ""
             if relaxed.agents and not relaxed.project and not relaxed.from_author
-            else f"outside --since {sess_filter.since}"
+            else f"outside --since {sanitize_line(sess_filter.since)}"
         )
         candidates.append((relaxed, reason))
     if sess_filter.from_author is not None:
@@ -93,7 +93,9 @@ def _single_relaxations(
             project=sess_filter.project,
             since=sess_filter.since,
         )
-        candidates.append((relaxed, f"without --from {sess_filter.from_author}"))
+        candidates.append(
+            (relaxed, f"without --from {sanitize_line(sess_filter.from_author)}")
+        )
     if sess_filter.project is not None:
         relaxed = SessionFilter(
             agents=sess_filter.agents,
@@ -129,7 +131,9 @@ def _format_count_hint(
     count = len(matches)
     noun = "session" if count == 1 else "sessions"
     verb = "exists" if count == 1 else "exist"
-    agent_prefix = f"{', '.join(agents)} " if agents else ""
+    agent_prefix = (
+        f"{', '.join(sanitize_line(agent) for agent in agents)} " if agents else ""
+    )
     base = f"{count} {agent_prefix}{noun} {verb}"
     if qualifier:
         base = f"{base} {qualifier}"
@@ -149,5 +153,7 @@ def _latest_date(items: Sequence[IndexedSession]) -> str | None:
 
 def _top_agents(items: Sequence[IndexedSession]) -> list[str]:
     """Return up to ``_MAX_LISTED_AGENTS`` agent names sorted by frequency."""
-    counts = Counter(item.session.agent for item in items if item.session.agent)
+    counts = Counter(
+        sanitize_line(item.session.agent) for item in items if item.session.agent
+    )
     return [name for name, _ in counts.most_common(_MAX_LISTED_AGENTS)]

@@ -62,10 +62,14 @@ def print_search_text(report: SearchReport) -> None:
             _print_hit(hit)
         if group.more_count > 0:
             turns_label = _format_hidden_turns(group.hidden_turns)
-            more_cmd = report.more_commands[group.item.short_id]
-            print(
-                f"+{group.more_count} more in this session: {turns_label}; {more_cmd}"
-            )
+            more_cmd = report.more_commands.get(group.item.short_id)
+            if more_cmd is not None:
+                print(
+                    f"+{group.more_count} more in this session: "
+                    f"{turns_label}; {more_cmd}"
+                )
+            else:
+                print(f"+{group.more_count} more in this session: {turns_label}")
 
     tz_note = _hits_timezone_note(report.shown)
     print(
@@ -175,7 +179,9 @@ def _serialize_matches(
             if group.more_count > 0 and index == len(group.hits) - 1:
                 entry["more_in_session"] = group.more_count
                 entry["more_turns"] = list(group.hidden_turns)
-                entry["more_command"] = more_commands[group.item.short_id]
+                more_cmd = more_commands.get(group.item.short_id)
+                if more_cmd is not None:
+                    entry["more_command"] = more_cmd
             matches.append(entry)
     return matches
 

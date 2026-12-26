@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import math
+import shlex
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
+from sessiontrove.commands import parse_command
 from sessiontrove.text_format import (
     build_snippet,
     encode_json,
@@ -86,11 +88,46 @@ def test_format_cli_command_quotes_paths_and_appends_explicit_archive() -> None:
     assert format_cli_command(["show", "abc12345"]) == "sessiontrove show abc12345"
     assert (
         format_cli_command(
-            ["show", "abc12345", "--turns", "12-"],
+            ["show", "--turns", "12-"],
             explicit_archive=Path("/tmp/my archive"),
+            positionals=("abc12345",),
         )
         == "sessiontrove show abc12345 --turns 12- --archive '/tmp/my archive'"
     )
+
+
+def test_format_cli_command_rejects_unsafe_tokens_and_round_trips_edge_args() -> None:
+    """Unsafe control chars return None; dash and quoted args parse cleanly."""
+    assert format_cli_command(["show"], positionals=("\x1b[2Jbad",)) is None
+    assert format_cli_command(["list", "--project", "bad\nproj"]) is None
+    assert (
+        format_cli_command(["list"], explicit_archive=Path("/tmp/\x1b[31marc")) is None
+    )
+
+    commands = [
+        format_cli_command(["show"], positionals=("-dash1234",)),
+        format_cli_command(
+            ["show", "--turns", "1", "--match", "--tools"],
+            positionals=("-dash1234",),
+        ),
+        format_cli_command(
+            ["search", "--project", "-my'proj"],
+            positionals=("--tools",),
+        ),
+        format_cli_command(
+            ["list", "--project", "*o'brien*"],
+            explicit_archive=Path("/tmp/-dash arc"),
+        ),
+        format_cli_command(
+            ["search", "--from", "user"],
+            positionals=('say "hello"',),
+        ),
+    ]
+    for cmd in commands:
+        assert cmd is not None
+        tokens = shlex.split(cmd)
+        assert tokens[0] == "sessiontrove"
+        parse_command(tokens[1:])
 
 
 def test_encode_json_replaces_non_finite_floats() -> None:

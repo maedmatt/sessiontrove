@@ -186,11 +186,13 @@ def _next_command(
     sess_filter: SessionFilter,
     outside: OutsideHint | None,
     explicit_archive: Path | None,
-) -> str:
-    """Return the exact next command to suggest after ``list``."""
+) -> str | None:
+    """Return the exact next command to suggest after ``list``, or None if unsafe."""
     if shown:
         return format_cli_command(
-            ["show", shown[0].short_id], explicit_archive=explicit_archive
+            ["show"],
+            explicit_archive=explicit_archive,
+            positionals=(shown[0].short_id,),
         )
     if outside is not None:
         return format_cli_command(
@@ -206,12 +208,12 @@ def _print_text(
     all_indexed: Sequence[IndexedSession],
     filtered: Sequence[IndexedSession],
     shown: Sequence[IndexedSession],
-    turn_counts: Sequence[int | None],
+    turn_counts: Sequence[int],
     *,
     sess_filter: SessionFilter,
     project_note: ProjectMatchNote | None,
     outside: OutsideHint | None,
-    next_cmd: str,
+    next_cmd: str | None,
     explicit_archive: Path | None,
 ) -> None:
     """Print compact plain-text session lines and the next-step command."""
@@ -221,24 +223,20 @@ def _print_text(
             explicit_archive=explicit_archive,
         )
         who = sanitize_line(sess_filter.from_author)
-        print(f"Sessions started by {who} (use '{stats_cmd}' for all messages):")
+        if stats_cmd is not None:
+            print(f"Sessions started by {who} (use '{stats_cmd}' for all messages):")
+        else:
+            print(f"Sessions started by {who}:")
 
     if not shown:
-        if sess_filter.has_any:
-            print(
-                f"No sessions matched filters ({len(all_indexed)} sessions in archive)."
-            )
-            if outside is not None:
-                print(outside.message)
-            else:
-                print(
-                    "Try removing or broadening --agent, --project, --since, or --from."
-                )
-        else:
-            print(f"No sessions found in {root}.")
-        if project_note is not None:
-            print(project_note.message)
-        print(f"Next: {next_cmd}")
+        _print_empty_list(
+            root,
+            len(all_indexed),
+            sess_filter=sess_filter,
+            project_note=project_note,
+            outside=outside,
+            next_cmd=next_cmd,
+        )
         return
 
     for item, num_turns in zip(shown, turn_counts, strict=True):
@@ -280,7 +278,32 @@ def _print_text(
         print(f"Showing {len(shown)} of {len(filtered)} sessions{suffix}.")
     if project_note is not None:
         print(project_note.message)
-    print(f"Next: {next_cmd}")
+    if next_cmd is not None:
+        print(f"Next: {next_cmd}")
+
+
+def _print_empty_list(
+    root: Path,
+    total_sessions: int,
+    *,
+    sess_filter: SessionFilter,
+    project_note: ProjectMatchNote | None,
+    outside: OutsideHint | None,
+    next_cmd: str | None,
+) -> None:
+    """Print zero-match or empty-archive output for ``list``."""
+    if sess_filter.has_any:
+        print(f"No sessions matched filters ({total_sessions} sessions in archive).")
+        if outside is not None:
+            print(outside.message)
+        else:
+            print("Try removing or broadening --agent, --project, --since, or --from.")
+    else:
+        print(f"No sessions found in {sanitize_line(str(root))}.")
+    if project_note is not None:
+        print(project_note.message)
+    if next_cmd is not None:
+        print(f"Next: {next_cmd}")
 
 
 def _print_json(
@@ -293,7 +316,7 @@ def _print_json(
     skipped: int,
     project_note: ProjectMatchNote | None,
     outside: OutsideHint | None,
-    next_cmd: str,
+    next_cmd: str | None,
 ) -> None:
     """Print the ``list`` payload as JSON."""
     payload: dict[str, Any] = {

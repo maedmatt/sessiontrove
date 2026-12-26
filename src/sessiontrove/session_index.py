@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -14,7 +15,12 @@ from sessiontrove.harness import Harness
 from sessiontrove.records import Record, Session
 from sessiontrove.registry import load_harnesses
 from sessiontrove.scan import scan_archive
-from sessiontrove.text_format import parse_timestamp as parse_timestamp
+from sessiontrove.text_format import (
+    is_safe_cli_arg,
+)
+from sessiontrove.text_format import (
+    parse_timestamp as parse_timestamp,
+)
 
 _SHORT_ID_MIN_LEN = 8
 
@@ -63,30 +69,63 @@ def native_session_id(session: Session) -> str:
     return session.session_id or session.name or session.id or ""
 
 
-def assign_short_ids(sessions: Sequence[Session]) -> list[str]:
-    """Assign each session the shortest unique suffix of its native id (>= 8 chars).
+def _is_printable_id(value: str) -> bool:
+    """Return whether ``value`` is printable, single-token, and terminal-safe."""
+    return (
+        bool(value) and is_safe_cli_arg(value) and not any(ch.isspace() for ch in value)
+    )
 
-    When two sessions share the exact same native id, they fall back to their
-    unique archive id.
+
+def _safe_fallback_id(seed: str, length: int = _SHORT_ID_MIN_LEN) -> str:
+    """Return a deterministic printable hash id for an unsafe session id."""
+    digest = hashlib.sha256(seed.encode("utf-8", errors="surrogatepass")).hexdigest()
+    return f"id-{digest[:length]}"
+
+
+def assign_short_ids(sessions: Sequence[Session]) -> list[str]:
+    """Assign each session a unique printable short id (>= 8 trailing chars).
+
+    Unsafe or duplicate ids fall back to a printable archive id or hash id.
     """
     natives = [native_session_id(session) for session in sessions]
-    short_ids = [native[-_SHORT_ID_MIN_LEN:] for native in natives]
+    short_ids = [
+        _initial_short_id(session, native)
+        for session, native in zip(sessions, natives, strict=True)
+    ]
     pending = _colliding_indices(short_ids)
     length = _SHORT_ID_MIN_LEN + 1
     while pending:
         advanced: list[int] = []
         for idx in pending:
             native = natives[idx]
-            if length <= len(native):
+            if _is_printable_id(native) and length <= len(native):
                 short_ids[idx] = native[-length:]
                 advanced.append(idx)
             else:
-                short_ids[idx] = sessions[idx].id or native
+                short_ids[idx] = _fallback_archive_id(sessions[idx], native, length)
+                if not _is_printable_id(sessions[idx].id or ""):
+                    advanced.append(idx)
         if not advanced:
             break
         pending = _colliding_indices(short_ids)
         length += 1
     return short_ids
+
+
+def _initial_short_id(session: Session, native: str) -> str:
+    """Choose the starting short id for ``session``, replacing unsafe ids."""
+    if _is_printable_id(native):
+        return native[-_SHORT_ID_MIN_LEN:]
+    return _fallback_archive_id(session, native, _SHORT_ID_MIN_LEN)
+
+
+def _fallback_archive_id(session: Session, native: str, length: int) -> str:
+    """Return printable ``session.id`` or a deterministic hash id."""
+    archive_id = session.id or ""
+    if _is_printable_id(archive_id):
+        return archive_id
+    seed = archive_id or native or str(session.path)
+    return _safe_fallback_id(seed, min(length, 64))
 
 
 def _colliding_indices(values: Sequence[str]) -> list[int]:

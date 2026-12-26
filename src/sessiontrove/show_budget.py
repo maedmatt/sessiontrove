@@ -139,7 +139,7 @@ def _trim_single_turn(
 
 def continue_from_turn(
     turn_number: int, target: IndexedSession, config: ShowConfig
-) -> str:
+) -> str | None:
     """Build the exact command that continues starting at ``turn_number``."""
     end = config.turn_range.end if config.turn_range is not None else None
     spec = f"{turn_number}-{end}" if end is not None else f"{turn_number}-"
@@ -148,7 +148,7 @@ def continue_from_turn(
 
 def continue_oversized_turn(
     turn_number: int, target: IndexedSession, config: ShowConfig
-) -> str:
+) -> str | None:
     """Build the command that shows all of one turn that exceeded ``--max-chars``."""
     return build_show_command(
         target.short_id, str(turn_number), config, override_max_chars=0
@@ -177,9 +177,9 @@ def build_show_command(
     config: ShowConfig,
     *,
     override_max_chars: int | None = None,
-) -> str:
+) -> str | None:
     """Assemble a ``sessiontrove show`` command preserving active flags."""
-    parts = ["show", short_id, "--turns", turns_spec]
+    parts = ["show", "--turns", turns_spec]
     if config.from_author is not None:
         parts.extend(["--from", config.from_author])
     if config.match_text is not None:
@@ -195,4 +195,6 @@ def build_show_command(
     )
     if max_chars != DEFAULT_MAX_CHARS:
         parts.extend(["--max-chars", str(max_chars)])
-    return format_cli_command(parts, explicit_archive=config.explicit_archive)
+    return format_cli_command(
+        parts, explicit_archive=config.explicit_archive, positionals=(short_id,)
+    )

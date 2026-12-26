@@ -29,6 +29,7 @@ from sessiontrove.session_index import (
     load_indexed_sessions,
     parse_timestamp,
 )
+from sessiontrove.text_format import sanitize_line
 
 _DURATION_RE = re.compile(r"^(\d+)([smhdw])$", re.IGNORECASE)
 _DURATION_UNITS: dict[str, str] = {
@@ -96,13 +97,15 @@ class SessionFilter:
         """Format active filters for a no-match line, or ``""`` when none."""
         parts: list[str] = []
         if self.agents:
-            parts.append(f"--agent {','.join(self.agents)}")
+            parts.append(
+                f"--agent {','.join(sanitize_line(agent) for agent in self.agents)}"
+            )
         if self.project is not None:
-            parts.append(f"--project {self.project}")
+            parts.append(f"--project {sanitize_line(self.project)}")
         if self.since is not None:
-            parts.append(f"--since {self.since}")
+            parts.append(f"--since {sanitize_line(self.since)}")
         if self.from_author is not None:
-            parts.append(f"--from {self.from_author}")
+            parts.append(f"--from {sanitize_line(self.from_author)}")
         return f" ({', '.join(parts)})" if parts else ""
 
 
