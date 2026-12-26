@@ -211,7 +211,6 @@ def test_find_discovers_agent_host_and_legacy_sessions_once(tmp_path: Path) -> N
     assert first.preview == "check status"
     assert first.cwd == "/work/proj"
     assert first.started == "2025-12-06T05:46:40+00:00"
-    assert first.size is not None and first.size > 0
     assert second.title == "Build fix"
     assert second.preview == "fix the build"
     assert second.cwd == "/work/legacy"
@@ -292,8 +291,6 @@ def test_parse_agent_host_transcript_converts_messages_tools_and_unknowns(
     assert parsed.title == "Inspect repo"
     assert parsed.cwd == "/work/repo"
     assert parsed.started == "2025-12-06T05:46:40+00:00"
-    assert parsed.updated == "2025-12-06T05:47:40+00:00"
-    assert parsed.version == 1
     assert [type(entry) for entry in parsed.records] == [
         UserRecord,
         AssistantRecord,
@@ -378,7 +375,6 @@ def test_parse_legacy_chat_history_converts_system_synthetic_and_tools(
     assert parsed.session_id == "s2"
     assert parsed.title == "Legacy run"
     assert parsed.cwd == "/work/legacy"
-    assert parsed.version == 1
     assert [type(entry) for entry in parsed.records] == [
         CustomRecord,
         CustomRecord,

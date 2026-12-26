@@ -99,7 +99,6 @@ class ClaudeCode(Harness):
             title=transcript.title,
             started=transcript.started,
             cwd=transcript.cwd,
-            version=transcript.version,
         )
 
 
@@ -133,7 +132,6 @@ def _summarize(path: Path) -> Session | None:
                 started = started or record.get("timestamp")
                 if not preview and record.get("type") == "user":
                     preview = _read_preview(record)
-        size = path.stat().st_size
     except OSError:
         return None
     if not has_transcript_record:
@@ -145,7 +143,6 @@ def _summarize(path: Path) -> Session | None:
         started=started,
         title=title,
         preview=preview,
-        size=size,
     )
 
 
@@ -188,7 +185,6 @@ class _Transcript:
         self.session_id: str | None = None
         self.started: str | None = None
         self.cwd: str | None = None
-        self.version: str | None = None
         self.title: str | None = None
         self.records: list[Record] = []
         self._redirects: dict[str, str | None] = {}
@@ -207,7 +203,6 @@ class _Transcript:
             self.session_id = record.get("sessionId")
             self.started = record.get("timestamp")
             self.cwd = record.get("cwd")
-            self.version = record.get("version")
         parent = follow_redirects(record.get("parentUuid"), self._redirects)
         if _is_skipped(record):
             if record.get("uuid"):
@@ -280,12 +275,9 @@ def _convert_message(
         for block in blocks:
             if isinstance(block, dict) and block.get("type") == "tool_use":
                 tool_names[block.get("id")] = block.get("name")
-        usage = message.get("usage")
         return AssistantRecord(
             header=header,
             model=message.get("model"),
-            stop_reason=message.get("stop_reason"),
-            usage=usage if isinstance(usage, dict) else None,
             parts=tuple(_convert_part(block) for block in blocks),
         )
     results = [

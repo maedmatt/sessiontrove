@@ -179,7 +179,6 @@ def test_parses_messages_reasoning_and_attachments(tmp_path: Path) -> None:
             file="file-image.dat",
             name="photo.png",
             mime_type="image/png",
-            size=len(PNG),
         ),
         TextPart(text="What is in this image?"),
         AttachmentPart(

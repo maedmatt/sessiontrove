@@ -223,7 +223,6 @@ def test_find_discovers_database_and_deduplicates_storage(tmp_path: Path) -> Non
     assert db_session.preview == "hello opencode"
     assert db_session.cwd == "/work/repo"
     assert db_session.started == "2026-01-16T20:36:39.493000+00:00"
-    assert db_session.size is not None and db_session.size > 0
 
     legacy_session = by_sid["ses_legacy"]
     assert legacy_session.id == "mac/opencode/storage/session/proj/ses_legacy.json"
@@ -231,7 +230,6 @@ def test_find_discovers_database_and_deduplicates_storage(tmp_path: Path) -> Non
     assert legacy_session.preview == "from storage"
     assert legacy_session.cwd == "/work/legacy"
     assert legacy_session.started == "2026-01-09T23:06:40+00:00"
-    assert legacy_session.size is not None and legacy_session.size > 0
 
 
 def test_database_read_never_creates_wal_or_shm(tmp_path: Path) -> None:
@@ -487,7 +485,6 @@ def test_parse_database_maps_messages_tools_errors_and_unknowns(tmp_path: Path) 
     assert parsed.session_id == "ses_1"
     assert parsed.title == "Inspect build"
     assert parsed.cwd == "/work/app"
-    assert parsed.version == "1.3.0"
     assert [type(record) for record in parsed.records] == [
         UserRecord,
         AssistantRecord,
@@ -510,12 +507,7 @@ def test_parse_database_maps_messages_tools_errors_and_unknowns(tmp_path: Path) 
     assistant = parsed.records[1]
     assert isinstance(assistant, AssistantRecord)
     assert assistant.model == "claude-opus-4-5"
-    assert assistant.stop_reason == "tool-calls"
-    assert assistant.usage == {
-        "input": 100,
-        "output": 50,
-        "cost": {"total": 0.12},
-    }
+    assert assistant.cost == 0.12
     assert assistant.parts == (
         ThinkingPart(text="checking pytest"),
         ToolCallPart(name="bash", arguments={"command": "pytest"}),

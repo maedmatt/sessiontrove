@@ -142,9 +142,7 @@ class Grok(Harness):
             or session.path.parent.name,
             title=meta.title or session.title,
             started=meta.started or session.started,
-            updated=meta.updated,
             cwd=meta.cwd or session.cwd,
-            version=meta.version,
         )
 
 
@@ -155,10 +153,8 @@ class _SessionMeta:
     session_id: str | None = None
     title: str | None = None
     started: str | None = None
-    updated: str | None = None
     cwd: str | None = None
     model: str | None = None
-    version: int | str | None = None
 
 
 def _list_agent_host_files(store_dir: Path) -> list[tuple[str, Path]]:
@@ -204,7 +200,6 @@ def _summarize(path: Path, session_id: str, meta: _SessionMeta) -> Session | Non
                     preview = _read_preview(record)
                     if preview:
                         break
-        size = path.stat().st_size
     except OSError:
         return None
     if not has_record:
@@ -217,7 +212,6 @@ def _summarize(path: Path, session_id: str, meta: _SessionMeta) -> Session | Non
         preview=preview,
         started=meta.started,
         cwd=meta.cwd,
-        size=size,
     )
 
 
@@ -273,9 +267,7 @@ def _read_agent_host_meta(store_dir: Path, session_id: str) -> _SessionMeta:
         session_id=_as_str(data.get("sessionId")),
         title=_as_str(data.get("title")),
         started=_ms_to_iso(data.get("createdAtMs")),
-        updated=_ms_to_iso(data.get("updatedAtMs")),
         cwd=cwd,
-        version=_as_version(data.get("schemaVersion")),
     )
 
 
@@ -290,10 +282,8 @@ def _read_legacy_meta(path: Path) -> _SessionMeta:
         session_id=_as_str(info_dict.get("id")),
         title=_as_str(data.get("session_summary")),
         started=_as_str(data.get("created_at")),
-        updated=_as_str(data.get("updated_at")),
         cwd=_as_str(info_dict.get("cwd")),
         model=_as_str(data.get("current_model_id")),
-        version=_as_version(data.get("chat_format_version")),
     )
 
 
@@ -349,13 +339,10 @@ def _convert_message(
     blocks = _content_blocks(message.get("content"))
     if role == "assistant":
         parts = _assistant_parts(message, blocks, tool_names)
-        usage = message.get("usage")
         return AssistantRecord(
             header=header,
             parts=tuple(parts),
             model=_as_str(message.get("model")) or default_model,
-            stop_reason=_as_str(message.get("stop_reason")),
-            usage=usage if isinstance(usage, dict) else None,
         )
     if role == "user":
         return _convert_user_blocks(blocks, tool_names, header)
@@ -496,15 +483,6 @@ def _ms_to_iso(value: Any) -> str | None:
 
 def _as_str(value: Any) -> str | None:
     """Return ``value`` when it is a non-empty string, else None."""
-    return value if isinstance(value, str) and value else None
-
-
-def _as_version(value: Any) -> int | str | None:
-    """Return ``value`` when it is an int or non-empty string, else None."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
     return value if isinstance(value, str) and value else None
 
 

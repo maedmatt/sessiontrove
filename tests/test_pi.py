@@ -215,7 +215,6 @@ def test_parse_normalizes_known_records(tmp_path: Path) -> None:
     assert parsed.session_id == "sess-1"
     assert parsed.started == "2026-08-20T10:00:00.000Z"
     assert parsed.cwd == "/home/user/project"
-    assert parsed.version == 3
     assert [type(record) for record in parsed.records] == [
         ModelChangeRecord,
         ThinkingLevelRecord,
@@ -242,7 +241,7 @@ def test_parse_normalizes_known_records(tmp_path: Path) -> None:
     assert user.parts == (TextPart(text="run ls"),)
     assert isinstance(assistant, AssistantRecord)
     assert assistant.model == "claude"
-    assert assistant.usage == {"cost": {"total": 0.5}}
+    assert assistant.cost == 0.5
     assert assistant.parts == (
         ThinkingPart(text="planning"),
         TextPart(text="Listing files."),

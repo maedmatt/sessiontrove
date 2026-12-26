@@ -112,7 +112,6 @@ def _find_database_sessions(db_path: Path) -> tuple[list[Session], set[str]]:
                 "SELECT id, parent_id, directory, title, time_created FROM session"
             ).fetchall()
             previews = _read_database_previews(connection)
-            sizes = _read_database_sizes(connection)
     except OSError, sqlite3.Error:
         return [], set()
 
@@ -134,7 +133,6 @@ def _find_database_sessions(db_path: Path) -> tuple[list[Session], set[str]]:
                 preview=previews.get(session_id, ""),
                 started=_to_timestamp_ms(time_created),
                 cwd=directory or None,
-                size=sizes.get(session_id),
             )
         )
     return sessions, seen_ids
@@ -159,21 +157,6 @@ def _read_database_previews(connection: sqlite3.Connection) -> dict[str, str]:
     return previews
 
 
-def _read_database_sizes(connection: sqlite3.Connection) -> dict[str, int]:
-    """Return the stored JSON byte count of messages and parts per session."""
-    rows = connection.execute(
-        "SELECT session_id, SUM(LENGTH(CAST(data AS BLOB))) FROM ("
-        "SELECT session_id, data FROM message "
-        "UNION ALL SELECT session_id, data FROM part"
-        ") GROUP BY session_id"
-    ).fetchall()
-    return {
-        session_id: int(total)
-        for session_id, total in rows
-        if isinstance(session_id, str) and isinstance(total, (int, float))
-    }
-
-
 def _list_storage_files(storage_dir: Path) -> list[Path]:
     """Return legacy session JSON files below ``storage/session/<project>/``."""
     sessions_dir = real_dir(storage_dir, "session")
@@ -196,10 +179,6 @@ def _summarize_storage(
     seen_ids.add(session_id)
     if record.get("parentID"):
         return None
-    try:
-        size = path.stat().st_size
-    except OSError:
-        return None
     time_info = record.get("time")
     created = time_info.get("created") if isinstance(time_info, dict) else None
     return Session(
@@ -210,7 +189,6 @@ def _summarize_storage(
         preview=_read_storage_preview(storage_dir, session_id),
         started=_to_timestamp_ms(created),
         cwd=record.get("directory") or None,
-        size=size,
     )
 
 
@@ -249,8 +227,7 @@ def _parse_database_session(agent: str, db_path: Path, session_id: str) -> Trans
     try:
         with closing(_open_database(db_path)) as connection:
             row = connection.execute(
-                "SELECT id, directory, title, version, time_created, time_updated "
-                "FROM session WHERE id = ?",
+                "SELECT id, directory, title, time_created FROM session WHERE id = ?",
                 (session_id,),
             ).fetchone()
             if row is None:
@@ -282,16 +259,14 @@ def _parse_database_session(agent: str, db_path: Path, session_id: str) -> Trans
         )
         for msg_id, created, raw_msg in message_rows
     ]
-    row_id, directory, title, version, time_created, time_updated = row
+    row_id, directory, title, time_created = row
     return Transcript(
         agent=agent,
         records=_convert_messages(messages),
         session_id=str(row_id),
         title=title or None,
         started=_to_timestamp_ms(time_created),
-        updated=_to_timestamp_ms(time_updated),
         cwd=directory or None,
-        version=version or None,
     )
 
 
@@ -317,16 +292,13 @@ def _parse_storage_session(agent: str, path: Path) -> Transcript:
     ]
     time_info = record.get("time")
     created_ms = time_info.get("created") if isinstance(time_info, dict) else None
-    updated_ms = time_info.get("updated") if isinstance(time_info, dict) else None
     return Transcript(
         agent=agent,
         records=_convert_messages(messages),
         session_id=session_id,
         title=record.get("title") or None,
         started=_to_timestamp_ms(created_ms),
-        updated=_to_timestamp_ms(updated_ms),
         cwd=record.get("directory") or None,
-        version=record.get("version") or None,
     )
 
 
@@ -404,8 +376,7 @@ def _build_assistant_records(
                 header=header,
                 parts=parts,
                 model=message.get("modelID"),
-                stop_reason=message.get("finish"),
-                usage=_read_usage(message),
+                cost=_read_cost(message),
             )
         )
     if error is not None:
@@ -543,14 +514,12 @@ def _convert_file_part(part: Any) -> Part:
     )
 
 
-def _read_usage(message: JsonObject) -> dict[str, Any] | None:
-    """Return the usage dict of an assistant message, including cost when set."""
-    tokens = message.get("tokens")
-    usage: dict[str, Any] = dict(tokens) if isinstance(tokens, dict) else {}
+def _read_cost(message: JsonObject) -> float | None:
+    """Return the total cost of an assistant message, or None."""
     cost = message.get("cost")
-    if isinstance(cost, (int, float)):
-        usage["cost"] = {"total": cost}
-    return usage or None
+    if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+        return cost
+    return None
 
 
 def _read_created_ms(message: Any, fallback: int | float | None) -> int | float | None:

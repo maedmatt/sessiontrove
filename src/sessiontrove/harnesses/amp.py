@@ -80,12 +80,11 @@ class Amp(Harness):
         if not isinstance(thread, dict) or not isinstance(thread.get("messages"), list):
             raise OSError(f"cannot read thread {session.path}")
 
-        ledger = _index_usage_ledger(thread)
         tool_names: dict[Any, Any] = {}
         records: list[Record] = []
         last_id: str | None = None
         for index, message in enumerate(thread["messages"]):
-            for entry in _convert_message(message, index, tool_names, ledger):
+            for entry in _convert_message(message, index, tool_names):
                 chained = replace(
                     entry, header=replace(entry.header, parent_id=last_id)
                 )
@@ -101,7 +100,6 @@ class Amp(Harness):
             title=title if isinstance(title, str) and title else None,
             started=_read_started(thread),
             cwd=_read_cwd(thread),
-            version=_read_version(thread),
         )
 
 
@@ -120,10 +118,6 @@ def _summarize(path: Path) -> Session | None:
     messages = thread.get("messages")
     if not isinstance(messages, list) or not messages:
         return None
-    try:
-        size = path.stat().st_size
-    except OSError:
-        return None
     thread_id = thread.get("id")
     title = thread.get("title")
     return Session(
@@ -134,7 +128,6 @@ def _summarize(path: Path) -> Session | None:
         preview=_read_preview(messages),
         started=_read_started(thread),
         cwd=_read_cwd(thread),
-        size=size,
     )
 
 
@@ -185,33 +178,10 @@ def _read_cwd(thread: JsonObject) -> str | None:
     return uri
 
 
-def _read_version(thread: JsonObject) -> str | None:
-    """Return the Amp client version from ``env.initial.platform``."""
-    env = thread.get("env")
-    initial = env.get("initial") if isinstance(env, dict) else None
-    platform = initial.get("platform") if isinstance(initial, dict) else None
-    version = platform.get("clientVersion") if isinstance(platform, dict) else None
-    return version if isinstance(version, str) and version else None
-
-
-def _index_usage_ledger(thread: JsonObject) -> dict[Any, JsonObject]:
-    """Return ``usageLedger.events`` indexed by ``toMessageId``."""
-    ledger = thread.get("usageLedger")
-    events = ledger.get("events") if isinstance(ledger, dict) else None
-    if not isinstance(events, list):
-        return {}
-    indexed: dict[Any, JsonObject] = {}
-    for event in events:
-        if isinstance(event, dict) and event.get("toMessageId") is not None:
-            indexed[event["toMessageId"]] = event
-    return indexed
-
-
 def _convert_message(
     message: Any,
     index: int,
     tool_names: dict[Any, Any],
-    ledger: dict[Any, JsonObject],
 ) -> list[Record]:
     """Return the viewer records for one entry in ``messages``."""
     fallback_id = f"msg-{index}"
@@ -224,8 +194,7 @@ def _convert_message(
         header = RecordHeader(id=record_id, timestamp=_read_user_timestamp(message))
         return _convert_user(message, tool_names, header)
     if role == "assistant":
-        event = ledger.get(raw_id) if raw_id is not None else None
-        return [_convert_assistant(message, tool_names, event, record_id)]
+        return [_convert_assistant(message, tool_names, record_id)]
     return [UnknownRecord(header=RecordHeader(id=record_id), raw=message)]
 
 
@@ -267,23 +236,24 @@ def _convert_user(
 def _convert_assistant(
     message: JsonObject,
     tool_names: dict[Any, Any],
-    ledger_event: JsonObject | None,
     record_id: str,
 ) -> AssistantRecord:
-    """Return an assistant record with model, stop reason, usage, and parts."""
+    """Return an assistant record with model, timestamp, and parts."""
     blocks = _list_blocks(message.get("content"))
     for block in blocks:
         if isinstance(block, dict) and block.get("type") == "tool_use":
             tool_names[block.get("id")] = block.get("name")
     usage = message.get("usage")
-    usage_dict = usage if isinstance(usage, dict) else None
-    model, timestamp, resolved_usage = _read_assistant_usage(usage_dict, ledger_event)
+    model = None
+    timestamp = None
+    if isinstance(usage, dict):
+        raw_model = usage.get("model")
+        model = raw_model if isinstance(raw_model, str) else None
+        timestamp = _to_timestamp_ms(usage.get("timestamp"))
     return AssistantRecord(
         header=RecordHeader(id=record_id, timestamp=timestamp),
         parts=tuple(_convert_part(block) for block in blocks),
         model=model,
-        stop_reason=_read_stop_reason(message),
-        usage=resolved_usage,
     )
 
 
@@ -386,43 +356,6 @@ def _read_user_timestamp(message: JsonObject) -> str | None:
     meta = message.get("meta")
     sent_at = meta.get("sentAt") if isinstance(meta, dict) else None
     return _to_timestamp_ms(sent_at)
-
-
-def _read_assistant_usage(
-    usage: JsonObject | None, ledger_event: JsonObject | None
-) -> tuple[str | None, str | None, dict[str, Any] | None]:
-    """Return ``(model, timestamp, usage)`` from message usage or ledger."""
-    model = None
-    timestamp = None
-    if usage is not None:
-        raw_model = usage.get("model")
-        model = raw_model if isinstance(raw_model, str) else None
-        timestamp = _to_timestamp_ms(usage.get("timestamp"))
-    if ledger_event is not None:
-        if model is None and isinstance(ledger_event.get("model"), str):
-            model = ledger_event["model"]
-        if timestamp is None:
-            timestamp = _to_timestamp_ms(ledger_event.get("timestamp"))
-    resolved = usage
-    if resolved is None and ledger_event is not None:
-        tokens = ledger_event.get("tokens")
-        resolved = dict(tokens) if isinstance(tokens, dict) else None
-    return model, timestamp, resolved
-
-
-def _read_stop_reason(message: JsonObject) -> str | None:
-    """Return the stop reason from Amp's ``state`` object or direct fields."""
-    state = message.get("state")
-    if isinstance(state, dict):
-        kind = state.get("type")
-        if kind == "complete":
-            reason = state.get("stopReason")
-            return reason if isinstance(reason, str) else None
-        if kind == "cancelled":
-            return "cancelled"
-        return None
-    direct = message.get("stop_reason") or message.get("stopReason")
-    return direct if isinstance(direct, str) else None
 
 
 def _to_timestamp_ms(value: Any) -> str | None:

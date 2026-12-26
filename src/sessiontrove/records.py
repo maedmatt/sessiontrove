@@ -17,17 +17,36 @@ class Session:
     """One archived session: its location on disk and its list-row fields."""
 
     path: Path
+    """File that holds the session."""
+
     key: str = ""
+    """Identifier of the session inside ``path``, for a file that holds several."""
+
     id: str | None = None
+    """Unique identifier of the session in the archive."""
+
     agent: str | None = None
+    """Harness name written into the session list."""
+
     machine: str | None = None
+    """Machine directory in the archive, or ``""`` when viewing one machine."""
+
     name: str | None = None
+    """Short display fallback name, such as the file stem."""
+
     session_id: str | None = None
+    """Native session identifier stored inside the session file."""
+
     title: str | None = None
+
     preview: str = ""
+    """Short excerpt of the first user message."""
+
     started: str | None = None
+    """ISO 8601 timestamp of when the session started."""
+
     cwd: str | None = None
-    size: int | None = None
+    """Working directory recorded for the session."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -60,9 +79,6 @@ class ImagePart:
     data: str | None = None
     file: str | None = None
     name: str | None = None
-    size: int | None = None
-    width: int | None = None
-    height: int | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -73,9 +89,6 @@ class AttachmentPart:
     mime_type: str | None = None
     file: str | None = None
     size: int | None = None
-    width: int | None = None
-    height: int | None = None
-    unavailable: bool | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -114,8 +127,7 @@ class AssistantRecord:
     header: RecordHeader
     parts: tuple[Part, ...] = ()
     model: str | None = None
-    stop_reason: str | None = None
-    usage: dict[str, Any] | None = None
+    cost: float | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -188,15 +200,26 @@ class Transcript:
     """One parsed session: its harness name, metadata, and conversation records."""
 
     agent: str
+    """Harness name that produced the transcript."""
+
     records: tuple[Record, ...] = ()
+
     id: str | None = None
+    """Unique identifier of the session in the archive."""
+
     session_id: str | None = None
+    """Native session identifier stored inside the session file."""
+
     title: str | None = None
+
     started: str | None = None
-    updated: str | None = None
+    """ISO 8601 timestamp of when the session started."""
+
     cwd: str | None = None
-    version: int | str | None = None
+    """Working directory recorded for the session."""
+
     current_node: str | None = None
+    """Record id of the active branch tip, when the format tracks one."""
 
 
 _WIRE_TAGS: dict[type, tuple[str, str]] = {
@@ -265,6 +288,9 @@ def _fields_to_json(
             continue
         if isinstance(field_value, RecordHeader):
             result.update(_fields_to_json(field_value, camel=camel))
+            continue
+        if item.name == "cost":
+            result["usage"] = {"cost": {"total": field_value}}
             continue
         key = _to_camel(item.name) if camel else item.name
         if item.name == "parts":

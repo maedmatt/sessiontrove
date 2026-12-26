@@ -144,7 +144,6 @@ def test_find_lists_non_empty_threads_only(tmp_path: Path) -> None:
     assert session.preview == "hello amp"
     assert session.cwd == "/Users/dev/my repo"
     assert session.started == "2026-01-12T00:36:24.664000+00:00"
-    assert session.size is not None and session.size > 0
 
 
 def test_parse_maps_messages_reasoning_tools_images_and_unknowns(
@@ -269,7 +268,6 @@ def test_parse_maps_messages_reasoning_tools_images_and_unknowns(
     assert parsed.session_id == "T-full"
     assert parsed.title == "Run checks"
     assert parsed.cwd == "/work/proj"
-    assert parsed.version == "0.0.1773"
     assert [type(record) for record in parsed.records] == [
         UserRecord,
         AssistantRecord,
@@ -290,7 +288,6 @@ def test_parse_maps_messages_reasoning_tools_images_and_unknowns(
     first_assistant = parsed.records[1]
     assert isinstance(first_assistant, AssistantRecord)
     assert first_assistant.model == "claude-opus-4-5"
-    assert first_assistant.stop_reason == "tool_use"
     assert first_assistant.header.timestamp == "2026-01-12T00:38:00Z"
     assert first_assistant.parts == (
         ThinkingPart(text="planning commands"),
@@ -319,9 +316,8 @@ def test_parse_maps_messages_reasoning_tools_images_and_unknowns(
 
     second_assistant = parsed.records[5]
     assert isinstance(second_assistant, AssistantRecord)
-    assert second_assistant.model == "claude-sonnet-4-5"
-    assert second_assistant.stop_reason == "cancelled"
-    assert second_assistant.usage == {"input": 20, "output": 10, "total": 30}
+    assert second_assistant.model is None
+    assert second_assistant.parts == (TextPart(text="Stopped early."),)
 
     unknown = parsed.records[6]
     assert isinstance(unknown, UnknownRecord)

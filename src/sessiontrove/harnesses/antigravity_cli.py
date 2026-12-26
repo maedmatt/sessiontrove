@@ -61,7 +61,6 @@ _SUMMARY_COLUMNS = (
     "non_top_level",
     "spawner_conversation_id",
 )
-_USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_tokens")
 
 
 class AntigravityCli(Harness):
@@ -208,7 +207,6 @@ def _summarize(
                     preview = _read_preview(record)
                 if started and preview:
                     break
-        size = path.stat().st_size
     except OSError:
         return None
     if not has_record:
@@ -223,7 +221,6 @@ def _summarize(
         preview=preview,
         started=started,
         cwd=summary.cwd if summary else None,
-        size=size,
     )
 
 
@@ -388,14 +385,10 @@ def _convert_planner(
     error = record.get("error")
     if isinstance(error, str) and error:
         parts.append(TextPart(text=f"Error: {error}"))
-    status = _as_str(record.get("status"))
-    stop_reason = status if status and status != "DONE" else None
     return AssistantRecord(
         header=header,
         parts=tuple(parts),
         model=_as_str(record.get("model")),
-        stop_reason=stop_reason,
-        usage=_build_usage(record),
     )
 
 
@@ -454,16 +447,6 @@ def _convert_media(item: Any) -> Part:
         name=name or uri,
         mime_type=_as_str(item.get("mime_type")),
     )
-
-
-def _build_usage(record: JsonObject) -> dict[str, int] | None:
-    """Return token counts from ``record``, or None when none are present."""
-    usage = {
-        key: record[key]
-        for key in _USAGE_KEYS
-        if isinstance(record.get(key), int) and not isinstance(record.get(key), bool)
-    }
-    return usage or None
 
 
 def _checkpoint_tokens(record: JsonObject) -> int | None:

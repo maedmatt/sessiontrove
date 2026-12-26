@@ -232,7 +232,6 @@ def test_find_discovers_sessions_prefers_full_and_skips_subagents(
     assert first.preview == "inspect the parser"
     assert first.cwd == "/work/my repo"
     assert first.started == "2026-12-01T10:00:00Z"
-    assert first.size is not None and first.size > 0
     assert second.path.name == "transcript.jsonl"
     assert second.title == "Compact only"
     assert second.preview == "fallback preview"
@@ -382,12 +381,6 @@ def test_parse_converts_all_record_types_and_matches_tool_names(tmp_path: Path) 
     )
     assert isinstance(planner, AssistantRecord)
     assert planner.model == "gemini-3-pro"
-    assert planner.stop_reason is None
-    assert planner.usage == {
-        "input_tokens": 120,
-        "output_tokens": 45,
-        "cache_read_tokens": 1000,
-    }
     assert planner.parts == (
         ThinkingPart(text="let me inspect the file"),
         TextPart(text="Checking now."),

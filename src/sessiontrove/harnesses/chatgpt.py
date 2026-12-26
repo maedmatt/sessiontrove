@@ -118,7 +118,6 @@ class ChatGpt(Harness):
             session_id=session.key,
             title=conversation.get("title"),
             started=_to_timestamp(conversation.get("create_time")),
-            updated=_to_timestamp(conversation.get("update_time")),
             current_node=current,
         )
 
@@ -373,34 +372,15 @@ def _convert_pointer(
         export / filename, name
     )
     size = pointer.get("size_bytes") or attachment.get("size")
-    width = pointer.get("width") or None
-    height = pointer.get("height") or None
     if mime_type.startswith("image/"):
-        return ImagePart(
-            file=filename,
-            name=name,
-            mime_type=mime_type,
-            size=size,
-            width=width,
-            height=height,
-        )
-    return AttachmentPart(
-        file=filename,
-        name=name,
-        mime_type=mime_type,
-        size=size,
-        width=width,
-        height=height,
-    )
+        return ImagePart(file=filename, name=name, mime_type=mime_type)
+    return AttachmentPart(file=filename, name=name, mime_type=mime_type, size=size)
 
 
 def _convert_attachment(
     file_id: str, attachment: JsonObject, export: Path, asset_names: dict[str, str]
 ) -> Part:
-    """Return a part for an attachment that no content part shows.
-
-    The part is marked ``unavailable`` when the export does not hold the file.
-    """
+    """Return a part for an attachment that no content part shows."""
     filename = _find_asset_file(export, file_id)
     name = attachment.get("name")
     if filename:
@@ -413,18 +393,12 @@ def _convert_attachment(
     resolved_name = name or file_id
     size = attachment.get("size")
     if filename and mime_type.startswith("image/"):
-        return ImagePart(
-            file=filename,
-            name=resolved_name,
-            mime_type=mime_type,
-            size=size,
-        )
+        return ImagePart(file=filename, name=resolved_name, mime_type=mime_type)
     return AttachmentPart(
         file=filename,
         name=resolved_name,
         mime_type=mime_type,
         size=size,
-        unavailable=True if filename is None else None,
     )
 
 

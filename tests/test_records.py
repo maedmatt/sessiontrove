@@ -41,7 +41,6 @@ def test_session_to_json_omits_path_key_and_none_fields() -> None:
         preview="hello",
         started="2026-08-20T10:00:00Z",
         cwd="/project",
-        size=123,
     )
 
     assert to_json(session) == {
@@ -53,7 +52,6 @@ def test_session_to_json_omits_path_key_and_none_fields() -> None:
         "preview": "hello",
         "started": "2026-08-20T10:00:00Z",
         "cwd": "/project",
-        "size": 123,
     }
 
 
@@ -87,9 +85,7 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
         session_id="sess-1",
         title="Demo",
         started="2026-08-20T10:00:00Z",
-        updated="2026-08-20T10:05:00Z",
         cwd="/project",
-        version=3,
         current_node="r8",
         records=(
             UserRecord(
@@ -100,9 +96,6 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
                         mime_type="image/png",
                         file="img.dat",
                         name="photo.png",
-                        size=42,
-                        width=100,
-                        height=80,
                     ),
                     AttachmentPart(
                         name="notes.pdf",
@@ -113,7 +106,6 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
                     AttachmentPart(
                         name="missing.bin",
                         mime_type="application/octet-stream",
-                        unavailable=True,
                     ),
                     UnknownPart(raw={"type": "mystery"}),
                 ),
@@ -121,8 +113,7 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
             AssistantRecord(
                 header=RecordHeader("r2", "r1", "t2"),
                 model="claude",
-                stop_reason="toolUse",
-                usage={"cost": {"total": 0.5}},
+                cost=0.5,
                 parts=(
                     ThinkingPart(text="planning"),
                     ToolCallPart(name="bash", arguments={"command": "ls"}),
@@ -165,9 +156,7 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
         "session_id": "sess-1",
         "title": "Demo",
         "started": "2026-08-20T10:00:00Z",
-        "updated": "2026-08-20T10:05:00Z",
         "cwd": "/project",
-        "version": 3,
         "current_node": "r8",
     }
     assert payload["records"] == [
@@ -182,9 +171,6 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
                     "mimeType": "image/png",
                     "file": "img.dat",
                     "name": "photo.png",
-                    "size": 42,
-                    "width": 100,
-                    "height": 80,
                 },
                 {
                     "type": "attachment",
@@ -197,7 +183,6 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
                     "type": "attachment",
                     "name": "missing.bin",
                     "mimeType": "application/octet-stream",
-                    "unavailable": True,
                 },
                 {"type": "unknown", "raw": {"type": "mystery"}},
             ],
@@ -208,7 +193,6 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
             "timestamp": "t2",
             "kind": "assistant",
             "model": "claude",
-            "stopReason": "toolUse",
             "usage": {"cost": {"total": 0.5}},
             "parts": [
                 {"type": "thinking", "text": "planning"},

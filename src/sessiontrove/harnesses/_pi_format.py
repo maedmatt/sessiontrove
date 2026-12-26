@@ -86,7 +86,6 @@ def parse_session(path: Path, agent: str) -> Transcript:
         title=header.title,
         started=header.started,
         cwd=header.cwd,
-        version=header.version,
     )
 
 
@@ -98,7 +97,6 @@ class _Header:
     title: str | None = None
     started: str | None = None
     cwd: str | None = None
-    version: int | str | None = None
 
 
 def _summarize(path: Path) -> Session | None:
@@ -109,7 +107,6 @@ def _summarize(path: Path) -> Session | None:
             if header is None:
                 return None
             preview = _read_preview(handle)
-        size = path.stat().st_size
     except OSError:
         return None
     if preview is None:
@@ -122,7 +119,6 @@ def _summarize(path: Path) -> Session | None:
         started=header.get("timestamp"),
         title=title,
         preview=preview,
-        size=size,
     )
 
 
@@ -184,7 +180,6 @@ def _read_header_record(record: JsonObject, header: _Header) -> bool:
         header.session_id = record.get("id")
         header.started = record.get("timestamp")
         header.cwd = record.get("cwd")
-        header.version = record.get("version")
         if record.get("title"):
             header.title = record["title"]
         return True
@@ -246,12 +241,10 @@ def _convert_message(record: JsonObject, header: RecordHeader) -> Record:
     if role == "user":
         return UserRecord(header=header, parts=parts)
     if role == "assistant":
-        usage = message.get("usage")
         return AssistantRecord(
             header=header,
             model=message.get("model"),
-            stop_reason=message.get("stopReason"),
-            usage=usage if isinstance(usage, dict) else None,
+            cost=_read_cost(message),
             parts=parts,
         )
     if role == "toolResult":
@@ -262,6 +255,16 @@ def _convert_message(record: JsonObject, header: RecordHeader) -> Record:
             parts=parts,
         )
     return UnknownRecord(header=header, raw=record)
+
+
+def _read_cost(message: JsonObject) -> float | None:
+    """Return the total cost of an assistant message, or None."""
+    usage = message.get("usage")
+    cost = usage.get("cost") if isinstance(usage, dict) else None
+    total = cost.get("total") if isinstance(cost, dict) else None
+    if isinstance(total, (int, float)) and not isinstance(total, bool):
+        return total
+    return None
 
 
 def _list_parts(content: Any) -> list[Any]:

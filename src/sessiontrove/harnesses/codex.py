@@ -217,7 +217,6 @@ def _summarize(path: Path) -> Session | None:
             if isinstance(payload.get("source"), dict):
                 return None
             preview = _read_preview(handle)
-        size = path.stat().st_size
     except OSError:
         return None
     return Session(
@@ -227,7 +226,6 @@ def _summarize(path: Path) -> Session | None:
         cwd=payload.get("cwd"),
         started=payload.get("timestamp") or header.get("timestamp"),
         preview=preview,
-        size=size,
     )
 
 
