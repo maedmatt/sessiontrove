@@ -435,7 +435,7 @@ def test_search_omitted_text_matches_every_filtered_message(
         cwd="/work/repo",
         records=[
             _msg("m1", None, "user", [{"type": "text", "text": "human opening"}]),
-            _msg("m2", "m1", "user", [{"type": "text", "text": "[from paper] go"}]),
+            _msg("m2", "m1", "user", [{"type": "text", "text": "[from helper] go"}]),
             _msg("m3", "m2", "user", [{"type": "text", "text": "[from claude] ok"}]),
         ],
     )
@@ -473,7 +473,7 @@ def test_search_omitted_text_matches_every_filtered_message(
     payload = json.loads(capsys.readouterr().out)
     assert payload["query"] is None
     assert [(m["turn"], m["sender"]) for m in payload["matches"]] == [
-        (2, "paper"),
+        (2, "helper"),
         (3, "claude"),
     ]
     assert "--match" not in (payload["next"] or "")
@@ -792,7 +792,7 @@ def test_search_project_prints_exact_folder_note(
         "main.jsonl",
         session_id="sess-aaaa1111",
         started="2026-12-18T10:00:00Z",
-        cwd="/work/locosonic",
+        cwd="/work/acme",
         records=[_msg("m1", None, "user", [{"type": "text", "text": "check sensor"}])],
     )
     _write_pi(
@@ -800,7 +800,7 @@ def test_search_project_prints_exact_folder_note(
         "sibling.jsonl",
         session_id="sess-bbbb2222",
         started="2026-12-19T10:00:00Z",
-        cwd="/work/locosonic-video",
+        cwd="/work/acme-video",
         records=[_msg("m1", None, "user", [{"type": "text", "text": "check sensor"}])],
     )
 
@@ -809,7 +809,7 @@ def test_search_project_prints_exact_folder_note(
             explicit_archive=archive,
             text="sensor",
             agents=(),
-            project="locosonic",
+            project="acme",
             since=None,
             limit=20,
             include_tools=False,
@@ -820,9 +820,9 @@ def test_search_project_prints_exact_folder_note(
     out = capsys.readouterr().out
     assert "aaaa1111" in out
     assert "bbbb2222" not in out
-    assert "Matched folder 'locosonic' only" in out
-    assert "locosonic-video" in out
-    assert "--project '*locosonic*'" in out
+    assert "Matched folder 'acme' only" in out
+    assert "acme-video" in out
+    assert "--project '*acme*'" in out
 
 
 def test_search_no_match_in_messages_reports_tool_and_reasoning_counts(
@@ -837,31 +837,31 @@ def test_search_no_match_in_messages_reports_tool_and_reasoning_counts(
         started="2026-12-18T10:00:00Z",
         cwd="/work/repo",
         records=[
-            _msg("m1", None, "user", [{"type": "text", "text": "deploy portfolio"}]),
+            _msg("m1", None, "user", [{"type": "text", "text": "deploy site"}]),
             _msg(
                 "m2",
                 "m1",
                 "assistant",
                 [
-                    {"type": "thinking", "thinking": "checked cloudflare config"},
-                    {"type": "text", "text": "Deployed to Vercel."},
+                    {"type": "thinking", "thinking": "checked proxy config"},
+                    {"type": "text", "text": "Deployed to EdgeHost."},
                 ],
             ),
             _msg(
                 "m3",
                 "m2",
                 "toolResult",
-                [{"type": "text", "text": "docs mention Netlify headers"}],
+                [{"type": "text", "text": "docs mention StaticHost headers"}],
                 toolName="bash",
             ),
         ],
     )
 
-    # Netlify appears in 1 tool output and 0 reasoning -> reports both and Next --tools.
+    # StaticHost appears in 1 tool output and 0 reasoning, so Next adds --tools.
     assert (
         run_search(
             explicit_archive=archive,
-            text="Netlify",
+            text="StaticHost",
             agents=(),
             project=None,
             since=None,
@@ -874,9 +874,9 @@ def test_search_no_match_in_messages_reports_tool_and_reasoning_counts(
     )
     out = capsys.readouterr().out
     assert "1 in tool output, 0 in reasoning." in out
-    assert f"Next: sessiontrove search Netlify --tools --archive {archive}" in out
+    assert f"Next: sessiontrove search StaticHost --tools --archive {archive}" in out
 
-    # Nonexistent term -> 0 in tool output, 0 in reasoning, no --tools/--reasoning hint.
+    # Nonexistent term reports 0 in tool output and 0 in reasoning with no hint.
     assert (
         run_search(
             explicit_archive=archive,
@@ -901,7 +901,7 @@ def test_search_no_match_in_messages_reports_tool_and_reasoning_counts(
     assert (
         run_search(
             explicit_archive=archive,
-            text="Netlify",
+            text="StaticHost",
             agents=(),
             project=None,
             since=None,
@@ -926,7 +926,7 @@ def test_search_next_preserves_filters_and_prefers_whole_word_hit(
         "s1.jsonl",
         session_id="sess-1111aaaa",
         started="2026-12-18T10:00:00Z",
-        cwd="/work/portfolio",
+        cwd="/work/site",
         records=[
             _msg("m1", None, "user", [{"type": "text", "text": "open localhost:3000"}]),
             _msg("m2", "m1", "user", [{"type": "text", "text": "remote host ready"}]),
@@ -934,7 +934,7 @@ def test_search_next_preserves_filters_and_prefers_whole_word_hit(
                 "m3",
                 "m2",
                 "toolResult",
-                [{"type": "text", "text": "Netlify headers"}],
+                [{"type": "text", "text": "StaticHost headers"}],
                 toolName="bash",
             ),
         ],
@@ -944,9 +944,9 @@ def test_search_next_preserves_filters_and_prefers_whole_word_hit(
     assert (
         run_search(
             explicit_archive=archive,
-            text="Netlify",
+            text="StaticHost",
             agents=("pi",),
-            project="portfolio",
+            project="site",
             since=None,
             limit=20,
             include_tools=False,
@@ -957,7 +957,7 @@ def test_search_next_preserves_filters_and_prefers_whole_word_hit(
     miss_payload = json.loads(capsys.readouterr().out)
     assert (
         miss_payload["next"]
-        == f"sessiontrove search Netlify --agent pi --project portfolio "
+        == f"sessiontrove search StaticHost --agent pi --project site "
         f"--tools --archive {archive}"
     )
 
@@ -967,7 +967,7 @@ def test_search_next_preserves_filters_and_prefers_whole_word_hit(
             explicit_archive=archive,
             text="host",
             agents=("pi",),
-            project="portfolio",
+            project="site",
             since=None,
             limit=20,
             include_tools=False,
@@ -1091,7 +1091,7 @@ def test_search_deduplicates_shared_hits_for_forked_pi_sessions(
         orig_file,
         session_id="orig-1111aaaa",
         started="2026-12-10T10:00:00Z",
-        cwd="/work/dotfiles",
+        cwd="/work/configs",
         records=[shared_1, orig_only],
     )
     os.utime(
@@ -1103,7 +1103,7 @@ def test_search_deduplicates_shared_hits_for_forked_pi_sessions(
         fork_file,
         session_id="fork-2222bbbb",
         started="2026-12-15T10:00:00Z",
-        cwd="/work/dotfiles",
+        cwd="/work/configs",
         parent_session=f"/Users/u/.pi/agent/sessions/proj/{orig_file}",
         records=[shared_1, fork_shared],
     )
@@ -1116,7 +1116,7 @@ def test_search_deduplicates_shared_hits_for_forked_pi_sessions(
         grand_file,
         session_id="grand-3333cccc",
         started="2026-12-20T10:00:00Z",
-        cwd="/work/dotfiles",
+        cwd="/work/configs",
         parent_session=f"/Users/u/.pi/agent/sessions/proj/{fork_file}",
         records=[shared_1, fork_shared, grand_only],
     )

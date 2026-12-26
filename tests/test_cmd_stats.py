@@ -73,9 +73,9 @@ def test_stats_groups_by_agent_project_and_sender(
         messages=[
             ("user", "human prompt"),
             ("assistant", "reply 1"),
-            ("user", "[from paper] check fig 1"),
+            ("user", "[from helper] check fig 1"),
             ("assistant", "reply 2"),
-            ("user", "[from paper] check fig 2"),
+            ("user", "[from helper] check fig 2"),
         ],
         mtime=1_796_896_800.0,
     )
@@ -88,7 +88,7 @@ def test_stats_groups_by_agent_project_and_sender(
         messages=[
             ("user", "[from claude] run tests"),
             ("assistant", "done"),
-            ("user", "[from paper] final check"),
+            ("user", "[from helper] final check"),
         ],
         mtime=1_797_595_200.0,
     )
@@ -121,7 +121,7 @@ def test_stats_groups_by_agent_project_and_sender(
     assert row["first"].startswith("2026-12-10")
     assert row["last"].startswith("2026-12-18")
 
-    # --by sender --from agents finds paper even inside user-started session s1.
+    # --by sender --from agents finds helper even inside user-started session s1.
     assert (
         run_stats(
             explicit_archive=archive,
@@ -140,11 +140,11 @@ def test_stats_groups_by_agent_project_and_sender(
         (g["key"], g["author"], g["sender"], g["sessions"], g["turns"], g["messages"])
         for g in sender_payload["groups"]
     ] == [
-        ("agent (paper)", "agent", "paper", 2, 3, 3),
+        ("agent (helper)", "agent", "helper", 2, 3, 3),
         ("agent (claude)", "agent", "claude", 1, 1, 1),
     ]
     assert (
-        f"sessiontrove search --from paper --archive {archive}"
+        f"sessiontrove search --from helper --archive {archive}"
         == (sender_payload["next"])
     )
 
@@ -229,7 +229,7 @@ def test_stats_next_command_preserves_active_filters(
         session_id="sess-11111111",
         started="2026-12-18T10:00:00Z",
         cwd="/work/alpha",
-        messages=[("user", "[from paper] check"), ("assistant", "ok")],
+        messages=[("user", "[from helper] check"), ("assistant", "ok")],
     )
 
     assert (
@@ -266,7 +266,7 @@ def test_stats_next_command_preserves_active_filters(
     sender_payload = json.loads(capsys.readouterr().out)
     assert (
         sender_payload["next"] == f"sessiontrove search --agent pi --project alpha "
-        f"--since 2026-01-01 --from paper --archive {archive}"
+        f"--since 2026-01-01 --from helper --archive {archive}"
     )
 
 

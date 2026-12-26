@@ -336,7 +336,7 @@ def test_list_marks_forked_pi_sessions_in_text_and_json(
         parent_file,
         session_id="019f69a4-6fab-70ac-a91b-ca362073c0e8",
         started="2026-12-18T10:00:00Z",
-        cwd="/work/dotfiles",
+        cwd="/work/configs",
         messages=[("user", "original prompt")],
     )
     fork_path = (
@@ -353,7 +353,7 @@ def test_list_marks_forked_pi_sessions_in_text_and_json(
                         "version": 3,
                         "id": "019f69aa-0000-70ac-a91b-ca36cf767da1",
                         "timestamp": "2026-12-18T11:00:00Z",
-                        "cwd": "/work/dotfiles",
+                        "cwd": "/work/configs",
                         "parentSession": f"/Users/u/.pi/agent/sessions/{parent_file}",
                     }
                 ),

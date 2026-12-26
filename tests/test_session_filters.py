@@ -223,12 +223,12 @@ def test_project_prefers_exact_folder_names_others_and_supports_wildcards(
 ) -> None:
     """``--project NAME`` picks the exact folder when present and notes siblings."""
     entries = [
-        ("11111111", "/work/locosonic"),
-        ("22222222", "/work/locosonic/scripts"),
-        ("33333333", "/work/locosonic-video"),
-        ("44444444", "/work/locosonic-website"),
-        ("55555555", "/work/thesis/LocoSonic_ICRA_2026"),
-        ("66666666", "/work/matt-portfolio"),
+        ("11111111", "/work/acme"),
+        ("22222222", "/work/acme/scripts"),
+        ("33333333", "/work/acme-video"),
+        ("44444444", "/work/acme-web"),
+        ("55555555", "/work/docs/Acme_2026"),
+        ("66666666", "/work/demo-site"),
     ]
     indexed = [
         IndexedSession(
@@ -245,26 +245,26 @@ def test_project_prefers_exact_folder_names_others_and_supports_wildcards(
         for sid, cwd in entries
     ]
 
-    # Exact folder "locosonic" matches locosonic and its subdir, noting 3 others.
+    # Exact folder "acme" matches acme and its subdir, noting 3 others.
     exact, note = filter_sessions_with_note(
         indexed,
         agents=(),
-        project="locosonic",
+        project="acme",
         since=None,
         known_agents=("codex",),
     )
     assert [item.short_id for item in exact] == ["11111111", "22222222"]
     assert note is not None
-    assert "Matched folder 'locosonic' only" in note.message
-    assert "3 other folders contain 'locosonic'" in note.message
-    assert "locosonic-video" in note.message
-    assert "--project '*locosonic*'" in note.message
+    assert "Matched folder 'acme' only" in note.message
+    assert "3 other folders contain 'acme'" in note.message
+    assert "acme-video" in note.message
+    assert "--project '*acme*'" in note.message
 
-    # Wildcard "*locosonic*" includes all folders containing "locosonic".
+    # Wildcard "*acme*" includes all folders containing "acme".
     broad, broad_note = filter_sessions_with_note(
         indexed,
         agents=(),
-        project="*locosonic*",
+        project="*acme*",
         since=None,
         known_agents=("codex",),
     )
@@ -277,11 +277,11 @@ def test_project_prefers_exact_folder_names_others_and_supports_wildcards(
     ]
     assert broad_note is None
 
-    # No exact folder named "portfolio" -> falls back to substring without a note.
+    # No exact folder named "site" falls back to substring without a note.
     fallback, fallback_note = filter_sessions_with_note(
         indexed,
         agents=(),
-        project="portfolio",
+        project="site",
         since=None,
         known_agents=("codex",),
     )

@@ -644,7 +644,7 @@ def test_show_match_windows_huge_tool_output_so_later_edit_fits_budget(
         "huge.jsonl",
         session_id="sess-9999cccc",
         started="2026-09-05T06:49:00Z",
-        cwd="/work/dotfiles",
+        cwd="/work/configs",
         records=[
             _msg("m1", None, "user", [{"type": "text", "text": "update settings"}]),
             _msg(
@@ -664,8 +664,8 @@ def test_show_match_windows_huge_tool_output_so_later_edit_fits_budget(
                         "name": "edit",
                         "arguments": {
                             "path": "shared/pi/settings.json",
-                            "oldText": "gpt-5.6-sol",
-                            "newText": "gpt-6-astra",
+                            "oldText": "model-alpha",
+                            "newText": "model-beta",
                         },
                     }
                 ],
@@ -690,7 +690,7 @@ def test_show_match_windows_huge_tool_output_so_later_edit_fits_budget(
     out = capsys.readouterr().out
     assert "shared/pi/settings.json" in out
     assert "[tool call: edit]" in out
-    assert "gpt-5.6-sol" in out
+    assert "model-alpha" in out
     assert "chars omitted" in out
     assert "reached --max-chars" not in out
     assert len(out) < 3000
@@ -842,7 +842,7 @@ def test_show_displays_forked_from_in_header_and_json(
         parent_file,
         session_id="019f69a4-6fab-70ac-a91b-ca362073c0e8",
         started="2026-12-18T10:00:00Z",
-        cwd="/work/dotfiles",
+        cwd="/work/configs",
         records=[_msg("m1", None, "user", [{"type": "text", "text": "parent turn"}])],
     )
     fork_path = archive / "laptop/pi/sessions/proj/fork.jsonl"
@@ -855,7 +855,7 @@ def test_show_displays_forked_from_in_header_and_json(
                         "version": 3,
                         "id": "019f69aa-0000-70ac-a91b-ca36cf767da1",
                         "timestamp": "2026-12-18T11:00:00Z",
-                        "cwd": "/work/dotfiles",
+                        "cwd": "/work/configs",
                         "parentSession": f"/Users/u/.pi/agent/sessions/{parent_file}",
                     }
                 ),
