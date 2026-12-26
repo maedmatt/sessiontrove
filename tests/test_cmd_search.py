@@ -1015,3 +1015,144 @@ def test_search_cli_accepts_multiple_unquoted_words(
     assert [(m["id"], m["turn"]) for m in filtered_payload["matches"]] == [
         ("7777cccc", 2)
     ]
+
+
+def _write_pi_fork(
+    archive: Path,
+    filename: str,
+    *,
+    session_id: str,
+    started: str,
+    cwd: str,
+    parent_session: str,
+    records: list[dict[str, Any]],
+) -> None:
+    path = archive / "laptop/pi/sessions/proj" / filename
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        json.dumps(
+            {
+                "type": "session",
+                "version": 3,
+                "id": session_id,
+                "timestamp": started,
+                "cwd": cwd,
+                "parentSession": parent_session,
+            }
+        )
+    ]
+    lines.extend(json.dumps(record) for record in records)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_search_deduplicates_shared_hits_for_forked_pi_sessions(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Shared hits across forked Pi sessions print once for the original session."""
+    archive = tmp_path / "arc"
+    orig_file = "2026-12-10T10-00-00Z_orig-1111aaaa.jsonl"
+    fork_file = "2026-12-15T10-00-00Z_fork-2222bbbb.jsonl"
+    grand_file = "2026-12-20T10-00-00Z_grand-3333cccc.jsonl"
+
+    shared_1 = _msg(
+        "rec-shared-1", None, "user", [{"type": "text", "text": "picker shared start"}]
+    )
+    orig_only = _msg(
+        "rec-orig-2",
+        "rec-shared-1",
+        "user",
+        [{"type": "text", "text": "picker orig branch"}],
+    )
+    fork_shared = _msg(
+        "rec-fork-2",
+        "rec-shared-1",
+        "user",
+        [{"type": "text", "text": "picker fork branch"}],
+    )
+    grand_only = _msg(
+        "rec-grand-3",
+        "rec-fork-2",
+        "user",
+        [{"type": "text", "text": "picker grand branch"}],
+    )
+
+    _write_pi(
+        archive,
+        orig_file,
+        session_id="orig-1111aaaa",
+        started="2026-12-10T10:00:00Z",
+        cwd="/work/dotfiles",
+        records=[shared_1, orig_only],
+    )
+    os.utime(
+        archive / "laptop/pi/sessions/proj" / orig_file,
+        (1_796_896_800.0, 1_796_896_800.0),
+    )
+    _write_pi_fork(
+        archive,
+        fork_file,
+        session_id="fork-2222bbbb",
+        started="2026-12-15T10:00:00Z",
+        cwd="/work/dotfiles",
+        parent_session=f"/Users/u/.pi/agent/sessions/proj/{orig_file}",
+        records=[shared_1, fork_shared],
+    )
+    os.utime(
+        archive / "laptop/pi/sessions/proj" / fork_file,
+        (1_797_328_800.0, 1_797_328_800.0),
+    )
+    _write_pi_fork(
+        archive,
+        grand_file,
+        session_id="grand-3333cccc",
+        started="2026-12-20T10:00:00Z",
+        cwd="/work/dotfiles",
+        parent_session=f"/Users/u/.pi/agent/sessions/proj/{fork_file}",
+        records=[shared_1, fork_shared, grand_only],
+    )
+    os.utime(
+        archive / "laptop/pi/sessions/proj" / grand_file,
+        (1_797_760_800.0, 1_797_760_800.0),
+    )
+
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="picker",
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            include_tools=False,
+            as_json=True,
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert [(m["id"], m["turn"], m["snippet"]) for m in payload["matches"]] == [
+        ("3333cccc", 3, "picker grand branch"),
+        ("2222bbbb", 2, "picker fork branch"),
+        ("1111aaaa", 1, "picker shared start"),
+        ("1111aaaa", 2, "picker orig branch"),
+    ]
+
+    # When --since excludes the original and middle fork, the remaining fork keeps it.
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="picker",
+            agents=(),
+            project=None,
+            since="2026-12-18",
+            limit=20,
+            include_tools=False,
+            as_json=True,
+        )
+        == 0
+    )
+    since_payload = json.loads(capsys.readouterr().out)
+    assert [(m["id"], m["turn"]) for m in since_payload["matches"]] == [
+        ("3333cccc", 1),
+        ("3333cccc", 2),
+        ("3333cccc", 3),
+    ]

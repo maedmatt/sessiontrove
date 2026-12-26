@@ -72,6 +72,7 @@ def run_search(
         include_tools=include_tools,
         include_reasoning=include_reasoning,
         from_filter=from_filter,
+        all_items=loaded.indexed,
     )
     groups = cap_hits_per_session(result.hits, limit=limit)
     shown = tuple(hit for group in groups for hit in group.hits)

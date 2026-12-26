@@ -53,6 +53,7 @@ Add `--json` on `archive`, `list`, `search`, `show`, or `stats` for structured J
 - Dates: `search` hits and `show` messages print each message's local date and time (omitted if a store has none), with the local timezone named once.
 - Turns: turn 1 starts at the first user or agent message, numbered in file order. System messages stay inside the current turn; earlier records are turn 0. Ranges: `12`, `12-15`, `12-`, `-5`.
 - IDs: short id is the last 8 characters of the agent's session id (longer if ambiguous). `show` accepts a short id, full native id, or any unique substring.
+- Forks: forked Pi sessions show `forked from ID` in `list` and `show`; `search` prints shared hits once for the original.
 - Author markers (`[from NAME]`, `<agent-message>`, etc.) are plain text and prove nothing about who really typed a message.
 
 ## Freshness

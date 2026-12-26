@@ -44,6 +44,8 @@ class IndexedSession:
     native_id: str
     started_at: datetime | None
     updated_at: datetime | None = None
+    forked_from: str | None = None
+    parent_id: str | None = None
 
     @property
     def activity_at(self) -> datetime | None:
@@ -114,6 +116,7 @@ def load_indexed_sessions(
     )
     ordered_sessions = [scanned[i] for i in order]
     short_ids = assign_short_ids(ordered_sessions)
+    fork_links = _resolve_fork_links(ordered_sessions, short_ids)
     indexed = [
         IndexedSession(
             session=ordered_sessions[pos],
@@ -121,10 +124,85 @@ def load_indexed_sessions(
             native_id=native_session_id(ordered_sessions[pos]),
             started_at=started_times[orig],
             updated_at=updated_times[orig],
+            forked_from=fork_links[pos][0],
+            parent_id=fork_links[pos][1],
         )
         for pos, orig in enumerate(order)
     ]
     return indexed, {harness.name: harness for harness in loaded}
+
+
+def _resolve_fork_links(
+    sessions: Sequence[Session], short_ids: Sequence[str]
+) -> list[tuple[str | None, str | None]]:
+    """Return ``(forked_from, parent_id)`` for each session in ``sessions``."""
+    by_native: dict[str, list[int]] = {}
+    by_name: dict[str, list[int]] = {}
+    for index, session in enumerate(sessions):
+        native = native_session_id(session)
+        if native:
+            by_native.setdefault(native, []).append(index)
+        if session.name:
+            by_name.setdefault(session.name, []).append(index)
+
+    links: list[tuple[str | None, str | None]] = []
+    for index, session in enumerate(sessions):
+        ref = session.parent_session
+        if not ref:
+            links.append((None, None))
+            continue
+        parent_idx = _find_parent_index(index, session, sessions, by_native, by_name)
+        if parent_idx is not None:
+            parent = sessions[parent_idx]
+            links.append((short_ids[parent_idx], parent.id or short_ids[parent_idx]))
+        else:
+            links.append((_fallback_fork_id(ref), None))
+    return links
+
+
+def _find_parent_index(
+    index: int,
+    session: Session,
+    sessions: Sequence[Session],
+    by_native: Mapping[str, list[int]],
+    by_name: Mapping[str, list[int]],
+) -> int | None:
+    """Resolve ``session.parent_session`` to the index of its parent session."""
+    ref = session.parent_session or ""
+    candidates = [i for i in _parent_candidates(ref, by_native, by_name) if i != index]
+    if not candidates:
+        return None
+    for cand in candidates:
+        other = sessions[cand]
+        if other.agent == session.agent and other.machine == session.machine:
+            return cand
+    for cand in candidates:
+        if sessions[cand].agent == session.agent:
+            return cand
+    return candidates[0]
+
+
+def _parent_candidates(
+    ref: str,
+    by_native: Mapping[str, list[int]],
+    by_name: Mapping[str, list[int]],
+) -> list[int]:
+    """Look up candidate parent indices by native id, file stem, or ``_id`` suffix."""
+    if matches := by_native.get(ref):
+        return matches
+    if matches := by_name.get(ref):
+        return matches
+    if "_" in ref:
+        suffix = ref.rsplit("_", 1)[-1]
+        if matches := by_native.get(suffix):
+            return matches
+    return []
+
+
+def _fallback_fork_id(ref: str) -> str:
+    """Derive a short display id when the parent session is absent from the archive."""
+    token = ref.rsplit("_", 1)[-1] if "_" in ref else ref
+    return token[-_SHORT_ID_MIN_LEN:] if len(token) > _SHORT_ID_MIN_LEN else token
 
 
 def resolve_session_id(query: str, indexed: Sequence[IndexedSession]) -> IndexedSession:
@@ -187,5 +265,7 @@ def session_json_fields(
     }
     if include_preview:
         data["preview"] = session.preview
+    if item.forked_from is not None:
+        data["forked_from"] = item.forked_from
     data["turns"] = turns
     return data

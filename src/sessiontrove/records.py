@@ -59,6 +59,9 @@ class Session:
     cwd: str | None = None
     """Working directory recorded for the session."""
 
+    parent_session: str | None = None
+    """Parent session id or file stem when forked from another session."""
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TextPart:

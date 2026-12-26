@@ -315,3 +315,29 @@ def test_find_lists_session_with_overlong_header_line(tmp_path: Path) -> None:
 
     assert len(found) == 1
     assert found[0].preview == "after big header"
+
+
+def test_find_reads_parent_session_without_exposing_disk_path(tmp_path: Path) -> None:
+    """``parentSession`` keeps only the file stem or id, never a full path."""
+    store = tmp_path / "pi"
+    write_session(
+        store / "sessions/proj/forked.jsonl",
+        [message("m1", None, "user", [{"type": "text", "text": "hello"}])],
+        header={
+            **HEADER,
+            "id": "sess-fork",
+            "parentSession": (
+                "/Users/alice/.pi/agent/sessions/proj/"
+                "2026-08-20T10-00-00Z_019f69a4-6fab-70ac-a91b-ca362073c0e8.jsonl"
+            ),
+        },
+    )
+
+    found = list(HARNESS.find_sessions(store))
+
+    assert len(found) == 1
+    assert (
+        found[0].parent_session
+        == "2026-08-20T10-00-00Z_019f69a4-6fab-70ac-a91b-ca362073c0e8"
+    )
+    assert "/" not in (found[0].parent_session or "")

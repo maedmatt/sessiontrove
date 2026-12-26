@@ -212,7 +212,15 @@ def _print_text(
         )
         turns_str = f"{num_turns}t" if num_turns is not None else "-"
         cwd = sanitize_line(session.cwd or "-")
-        print(f"{short_id}  {date_str}  {agent}  {author_str}  {turns_str}  {cwd}")
+        fork_part = (
+            f"  forked from {sanitize_line(item.forked_from)}"
+            if item.forked_from
+            else ""
+        )
+        print(
+            f"{short_id}  {date_str}  {agent}  {author_str}  "
+            f"{turns_str}  {cwd}{fork_part}"
+        )
         summary = sanitize_line(session.title or session.preview or "")
         if summary:
             print(f"  {summary[:_PREVIEW_MAX_CHARS]}")

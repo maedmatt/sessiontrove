@@ -12,6 +12,7 @@ from sessiontrove.session_index import (
     IndexedSession,
     SessionNotFoundError,
     assign_short_ids,
+    load_indexed_sessions,
     resolve_session_id,
 )
 
@@ -72,3 +73,24 @@ def test_resolve_session_id_matches_short_full_unique_and_reports_ambiguous(
 
     with pytest.raises(SessionNotFoundError, match="sessiontrove list"):
         resolve_session_id("zzzz", indexed)
+
+
+def test_load_indexed_sessions_falls_back_when_fork_parent_is_missing(
+    tmp_path: Path,
+) -> None:
+    """An orphan Pi fork still gets a short ``forked_from`` id with no parent link."""
+    archive = tmp_path / "arc"
+    fork = archive / "laptop/pi/sessions/proj/fork.jsonl"
+    fork.parent.mkdir(parents=True)
+    fork.write_text(
+        '{"type":"session","id":"fork-1111aaaa","timestamp":"2026-12-18T10:00:00Z",'
+        '"parentSession":"/old/2026-12-10T10-00-00Z_orig-9999ffff.jsonl"}\n'
+        '{"type":"message","id":"m1","message":{"role":"user","content":"hi"}}\n',
+        encoding="utf-8",
+    )
+
+    indexed, _ = load_indexed_sessions(archive)
+
+    assert len(indexed) == 1
+    assert indexed[0].forked_from == "9999ffff"
+    assert indexed[0].parent_id is None

@@ -321,3 +321,84 @@ def test_list_zero_matches_reports_sessions_outside_since(
     out = capsys.readouterr().out
     assert "1 pi session exists, last used 2025-05-26." in out
     assert f"Next: sessiontrove list --agent pi --archive {archive}" in out
+
+
+def test_list_marks_forked_pi_sessions_in_text_and_json(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``list`` prints ``forked from ID`` and includes ``forked_from`` in JSON."""
+    archive = tmp_path / "arc"
+    parent_file = "2026-12-18T10-00-00Z_019f69a4-6fab-70ac-a91b-ca362073c0e8.jsonl"
+    _write_pi(
+        archive,
+        parent_file,
+        session_id="019f69a4-6fab-70ac-a91b-ca362073c0e8",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/dotfiles",
+        messages=[("user", "original prompt")],
+    )
+    fork_path = (
+        archive
+        / "laptop/pi/sessions/proj"
+        / "2026-12-18T11-00-00Z_019f69aa-0000-70ac-a91b-ca36cf767da1.jsonl"
+    )
+    fork_path.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "session",
+                        "version": 3,
+                        "id": "019f69aa-0000-70ac-a91b-ca36cf767da1",
+                        "timestamp": "2026-12-18T11:00:00Z",
+                        "cwd": "/work/dotfiles",
+                        "parentSession": f"/Users/u/.pi/agent/sessions/{parent_file}",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "message",
+                        "id": "m1",
+                        "parentId": None,
+                        "timestamp": "2026-12-18T10:00:00Z",
+                        "message": {
+                            "role": "user",
+                            "content": [{"type": "text", "text": "original prompt"}],
+                        },
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    assert (
+        run_list(
+            explicit_archive=archive,
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            as_json=False,
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "forked from 2073c0e8" in out
+
+    assert (
+        run_list(
+            explicit_archive=archive,
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            as_json=True,
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    by_id = {row["id"]: row for row in payload["sessions"]}
+    assert by_id["cf767da1"]["forked_from"] == "2073c0e8"
+    assert "forked_from" not in by_id["2073c0e8"]

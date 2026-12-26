@@ -274,9 +274,14 @@ def _format_header(
     started_str = format_timestamp(target.started_at, session.started)
     updated_str = format_timestamp(target.activity_at, target.activity_raw)
     tz_part = f"  (times in {tz_label})" if tz_label else ""
+    fork_part = (
+        f"  forked from {sanitize_line(target.forked_from)}"
+        if target.forked_from
+        else ""
+    )
     lines = [
         f"session: {sanitize_line(target.short_id)} "
-        f"({sanitize_line(target.native_id)})",
+        f"({sanitize_line(target.native_id)}){fork_part}",
         f"agent: {sanitize_line(session.agent or '-')}  "
         f"started: {started_str}  updated: {updated_str}  "
         f"turns: {total_turns}{tz_part}",

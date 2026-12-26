@@ -68,6 +68,7 @@ class SearchHit:
     source: HitSource
     timestamp: str | None = None
     whole_word: bool = True
+    record_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,12 +133,17 @@ def cap_hits_per_session(
     return tuple(groups)
 
 
+def _session_key(item: IndexedSession) -> str:
+    """Return the stable archive key identifying one indexed session."""
+    return item.session.id or item.short_id
+
+
 def _group_hits_by_session(hits: Sequence[SearchHit]) -> list[list[SearchHit]]:
     """Group contiguous hits belonging to the same session, preserving order."""
     grouped: list[list[SearchHit]] = []
     current_key: str | None = None
     for hit in hits:
-        key = hit.item.session.id or hit.item.short_id
+        key = _session_key(hit.item)
         if key != current_key:
             grouped.append([hit])
             current_key = key
@@ -154,6 +160,7 @@ def search_sessions(
     include_tools: bool,
     include_reasoning: bool = False,
     from_filter: tuple[Author, str | None] | None = None,
+    all_items: Sequence[IndexedSession] | None = None,
 ) -> SearchResult:
     """Search ``items`` whole-word first, falling back to word prefixes if empty."""
     query = compile_query(terms)
@@ -172,13 +179,23 @@ def search_sessions(
         chunks_per_worker=4,
     )
     raw_hits = [hit for outcome in outcomes for hit in outcome.hits]
+    lineage = items if all_items is None else all_items
     if query.is_empty:
-        return SearchResult(hits=tuple(raw_hits), matched_prefix_fallback=False)
+        return SearchResult(
+            hits=_dedupe_forked_hits(raw_hits, lineage),
+            matched_prefix_fallback=False,
+        )
     whole_hits = tuple(hit for hit in raw_hits if hit.whole_word)
     if whole_hits:
-        return SearchResult(hits=whole_hits, matched_prefix_fallback=False)
+        return SearchResult(
+            hits=_dedupe_forked_hits(whole_hits, lineage),
+            matched_prefix_fallback=False,
+        )
     if raw_hits:
-        return SearchResult(hits=tuple(raw_hits), matched_prefix_fallback=True)
+        return SearchResult(
+            hits=_dedupe_forked_hits(raw_hits, lineage),
+            matched_prefix_fallback=True,
+        )
     other = _merge_other_scopes(
         outcomes,
         include_tools=include_tools,
@@ -186,6 +203,52 @@ def search_sessions(
         from_filter=from_filter,
     )
     return SearchResult(hits=(), matched_prefix_fallback=False, other_scopes=other)
+
+
+def _dedupe_forked_hits(
+    hits: Sequence[SearchHit], all_items: Sequence[IndexedSession]
+) -> tuple[SearchHit, ...]:
+    """Drop hits in forked sessions whose record also matched an ancestor."""
+    parent_of = {
+        _session_key(item): item.parent_id
+        for item in all_items
+        if item.parent_id is not None
+    }
+    if not parent_of:
+        return tuple(hits)
+    records_by_session: dict[str, set[str]] = {}
+    for hit in hits:
+        if hit.record_id:
+            records_by_session.setdefault(_session_key(hit.item), set()).add(
+                hit.record_id
+            )
+    return tuple(
+        hit
+        for hit in hits
+        if not (
+            hit.record_id
+            and _has_ancestor_hit(
+                _session_key(hit.item), hit.record_id, parent_of, records_by_session
+            )
+        )
+    )
+
+
+def _has_ancestor_hit(
+    session_key: str,
+    record_id: str,
+    parent_of: Mapping[str, str],
+    records_by_session: Mapping[str, set[str]],
+) -> bool:
+    """Return whether any ancestor of ``session_key`` already matched ``record_id``."""
+    seen = {session_key}
+    current = parent_of.get(session_key)
+    while current is not None and current not in seen:
+        seen.add(current)
+        if record_id in records_by_session.get(current, ()):
+            return True
+        current = parent_of.get(current)
+    return False
 
 
 def _merge_other_scopes(
@@ -325,6 +388,7 @@ def _match_turn(
                 turn_number,
                 matched,
                 record.header.timestamp,
+                record.header.id,
                 query,
                 whole_word=True,
             )
@@ -343,6 +407,7 @@ def _match_turn(
                     turn_number,
                     sub,
                     record.header.timestamp,
+                    record.header.id,
                     query,
                     whole_word=False,
                 )
@@ -354,6 +419,7 @@ def _build_hit(
     turn_number: int,
     matched: tuple[str, str, str | None, str, HitSource],
     timestamp: str | None,
+    record_id: str,
     query: CompiledQuery,
     *,
     whole_word: bool,
@@ -372,4 +438,5 @@ def _build_hit(
         source=source,
         timestamp=timestamp,
         whole_word=whole_word,
+        record_id=record_id,
     )
