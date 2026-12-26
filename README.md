@@ -1,40 +1,90 @@
 # Sessiontrove
 
-Sessiontrove copies local coding-agent conversations into one private archive. It keeps each agent's raw format, updates changed files, and never deletes an archived file when the original disappears.
+Sessiontrove copies local coding-agent conversations into one private archive. It keeps each agent's raw format, updates changed files, never deletes an archived file when the original disappears, and keeps the previous archived copy under `.previous` whenever a replacement file is shorter or a SQLite snapshot loses a table or row.
 
-It does not upload, parse, or normalize conversations. 
+It does not upload or normalize conversations. A built-in viewer lets you read the archive in the browser.
 
 >[!IMPORTANT] 
 >**For now, its purpose is simple**: preserve your own conversations as source data you could later use to fine-tune future agents on how you work.
 
-## Use
+## Archive
 
-Sessiontrove requires Python 3.11 or newer. From this repository, run:
-
-```bash
-uv run sessiontrove ~/Backups/agent-sessions --machine macbookpro-m4
-```
-
-The machine name creates a stable top-level directory, such as `agent-sessions/macbookpro-m4`, so several computers can share one archive. Use the same name on every run. Missing agents are skipped automatically. Archive directories use mode `0700`, and copied files use `0600`.
-
-To install the command:
+Sessiontrove requires Python 3.14 or newer and [uv](https://docs.astral.sh/uv/). Install the command:
 
 ```bash
-uv tool install .
-sessiontrove ~/Backups/agent-sessions --machine macbookpro-m4
+uv tool install git+https://github.com/maedmatt/sessiontrove
 ```
+
+Then run it:
+
+```bash
+sessiontrove archive ~/Backups/agent-sessions --machine macbookpro-m4
+```
+
+The machine name creates a stable top-level directory, such as `agent-sessions/macbookpro-m4`, so several computers can share one archive. Use the same name on every run; without `--machine`, the hostname is used. Missing agents are skipped automatically. Archive directories use mode `0700`, and copied files use `0600`.
+
+`--dry-run` counts the files a run would copy and writes nothing. `--harness codex` archives one agent only and can be repeated. A file that cannot be read is reported on stderr and the run continues with the rest; the exit code is then `1`.
+
+`uv tool upgrade sessiontrove` updates an installed copy. From a clone of this repository, `uv run sessiontrove ...` runs it without installing, and `uv tool install --reinstall .` installs your local changes.
+
+## View
+
+```bash
+sessiontrove view ~/Backups/agent-sessions
+```
+
+This starts a read-only server on `127.0.0.1` with an automatic port and opens
+the browser. Use `--port` to pick a port and `--no-browser` to only print the
+URL. The viewer shows a searchable session list and, per session, the
+conversation, reasoning, tool calls and results, the branch tree, and basic
+metadata such as model and cost. What the agent did within a turn starts
+collapsed behind a one-line summary; open blocks one at a time, or everything
+at once with the expand-all button or the `e` key. Records the viewer does
+not recognize fall back to their raw JSON. It follows the system
+light or dark preference and ships the [Fira Code](https://github.com/tonsky/FiraCode)
+font, which is redistributed under the SIL Open Font License.
+
+The viewer never modifies the archive: sessions are parsed in memory only when
+opened, symlinks are ignored, and files outside the archive are never served.
+It serves no external resources and makes no network requests beyond your own
+localhost.
+
+A downloaded ChatGPT data export can also be viewed directly. Point the viewer
+at the directory containing `conversations-000.json`, its parent, or an archive
+root containing `chatGPT/<export-date>`:
+
+```bash
+sessiontrove view ~/Downloads/chatgpt-export
+```
+
+Images present in the export are shown in the conversation. Audio files get a
+local player, while PDFs and other attachments get local open or download
+links. This only reads the export; the `archive` command does not copy it yet.
+
+The interface is agent-neutral: each agent has a small reader that adapts its
+native session format to the records the viewer renders. Readers exist for all
+supported agents (Amp, Antigravity CLI, ChatGPT, Claude Code, Codex, Grok, OMP,
+OpenClaw, OpenCode, and Pi); further agents can be added the same way. OMP and
+OpenClaw store Pi-format sessions, so their readers share the Pi core. When an
+archive holds several machines, a selector in the sidebar narrows the list to
+one.
 
 ## Supported agents
 
 | Agent | Session data |
 | --- | --- |
-| Claude Code | Project transcripts and `history.jsonl` under `$CLAUDE_CONFIG_DIR` or `~/.claude` |
-| Codex | `~/.codex/sessions`, `~/.codex/archived_sessions`, and `~/.codex/history.jsonl` |
+| Amp | `threads/*.json` and `history.jsonl` under `~/.local/share/amp` (or `$XDG_DATA_HOME/amp` on Linux) |
+| Antigravity CLI | Conversation databases, `brain` transcripts and step outputs, annotations, and `history.jsonl` under `~/.gemini/antigravity-cli` |
+| ChatGPT | Downloaded data exports containing `conversations-*.json`; viewed directly |
+| Claude Code | Project transcripts with their `tool-results`, and `history.jsonl`, under `$CLAUDE_CONFIG_DIR` or `~/.claude` |
+| Codex | `sessions`, `archived_sessions`, `history.jsonl`, and the thread-name index `session_index.jsonl` under `$CODEX_HOME` or `~/.codex` |
+| Grok | `sessions`, `agent-host/sessions` databases and metadata, `agent-host/projects/*/agent-transcripts`, and `projects/*/agent-tools` under `$GROK_HOME` or `~/.grok` |
 | Oh My Pi (OMP) | `sessions` and referenced media `blobs` under `$PI_CODING_AGENT_DIR` or `~/.omp/agent` |
 | OpenClaw | Every agent's `sessions` directory under `$OPENCLAW_STATE_DIR/agents` or `~/.openclaw/agents` |
-| Pi | `~/.pi/agent/sessions` |
+| OpenCode | `opencode.db` and legacy JSON files under `storage`, in `$XDG_DATA_HOME/opencode` or `~/.local/share/opencode` |
+| Pi | `sessions` under `$PI_CODING_AGENT_DIR` or `~/.pi/agent` |
 
-Claude and Codex history files hold long-lived user prompts; project and rollout files hold the full transcripts. OpenClaw archives include its session index, transcripts, reset and deleted sessions, trajectories, caches, and migration or repair artifacts. Temporary and lock files are skipped.
+Claude, Codex, and Amp history files hold long-lived user prompts; project, thread, and rollout files hold the full transcripts. Codex compresses finished rollouts to `.jsonl.zst`, and both forms are archived. Antigravity CLI, Grok, and OpenCode keep conversations in SQLite databases, which are copied as consistent snapshots even while the agent is running. When a source database has a write-ahead log, SQLite may update its `-shm` index file while taking the snapshot, so Sessiontrove refuses that when the `-wal` or `-shm` file is not a regular file or has more than one hard link. A database without pending changes is copied as a plain file, and SQLite does not open it. Note that `opencode.db` also contains `account` and `credential` tables, so treat an archive containing OpenCode data as holding credentials as well as conversations. The OpenCode viewer reads `opencode.db` and does not read legacy JSON files under `storage`. Before replacing an archived copy, Sessiontrove moves the old copy into `<archive>/<machine>/<agent>/.previous` whenever a plain file shrinks or a SQLite snapshot drops a table or a row's primary key (skipping virtual and shadow tables). Pi and OMP read the same `PI_CODING_AGENT_DIR` and `PI_CODING_AGENT_SESSION_DIR` variables; if you set one, both tools share that directory and it is archived for both. OpenClaw archives include its session index, transcripts, reset and deleted sessions, trajectories, caches, and migration or repair artifacts. Grok skips its `session_search.sqlite` index, and Amp skips `secrets.json`. Temporary and lock files are skipped.
 
 ### Keep Claude Code transcripts
 
@@ -59,12 +109,130 @@ persistence = "save-all"
 
 Do not set `history.max_bytes` if you want to retain every prompt: Codex drops the oldest entries when that limit is reached. This setting controls `history.jsonl`, not the full rollouts under `sessions` and `archived_sessions`. See the official [Codex configuration reference](https://developers.openai.com/codex/config-reference).
 
+## Add an agent
+
+Each agent is one module in `src/sessiontrove/harnesses/`, and Sessiontrove loads every module in that directory. Supporting a new agent means adding one file; nothing else changes. A module subclasses `Harness`, lists where the agent keeps its sessions, and exposes an instance as `HARNESS`:
+
+```python
+"""Example harness."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Sequence
+from pathlib import Path
+
+from sessiontrove.harness import Harness, Host, JsonObject, Source
+from sessiontrove.harnesses._common import (
+    chain_records,
+    format_preview,
+    iter_head_records,
+    iter_json_lines,
+    iter_sessions,
+    list_files,
+    non_empty_str,
+    real_dir,
+    safe_convert,
+    unreadable_line_record,
+)
+from sessiontrove.records import (
+    AssistantRecord,
+    Record,
+    RecordHeader,
+    Session,
+    TextPart,
+    Transcript,
+    UnknownRecord,
+    UserRecord,
+)
+
+
+class Example(Harness):
+    """Session transcripts of Example."""
+
+    name = "example"
+
+    def sources(self, host: Host) -> Sequence[Source]:
+        example_dir = host.resolve_directory("EXAMPLE_HOME", host.home / ".example")
+        return (
+            Source(
+                path=example_dir / "sessions",
+                target=Path("sessions"),
+                patterns=("*.jsonl",),
+            ),
+        )
+
+    def find_sessions(self, store_dir: Path) -> Iterator[Session]:
+        return iter_sessions(list_files(real_dir(store_dir, "sessions")), _summarize)
+
+    def parse(self, session: Session) -> Transcript:
+        records: list[Record] = []
+        with open(session.path, encoding="utf-8", errors="replace") as handle:
+            for number, line, record in iter_json_lines(handle):
+                if record is None:
+                    records.append(unreadable_line_record(number, line))
+                    continue
+                header = RecordHeader(
+                    id=f"line-{number}",
+                    timestamp=non_empty_str(record.get("timestamp")),
+                )
+                records.extend(
+                    safe_convert(
+                        lambda r=record, h=header: _convert(r, h), header, record
+                    )
+                )
+        return Transcript(
+            agent=self.name,
+            records=chain_records(records),
+            session_id=session.name,
+            started=session.started,
+        )
+
+
+def _summarize(path: Path) -> Session | None:
+    """Return the session row of one file, or None when empty."""
+    has_record = False
+    started: str | None = None
+    preview = ""
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for record in iter_head_records(handle):
+            if record is None:
+                continue
+            has_record = True
+            if not isinstance(record, dict):
+                continue
+            started = started or non_empty_str(record.get("timestamp"))
+            if not preview and record.get("role") == "user":
+                preview = format_preview(non_empty_str(record.get("text")) or "")
+            if started and preview:
+                break
+    if not has_record:
+        return None
+    return Session(path=path, name=path.stem, started=started, preview=preview)
+
+
+def _convert(record: JsonObject, header: RecordHeader) -> Record:
+    """Convert one parsed JSONL record into a viewer record."""
+    role = record.get("role")
+    parts = (TextPart(text=non_empty_str(record.get("text"))),)
+    if role == "user":
+        return UserRecord(header=header, parts=parts)
+    if role == "assistant":
+        return AssistantRecord(header=header, parts=parts)
+    return UnknownRecord(header=header, raw=record)
+
+
+HARNESS = Example()
+```
+
+`name` is the agent's directory inside `<archive>/<machine>`. `host` gives the home directory, the environment, and the platform of the computer. Each `Source` is a file or directory tree to copy: `path` on this computer, `target` inside the agent's directory, `is_file=True` when the source is one file rather than a directory, and optional `patterns` and `exclude_patterns`. A pattern without `/` is matched against the file name, and one with `/` against the path below `path`. `kind="sqlite"` marks files that are SQLite databases, so they are copied as consistent snapshots. Sources that do not exist are skipped. Modules whose names start with an underscore are not loaded, so shared code can live there. `tests/test_omp.py` is the shortest test to copy, and `harnesses/antigravity_cli.py` shows every option in use.
+
+To show the agent's sessions in the viewer, the same class implements `find_sessions(store_dir)` and `parse(session)`. `find_sessions(store_dir)` yields a `Session` for each session in one harness directory of one machine, setting `path` and any list fields (`name`, `session_id`, `title`, `preview`, `started`, `cwd`, plus `key` when one file holds several sessions). `scan_archive()` fills in `id`, `agent`, and `machine`, skips symlinked store directories and session files, and isolates failing harnesses. `parse(session)` returns a `Transcript` of typed records from `sessiontrove.records` and raises `OSError` when the session cannot be read. Linear formats link records with `chain_records()`, while tree formats set `parent_id` on each `RecordHeader` directly. `asset(session, filename)` is optional and serves attachments, and `store_dirs(root)` is optional for stores outside `<machine>/<name>`. An agent without `find_sessions` and `parse` is archived but not listed in the viewer. Shared file, JSONL, SQLite, URI, timestamp, guard, and chaining helpers live in `harnesses/_common.py`, and shared Anthropic-style content-block converters live in `harnesses/_blocks.py`. `harnesses/amp.py` is the shortest standalone reader to copy, `harnesses/pi.py` with `harnesses/_pi_format.py` shows how Pi-format harnesses share a reader, and `static/viewer.css` holds optional per-agent tag colors.
+
 ## Development
 
 ```bash
-uv run ruff check .
-uv run ruff format --check .
-uv run pytest
+make check   # ruff, ty, pyright
+make test    # pytest
 ```
 
 Conversation archives can contain prompts, code, tool output, local paths, and secrets. Keep them outside this repository and do not make them public.

@@ -1,0 +1,207 @@
+"""Tests for shared harness helpers in ``harnesses._common``."""
+
+from __future__ import annotations
+
+import io
+import os
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+from sessiontrove.harnesses._common import (
+    OVERSIZED_LINE,
+    PREVIEW_CHARS,
+    chain_records,
+    file_uri_to_path,
+    follow_redirects,
+    format_preview,
+    iter_head_records,
+    iter_sessions,
+    list_files,
+    list_subdirs,
+    non_empty_str,
+    open_sqlite_readonly,
+    real_dir,
+    safe_convert,
+    timestamp_from_epoch,
+    unreadable_line_record,
+    unwrap_prompt,
+)
+from sessiontrove.records import (
+    RecordHeader,
+    Session,
+    TextPart,
+    UnknownRecord,
+    UserRecord,
+)
+
+
+def test_format_preview_collapses_whitespace_and_truncates() -> None:
+    """Whitespace becomes single spaces and long text is trimmed to the limit."""
+    assert format_preview("  hello \n\t world  ") == "hello world"
+    assert len(format_preview("a" * 300)) == PREVIEW_CHARS
+
+
+def test_non_empty_str_and_timestamp_and_file_uri() -> None:
+    """Shared string, epoch-millisecond, and ``file://`` helpers normalize inputs."""
+    assert non_empty_str("ok") == "ok"
+    assert non_empty_str("") is None
+    assert non_empty_str(123) is None
+
+    assert (
+        timestamp_from_epoch(1_765_000_000_000, milliseconds=True)
+        == "2025-12-06T05:46:40+00:00"
+    )
+    assert timestamp_from_epoch(1_765_000_000) == "2025-12-06T05:46:40+00:00"
+    assert timestamp_from_epoch("2026-01-12T00:38:00Z") == "2026-01-12T00:38:00Z"
+    assert timestamp_from_epoch(True) is None
+    assert timestamp_from_epoch("") is None
+
+    assert file_uri_to_path("file:///Users/dev/my%20repo") == "/Users/dev/my repo"
+    assert file_uri_to_path("/work/proj") == "/work/proj"
+    assert file_uri_to_path("") is None
+
+
+def test_open_sqlite_readonly_leaves_no_wal_sidecars(tmp_path: Path) -> None:
+    """Opening a WAL database read-only and immutable creates no sidecar files."""
+    db_path = tmp_path / "test.db"
+    with closing(sqlite3.connect(db_path)) as connection:
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("CREATE TABLE items (name TEXT)")
+        connection.execute("INSERT INTO items VALUES ('ok')")
+        connection.commit()
+    for suffix in ("-wal", "-shm"):
+        sidecar = db_path.with_name(db_path.name + suffix)
+        if sidecar.exists():
+            sidecar.unlink()
+
+    with open_sqlite_readonly(db_path) as connection:
+        rows = connection.execute("SELECT name FROM items").fetchall()
+
+    assert rows == [("ok",)]
+    assert not db_path.with_name("test.db-wal").exists()
+    assert not db_path.with_name("test.db-shm").exists()
+
+
+def test_list_files_and_subdirs_skip_hidden_directories_and_symlinks(
+    tmp_path: Path,
+) -> None:
+    """Hidden directories like ``.previous`` and symlinks are never descended into."""
+    (tmp_path / "visible/sub").mkdir(parents=True)
+    (tmp_path / "visible/a.jsonl").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "visible/sub/b.jsonl").write_text("{}\n", encoding="utf-8")
+    (tmp_path / ".previous").mkdir()
+    (tmp_path / ".previous/old.jsonl").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "visible/.hidden").mkdir()
+    (tmp_path / "visible/.hidden/skip.jsonl").write_text("{}\n", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "c.jsonl").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "visible/link").symlink_to(outside, target_is_directory=True)
+
+    assert list_subdirs(tmp_path) == [tmp_path / "outside", tmp_path / "visible"]
+    assert list_files(tmp_path / "visible") == [
+        tmp_path / "visible/a.jsonl",
+        tmp_path / "visible/sub/b.jsonl",
+    ]
+    assert list_files(tmp_path / "visible", recursive=False) == [
+        tmp_path / "visible/a.jsonl"
+    ]
+    assert real_dir(tmp_path, ".previous") is None
+    assert real_dir(tmp_path, "visible", "link") is None
+    assert real_dir(tmp_path, "visible", "sub") == tmp_path / "visible/sub"
+
+
+def test_chain_records_links_records_linearly() -> None:
+    """Chained records point each record to the immediately preceding record id."""
+    records = [
+        UserRecord(header=RecordHeader(id="r1"), parts=(TextPart(text="a"),)),
+        UserRecord(header=RecordHeader(id="r2"), parts=(TextPart(text="b"),)),
+        UserRecord(header=RecordHeader(id="r3"), parts=(TextPart(text="c"),)),
+    ]
+
+    chained = chain_records(records)
+
+    assert [record.header.parent_id for record in chained] == [None, "r1", "r2"]
+
+
+def test_follow_redirects_walks_chains_and_stops_on_cycles() -> None:
+    """Skipped ancestors collapse to the nearest kept parent without looping."""
+    redirects: dict[str, str | None] = {"b": "a", "c": "b", "x": "y", "y": "x"}
+
+    assert follow_redirects(None, redirects) is None
+    assert follow_redirects("c", redirects) == "a"
+    assert follow_redirects("x", redirects) in ("x", "y")
+
+
+def test_unreadable_line_record_builds_unknown_record() -> None:
+    """An unreadable line keeps its line number, parent id, and raw text."""
+    assert unreadable_line_record(4, "bad json", "p1") == UnknownRecord(
+        header=RecordHeader(id="line-4", parent_id="p1", timestamp=None),
+        raw="bad json",
+    )
+
+
+def test_unwrap_prompt_returns_the_text_inside_the_tag() -> None:
+    """Context that the harness adds around the prompt is dropped."""
+    text = "<USER_REQUEST>\nfix it\n</USER_REQUEST>\n<META>\ntime\n</META>"
+
+    assert unwrap_prompt(text, "USER_REQUEST").strip() == "fix it"
+    assert unwrap_prompt("plain prompt", "USER_REQUEST") == "plain prompt"
+
+
+def test_iter_sessions_skips_failing_items(tmp_path: Path) -> None:
+    """One item raising a reader error does not prevent later items from listing."""
+    good = tmp_path / "good.jsonl"
+
+    def summarize(item: str) -> Session | None:
+        if item == "bad_type":
+            raise TypeError("unexpected shape")
+        if item == "bad_attr":
+            raise AttributeError("missing method")
+        if item == "skip":
+            return None
+        return Session(path=good, name=item)
+
+    found = list(
+        iter_sessions(["bad_type", "ok1", "skip", "bad_attr", "ok2"], summarize)
+    )
+
+    assert [session.name for session in found] == ["ok1", "ok2"]
+
+
+def test_safe_convert_falls_back_to_unknown_record_on_data_error() -> None:
+    """A conversion data error produces one UnknownRecord carrying the raw payload."""
+    header = RecordHeader(id="line-3", parent_id="line-2")
+
+    def broken() -> UserRecord:
+        raise TypeError("unhashable type: 'list'")
+
+    records = safe_convert(broken, header, {"type": ["bad"]})
+
+    assert records == [UnknownRecord(header=header, raw={"type": ["bad"]})]
+
+
+def test_unreadable_directory_returns_empty_lists(tmp_path: Path) -> None:
+    """An unreadable directory yields empty lists instead of raising PermissionError."""
+    if os.geteuid() == 0:
+        return
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    os.chmod(locked, 0o000)
+    try:
+        assert list_subdirs(locked) == []
+        assert list_files(locked, recursive=False) == []
+    finally:
+        os.chmod(locked, 0o700)
+
+
+def test_iter_head_records_skips_overlong_lines_as_one_record() -> None:
+    """An overlong JSON line yields ``OVERSIZED_LINE`` once and keeps reading."""
+    handle = io.StringIO(
+        '{"big": "' + "a" * 200 + '"}\n{"ok": 1}\n' + "not json " * 40 + '\n{"ok": 2}'
+    )
+
+    records = list(iter_head_records(handle, max_records=4, line_limit=50))
+
+    assert records == [OVERSIZED_LINE, {"ok": 1}, None, {"ok": 2}]

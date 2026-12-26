@@ -1,0 +1,549 @@
+"""Codex harness.
+
+A Codex rollout is a ``.jsonl`` file of envelopes with the keys ``timestamp``,
+``type``, and ``payload``, in the order they happened. Codex compresses a
+finished rollout to a ``.jsonl.zst`` file, and the viewer reads both forms.
+Codex writes many things twice: a ``response_item`` envelope repeats an
+``event_msg`` envelope. The viewer takes message text from ``event_msg`` and
+takes reasoning and tool calls from ``response_item``.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Generator, Iterator, Sequence
+from compression import zstd
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any, TextIO
+
+from sessiontrove.harness import Harness, Host, JsonObject, Source
+from sessiontrove.harnesses._common import (
+    READER_ERRORS,
+    chain_records,
+    format_preview,
+    iter_head_records,
+    iter_json_lines,
+    iter_sessions,
+    list_files,
+    non_empty_str,
+    real_dir,
+    safe_convert,
+    unreadable_line_record,
+)
+from sessiontrove.records import (
+    AssistantRecord,
+    CompactionRecord,
+    CustomRecord,
+    ModelChangeRecord,
+    Part,
+    Record,
+    RecordHeader,
+    Session,
+    TextPart,
+    ThinkingLevelRecord,
+    ThinkingPart,
+    ToolCallPart,
+    ToolResultRecord,
+    Transcript,
+    UnknownPart,
+    UnknownRecord,
+    UserRecord,
+)
+
+# Codex compresses a finished rollout with zstd and keeps the name of the
+# uncompressed file as a prefix.
+_ROLLOUT_PATTERNS = ("*.jsonl", "*.jsonl.zst")
+_ROLLOUT_SUFFIXES = (".jsonl", ".jsonl.zst")
+_OLDER_COPY_RECORD = CustomRecord(
+    header=RecordHeader(id="older-copy"),
+    custom_type="older copy",
+    raw="The newest archived copy of this session is damaged. This is the other copy.",
+)
+_ROLLOUT_DIRS = ("sessions", "archived_sessions")
+_SKIPPED_EVENTS = frozenset(
+    {
+        "token_count",
+        "task_started",
+        "task_complete",
+        "agent_reasoning",
+        "agent_reasoning_delta",
+        "agent_reasoning_section_break",
+        "context_compacted",
+        "thread_settings_applied",
+        "sub_agent_activity",
+        "web_search_end",
+        "patch_apply_end",
+        "mcp_tool_call_end",
+        "image_generation_end",
+    }
+)
+_SKIPPED_ITEMS = frozenset({"message", "ghost_snapshot"})
+_SKIPPED_RECORDS = frozenset(
+    {
+        "world_state",
+        "inter_agent_communication_metadata",
+        "token_usage_record",
+    }
+)
+
+
+class Codex(Harness):
+    """Rollouts, the prompt history, and the thread names of Codex."""
+
+    name = "codex"
+
+    def sources(self, host: Host) -> Sequence[Source]:
+        codex_dir = host.resolve_directory("CODEX_HOME", host.home / ".codex")
+        return (
+            Source(
+                path=codex_dir / "sessions",
+                target=Path("sessions"),
+                patterns=_ROLLOUT_PATTERNS,
+            ),
+            Source(
+                path=codex_dir / "archived_sessions",
+                target=Path("archived_sessions"),
+                patterns=_ROLLOUT_PATTERNS,
+            ),
+            Source(
+                path=codex_dir / "history.jsonl",
+                target=Path("history.jsonl"),
+                is_file=True,
+            ),
+            Source(
+                path=codex_dir / "session_index.jsonl",
+                target=Path("session_index.jsonl"),
+                is_file=True,
+            ),
+        )
+
+    def find_sessions(self, store_dir: Path) -> Iterator[Session]:
+        titles = _read_titles(store_dir / "session_index.jsonl")
+        return iter_sessions(
+            _list_session_groups(store_dir),
+            lambda paths: _summarize_group(paths, titles),
+        )
+
+    def parse(self, session: Session) -> Transcript:
+        try:
+            return self._parse_rollout(session, session.path, [])
+        except OSError:
+            sibling = _find_sibling(session.path)
+            if sibling is None:
+                raise
+            return self._parse_rollout(session, sibling, [_OLDER_COPY_RECORD])
+
+    # Private methods.
+
+    def _parse_rollout(
+        self, session: Session, path: Path, records: list[Record]
+    ) -> Transcript:
+        """Return the transcript in ``path``, after the given first records."""
+        session_id: str | None = None
+        started: str | None = None
+        cwd: str | None = None
+        saw_meta = False
+        tool_names: dict[Any, Any] = {}
+        context = _TurnContext()
+        with _open_rollout(path) as handle:
+            for number, line, record in iter_json_lines(handle):
+                if record is None:
+                    records.append(unreadable_line_record(number, line))
+                    continue
+                if record.get("type") == "session_meta" and not saw_meta:
+                    payload = record.get("payload")
+                    if isinstance(payload, dict):
+                        session_id = non_empty_str(payload.get("id"))
+                        started = non_empty_str(
+                            payload.get("timestamp")
+                        ) or non_empty_str(record.get("timestamp"))
+                        cwd = non_empty_str(payload.get("cwd"))
+                        saw_meta = True
+                        continue
+                header = RecordHeader(
+                    id=f"line-{number}",
+                    timestamp=non_empty_str(record.get("timestamp")),
+                )
+                entries = safe_convert(
+                    lambda r=record, h=header: _convert_record(
+                        r, tool_names, context, h
+                    ),
+                    header,
+                    record,
+                )
+                for offset, item in enumerate(entries):
+                    if len(entries) > 1:
+                        item = replace(
+                            item,
+                            header=replace(item.header, id=f"line-{number}-{offset}"),
+                        )
+                    records.append(item)
+        return Transcript(
+            agent=self.name,
+            records=chain_records(records),
+            session_id=session_id,
+            title=session.title or _title_for_session(session, session_id),
+            started=started,
+            cwd=cwd,
+        )
+
+
+def _list_session_groups(store_dir: Path) -> list[list[Path]]:
+    """Return candidate rollout files grouped per session, preferred copy first.
+
+    Codex compresses a finished rollout, and the archive keeps the plain file
+    that it copied before. Within each pair, the file modified last comes
+    first, and the compressed one comes first when both have the same time.
+    """
+    groups: dict[Path, list[Path]] = {}
+    for rollout_dir in _ROLLOUT_DIRS:
+        directory = real_dir(store_dir, rollout_dir)
+        for path in list_files(directory, suffixes=_ROLLOUT_SUFFIXES):
+            plain = path.with_name(path.name.removesuffix(".zst"))
+            groups.setdefault(plain, []).append(path)
+    return [
+        sorted(
+            paths,
+            key=lambda path: (_read_mtime_ns(path), path.name.endswith(".zst")),
+            reverse=True,
+        )
+        for paths in groups.values()
+    ]
+
+
+def _find_sibling(path: Path) -> Path | None:
+    """Return the other copy of a rollout, plain or compressed, if it is a file."""
+    plain_name = path.name.removesuffix(".zst")
+    name = plain_name if plain_name != path.name else f"{plain_name}.zst"
+    sibling = path.with_name(name)
+    return sibling if sibling.is_file() and not sibling.is_symlink() else None
+
+
+def _summarize_group(paths: Sequence[Path], titles: dict[str, str]) -> Session | None:
+    """Return the session row of the first readable rollout in ``paths``."""
+    for path in paths:
+        try:
+            return _summarize(path, titles)
+        except READER_ERRORS:
+            continue
+    return None
+
+
+def _read_mtime_ns(path: Path) -> int:
+    """Return the modification time of ``path``, or 0 when it cannot be read."""
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+@contextmanager
+def _open_rollout(path: Path) -> Generator[TextIO]:
+    """Open a plain or compressed rollout as text, one decompressed line at a time.
+
+    Raises:
+      OSError: The file cannot be read, or its compressed data is damaged.
+    """
+    try:
+        if path.name.endswith(".zst"):
+            with zstd.open(path, "rt", encoding="utf-8", errors="replace") as handle:
+                yield handle
+        else:
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                yield handle
+    except (EOFError, zstd.ZstdError) as error:
+        raise OSError(f"cannot decompress {path}: {error}") from error
+
+
+def _summarize(path: Path, titles: dict[str, str]) -> Session | None:
+    """Return the session row of one rollout, or None for a subagent rollout.
+
+    Raises:
+      ValueError: The file does not start with a rollout header.
+    """
+    with _open_rollout(path) as handle:
+        header = next(iter_head_records(handle, 1), None)
+        if header is None:
+            raise ValueError(f"{path} has no rollout header")
+        if isinstance(header, dict):
+            payload = header.get("payload")
+            if header.get("type") != "session_meta" or not isinstance(payload, dict):
+                raise ValueError(f"{path} has no rollout header")
+            if isinstance(payload.get("source"), dict):
+                return None
+        else:
+            header = {}
+            payload = {}
+        preview = _read_preview(handle)
+    session_id = non_empty_str(payload.get("id"))
+    return Session(
+        path=path,
+        name=path.name.removesuffix(".zst").removesuffix(".jsonl"),
+        session_id=session_id,
+        title=titles.get(session_id) if session_id else None,
+        cwd=non_empty_str(payload.get("cwd")),
+        started=non_empty_str(payload.get("timestamp"))
+        or non_empty_str(header.get("timestamp")),
+        preview=preview,
+    )
+
+
+def _read_preview(handle: TextIO) -> str:
+    """Return the first user message that the user typed, or ``""``."""
+    for record in iter_head_records(handle):
+        if not isinstance(record, dict) or record.get("type") != "event_msg":
+            continue
+        payload = record.get("payload")
+        preview = format_preview(_read_user_text(payload))
+        if preview and not preview.startswith("<"):
+            return preview
+    return ""
+
+
+def _read_user_text(payload: Any) -> str:
+    """Return the text of a user message event in either format, or ``""``."""
+    if not isinstance(payload, dict):
+        return ""
+    if payload.get("type") == "user_message":
+        return str(payload.get("message") or "")
+    item = payload.get("item")
+    if payload.get("type") != "item_completed" or not isinstance(item, dict):
+        return ""
+    if item.get("type") != "UserMessage":
+        return ""
+    parts = [_convert_part(part) for part in item.get("content") or []]
+    return " ".join(part.text or "" for part in parts if isinstance(part, TextPart))
+
+
+def _title_for_session(session: Session, session_id: str | None) -> str | None:
+    """Look up the thread name of ``session_id`` in the enclosing store index."""
+    if not session_id:
+        return None
+    for ancestor in session.path.parents:
+        if ancestor.name in _ROLLOUT_DIRS:
+            return _read_titles(ancestor.parent / "session_index.jsonl").get(session_id)
+    return None
+
+
+def _read_titles(path: Path) -> dict[str, str]:
+    """Return the thread name of each session id in ``session_index.jsonl``."""
+    titles: dict[str, str] = {}
+    if path.is_symlink() or not path.is_file():
+        return titles
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            for _, _, record in iter_json_lines(handle):
+                if not record:
+                    continue
+                session_id = non_empty_str(record.get("id"))
+                thread_name = non_empty_str(record.get("thread_name"))
+                if session_id and thread_name:
+                    titles[session_id] = thread_name
+    except OSError:
+        pass
+    return titles
+
+
+@dataclass(slots=True)
+class _TurnContext:
+    """Active model and reasoning effort tracked across Codex turn contexts."""
+
+    model: str | None = None
+    effort: str | None = None
+
+
+def _convert_record(
+    record: JsonObject,
+    tool_names: dict[Any, Any],
+    context: _TurnContext,
+    header: RecordHeader,
+) -> list[Record]:
+    """Return the viewer records for one envelope, which may be none.
+
+    Args:
+      record: Envelope read from the rollout.
+      tool_names: Tool name by call id. Tool calls add to it, and tool outputs
+        read from it.
+      context: Current ``model`` and ``effort``. A ``turn_context`` envelope
+        updates it.
+      header: Identity, parent link, and timestamp for the record.
+    """
+    kind = record.get("type")
+    payload = record.get("payload")
+    payload = payload if isinstance(payload, dict) else {}
+    if kind == "event_msg":
+        return _convert_event(payload, context, header)
+    if kind == "response_item":
+        return _convert_item(payload, tool_names, context, header)
+    if kind == "turn_context":
+        return _convert_turn_context(payload, context, header)
+    if kind == "compacted":
+        return [CompactionRecord(header=header, summary=payload.get("message"))]
+    if kind in _SKIPPED_RECORDS:
+        return []
+    return [UnknownRecord(header=header, raw=record)]
+
+
+def _convert_event(
+    payload: JsonObject, context: _TurnContext, header: RecordHeader
+) -> list[Record]:
+    """Return the viewer records for the payload of an ``event_msg`` envelope."""
+    kind = payload.get("type")
+    if kind == "user_message":
+        return [
+            UserRecord(header=header, parts=(TextPart(text=payload.get("message")),))
+        ]
+    if kind == "agent_message":
+        return [
+            AssistantRecord(
+                header=header,
+                model=context.model,
+                parts=(TextPart(text=payload.get("message")),),
+            )
+        ]
+    if kind == "item_completed":
+        return _convert_completed_item(payload.get("item"), context, header)
+    if kind in _SKIPPED_EVENTS:
+        return []
+    return [CustomRecord(header=header, custom_type=kind, raw=payload)]
+
+
+def _convert_completed_item(
+    item: Any, context: _TurnContext, header: RecordHeader
+) -> list[Record]:
+    """Return the viewer records for the item of an ``item_completed`` event.
+
+    Codex versions since October 2025 write user and agent messages as items
+    and no longer write ``user_message`` and ``agent_message`` events. Every
+    other item repeats a ``response_item`` envelope and is skipped.
+    """
+    if not isinstance(item, dict):
+        return []
+    parts = tuple(_convert_part(part) for part in item.get("content") or [])
+    if item.get("type") == "UserMessage":
+        return [UserRecord(header=header, parts=parts)]
+    if item.get("type") == "AgentMessage":
+        return [AssistantRecord(header=header, model=context.model, parts=parts)]
+    return []
+
+
+def _convert_item(
+    payload: JsonObject,
+    tool_names: dict[Any, Any],
+    context: _TurnContext,
+    header: RecordHeader,
+) -> list[Record]:
+    """Return the viewer records for the payload of a ``response_item`` envelope."""
+    kind = payload.get("type")
+    model = context.model
+    if kind == "reasoning":
+        summary = payload.get("summary")
+        parts = tuple(
+            ThinkingPart(text=part.get("text"))
+            for part in (summary if isinstance(summary, list) else [])
+            if isinstance(part, dict) and part.get("text")
+        )
+        return (
+            [AssistantRecord(header=header, model=model, parts=parts)] if parts else []
+        )
+    if kind in ("function_call", "custom_tool_call"):
+        _remember_tool(tool_names, payload.get("call_id"), payload.get("name"))
+        call = ToolCallPart(
+            name=payload.get("name"),
+            arguments=payload.get("arguments") or payload.get("input"),
+        )
+        return [AssistantRecord(header=header, model=model, parts=(call,))]
+    if kind in ("function_call_output", "custom_tool_call_output"):
+        text, is_error = _unwrap_output(payload.get("output"))
+        return [
+            ToolResultRecord(
+                header=header,
+                tool_name=_lookup_tool(tool_names, payload.get("call_id")),
+                is_error=is_error,
+                parts=(TextPart(text=text),),
+            )
+        ]
+    if kind == "web_search_call":
+        call = ToolCallPart(name="web_search", arguments=payload.get("action"))
+        return [AssistantRecord(header=header, model=model, parts=(call,))]
+    if kind == "tool_search_call":
+        _remember_tool(tool_names, payload.get("call_id"), "tool_search")
+        call = ToolCallPart(name="tool_search", arguments=payload.get("arguments"))
+        return [AssistantRecord(header=header, model=model, parts=(call,))]
+    if kind == "tool_search_output":
+        text = json.dumps(payload.get("tools"), indent=2)
+        return [
+            ToolResultRecord(
+                header=header,
+                tool_name=_lookup_tool(tool_names, payload.get("call_id")),
+                is_error=False,
+                parts=(TextPart(text=text),),
+            )
+        ]
+    if kind == "agent_message":
+        return [
+            CustomRecord(header=header, custom_type="inter-agent message", raw=payload)
+        ]
+    if kind in _SKIPPED_ITEMS:
+        return []
+    return [UnknownRecord(header=header, raw=payload)]
+
+
+def _remember_tool(tool_names: dict[Any, Any], raw_id: Any, name: Any) -> None:
+    """Record ``name`` under ``raw_id`` when ``raw_id`` is a non-empty string."""
+    call_id = non_empty_str(raw_id)
+    if call_id is not None:
+        tool_names[call_id] = name
+
+
+def _lookup_tool(tool_names: dict[Any, Any], raw_id: Any) -> str | None:
+    """Return the tool name recorded for ``raw_id``, or None."""
+    call_id = non_empty_str(raw_id)
+    return non_empty_str(tool_names.get(call_id)) if call_id is not None else None
+
+
+def _unwrap_output(output: Any) -> tuple[str, bool]:
+    """Return the text of a tool output and whether the tool failed.
+
+    The output may be a JSON object with the text under ``output`` and the exit
+    code under ``metadata``.
+    """
+    if not isinstance(output, str):
+        return json.dumps(output, indent=2), False
+    try:
+        parsed = json.loads(output)
+    except json.JSONDecodeError:
+        return output, False
+    if isinstance(parsed, dict) and "output" in parsed:
+        metadata = parsed.get("metadata")
+        exit_code = metadata.get("exit_code") if isinstance(metadata, dict) else 0
+        return str(parsed.get("output") or ""), bool(exit_code)
+    return output, False
+
+
+def _convert_turn_context(
+    payload: JsonObject, context: _TurnContext, header: RecordHeader
+) -> list[Record]:
+    """Return a record for each of model and effort that this turn changes."""
+    entries: list[Record] = []
+    model = payload.get("model")
+    effort = payload.get("effort")
+    if model and model != context.model:
+        entries.append(ModelChangeRecord(header=header, provider="codex", model=model))
+        context.model = model
+    if effort and effort != context.effort:
+        entries.append(ThinkingLevelRecord(header=header, level=effort))
+        context.effort = effort
+    return entries
+
+
+def _convert_part(part: Any) -> Part:
+    """Return the viewer part for one content part of a message item."""
+    if isinstance(part, dict) and part.get("type") in ("text", "Text"):
+        return TextPart(text=part.get("text"))
+    return UnknownPart(raw=part)
+
+
+HARNESS = Codex()

@@ -1,0 +1,104 @@
+"""Tests for archive scanning in :mod:`sessiontrove.scan`."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Sequence
+from pathlib import Path
+
+import pytest
+
+from sessiontrove.harness import Harness, Host, Source
+from sessiontrove.records import Session, Transcript
+from sessiontrove.scan import list_machine_dirs, scan_archive
+
+
+class _NotesHarness(Harness):
+    """Minimal reader used to test archive scanning."""
+
+    name = "notes"
+
+    def sources(self, host: Host) -> Sequence[Source]:
+        return ()
+
+    def find_sessions(self, store_dir: Path) -> Iterator[Session]:
+        for path in sorted(store_dir.glob("*.txt")):
+            yield Session(path=path, name=path.stem)
+
+    def parse(self, session: Session) -> Transcript:
+        return Transcript(agent=self.name)
+
+
+def test_list_machine_dirs_starts_with_the_root(tmp_path: Path) -> None:
+    """The root comes first without a machine name, then real non-hidden dirs."""
+    (tmp_path / "mac").mkdir()
+    (tmp_path / "linux").mkdir()
+    (tmp_path / ".previous").mkdir()
+    (tmp_path / "notes.txt").write_text("not a machine", encoding="utf-8")
+    (tmp_path / "link").symlink_to(tmp_path / "mac", target_is_directory=True)
+
+    assert list_machine_dirs(tmp_path) == [
+        ("", tmp_path),
+        ("linux", tmp_path / "linux"),
+        ("mac", tmp_path / "mac"),
+    ]
+
+
+def test_scan_archive_skips_hidden_dirs_and_symlinks_and_sets_metadata(
+    tmp_path: Path,
+) -> None:
+    """Archive scan handles machines, ignores .previous and symlinks, sets ids."""
+    root = tmp_path / "archive"
+    (root / "mac/notes").mkdir(parents=True)
+    (root / "mac/notes/a.txt").write_text("hi", encoding="utf-8")
+    (root / ".previous/notes").mkdir(parents=True)
+    (root / ".previous/notes/old.txt").write_text("old", encoding="utf-8")
+    (root / "linux/notes").mkdir(parents=True)
+    (root / "linux/notes/b.txt").write_text("hi", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "c.txt").write_text("secret", encoding="utf-8")
+    (root / "mac/linked").symlink_to(outside, target_is_directory=True)
+
+    found = scan_archive(root, (_NotesHarness(),))
+
+    assert [(s.id, s.agent, s.machine) for s in found] == [
+        ("linux/notes/b.txt", "notes", "linux"),
+        ("mac/notes/a.txt", "notes", "mac"),
+    ]
+
+
+def test_scan_archive_isolates_a_failing_harness(tmp_path: Path) -> None:
+    """A harness that raises while listing does not hide other harnesses."""
+
+    class _BrokenHarness(Harness):
+        name = "broken"
+
+        def sources(self, host: Host) -> Sequence[Source]:
+            return ()
+
+        def find_sessions(self, store_dir: Path) -> Iterator[Session]:
+            raise RuntimeError("boom")
+
+    root = tmp_path / "archive"
+    (root / "mac/broken").mkdir(parents=True)
+    (root / "mac/notes").mkdir(parents=True)
+    (root / "mac/notes/a.txt").write_text("hi", encoding="utf-8")
+
+    with pytest.warns(UserWarning, match="cannot list the sessions of broken"):
+        found = scan_archive(root, (_BrokenHarness(), _NotesHarness()))
+
+    assert [session.id for session in found] == ["mac/notes/a.txt"]
+
+
+def test_scan_archive_skips_symlinked_session_files(tmp_path: Path) -> None:
+    """``scan_archive()`` filters out symlinked session files for every harness."""
+    root = tmp_path / "archive"
+    (root / "mac/notes").mkdir(parents=True)
+    (root / "mac/notes/real.txt").write_text("hi", encoding="utf-8")
+    outside = tmp_path / "secret.txt"
+    outside.write_text("secret", encoding="utf-8")
+    (root / "mac/notes/link.txt").symlink_to(outside)
+
+    found = scan_archive(root, (_NotesHarness(),))
+
+    assert [session.id for session in found] == ["mac/notes/real.txt"]

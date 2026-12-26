@@ -8,17 +8,37 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  ruff:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ["3.11", "3.14"]
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.0.1
         with:
           enable-cache: false
-      - run: uv run --python ${{ matrix.python-version }} ruff check .
-      - run: uv run --python ${{ matrix.python-version }} ruff format --check .
+      - run: uv run ruff check --diff .
+      - run: uv run ruff format --diff .
+
+  type:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.0.1
+        with:
+          enable-cache: false
+      - run: uv run ty check
+      - run: uv run pyright
+
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python-version: ["3.14"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.0.1
+        with:
+          enable-cache: false
       - run: uv run --python ${{ matrix.python-version }} pytest
       - run: uv run --python ${{ matrix.python-version }} sessiontrove --help
+      - run: uv tool run --from . sessiontrove --help
