@@ -10,10 +10,17 @@ is shown.
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from sessiontrove.harness import Harness, Host, JsonObject, Source
+from sessiontrove.harnesses._blocks import (
+    convert_content_block,
+    convert_user_blocks,
+    list_content_blocks,
+    record_tool_names,
+)
 from sessiontrove.harnesses._common import (
     follow_redirects,
     format_preview,
@@ -28,19 +35,11 @@ from sessiontrove.records import (
     AssistantRecord,
     CompactionRecord,
     CustomRecord,
-    ImagePart,
-    Part,
     Record,
     RecordHeader,
     Session,
-    TextPart,
-    ThinkingPart,
-    ToolCallPart,
-    ToolResultRecord,
     Transcript,
-    UnknownPart,
     UnknownRecord,
-    UserRecord,
 )
 
 _SUMMARY_LINES = 300
@@ -213,7 +212,13 @@ class _Transcript:
             parent_id=parent if "parentUuid" in record else self._last_id,
             timestamp=record.get("timestamp"),
         )
-        self._append(_convert_record(record, self._tool_names, header))
+        parent_id = header.parent_id
+        for entry in _convert_record(record, self._tool_names, header):
+            linked = replace(entry, header=replace(entry.header, parent_id=parent_id))
+            self._append(linked)
+            parent_id = linked.header.id
+        if parent_id != header.id and record.get("uuid"):
+            self._redirects[str(record["uuid"])] = parent_id
 
     # Private methods.
 
@@ -233,15 +238,8 @@ def _is_skipped(record: JsonObject) -> bool:
 
 def _convert_record(
     record: JsonObject, tool_names: dict[Any, Any], header: RecordHeader
-) -> Record:
-    """Return the typed record for one transcript line.
-
-    Args:
-      record: Transcript record.
-      tool_names: Tool name by tool call id. Assistant records add to it, and
-        tool results read from it.
-      header: Identity, parent link, and timestamp for the record.
-    """
+) -> list[Record]:
+    """Return the typed records for one transcript line."""
     kind = record.get("type")
     if kind in ("user", "assistant"):
         return _convert_message(record, tool_names, header)
@@ -249,88 +247,39 @@ def _convert_record(
         if record.get("subtype") == "compact_boundary":
             compact = record.get("compactMetadata")
             tokens = compact.get("preTokens") if isinstance(compact, dict) else None
-            return CompactionRecord(
-                header=header, summary=record.get("content"), tokens_before=tokens
+            return [
+                CompactionRecord(
+                    header=header, summary=record.get("content"), tokens_before=tokens
+                )
+            ]
+        return [
+            CustomRecord(
+                header=header,
+                custom_type=record.get("subtype") or "system",
+                raw=record.get("content"),
             )
-        return CustomRecord(
-            header=header,
-            custom_type=record.get("subtype") or "system",
-            raw=record.get("content"),
-        )
-    return UnknownRecord(header=header, raw=record)
+        ]
+    return [UnknownRecord(header=header, raw=record)]
 
 
 def _convert_message(
     record: JsonObject, tool_names: dict[Any, Any], header: RecordHeader
-) -> Record:
-    """Return a user, assistant, or tool result record for a message record."""
+) -> list[Record]:
+    """Return user, assistant, or tool result records for a message record."""
     message = record.get("message")
     if not isinstance(message, dict):
-        return UnknownRecord(header=header, raw=record)
-    content = message.get("content")
-    blocks = content if isinstance(content, list) else []
-    if isinstance(content, str):
-        blocks = [{"type": "text", "text": content}]
+        return [UnknownRecord(header=header, raw=record)]
+    blocks = list_content_blocks(message.get("content"))
     if record.get("type") == "assistant":
-        for block in blocks:
-            if isinstance(block, dict) and block.get("type") == "tool_use":
-                tool_names[block.get("id")] = block.get("name")
-        return AssistantRecord(
-            header=header,
-            model=message.get("model"),
-            parts=tuple(_convert_part(block) for block in blocks),
-        )
-    results = [
-        block
-        for block in blocks
-        if isinstance(block, dict) and block.get("type") == "tool_result"
-    ]
-    if not results:
-        return UserRecord(
-            header=header, parts=tuple(_convert_part(block) for block in blocks)
-        )
-    parts: list[Part] = []
-    for block in blocks:
-        if block in results:
-            parts += _convert_result(block)
-        else:
-            parts.append(_convert_part(block))
-    return ToolResultRecord(
-        header=header,
-        tool_name=tool_names.get(results[0].get("tool_use_id")),
-        is_error=any(block.get("is_error") for block in results),
-        parts=tuple(parts),
-    )
-
-
-def _convert_result(block: JsonObject) -> list[Part]:
-    """Return the viewer parts for the content of one ``tool_result`` block."""
-    content = block.get("content")
-    if isinstance(content, str):
-        return [TextPart(text=content)]
-    if isinstance(content, list):
-        return [_convert_part(inner) for inner in content]
-    return []
-
-
-def _convert_part(block: Any) -> Part:
-    """Return the viewer part for one content block of a message."""
-    if not isinstance(block, dict):
-        return UnknownPart(raw=block)
-    kind = block.get("type")
-    if kind == "text":
-        return TextPart(text=block.get("text"))
-    if kind == "thinking":
-        return ThinkingPart(text=block.get("thinking"))
-    if kind == "tool_use":
-        return ToolCallPart(name=block.get("name"), arguments=block.get("input"))
-    if kind == "image":
-        source = block.get("source")
-        if isinstance(source, dict) and source.get("type") == "base64":
-            return ImagePart(
-                mime_type=source.get("media_type"), data=source.get("data")
+        record_tool_names(blocks, tool_names)
+        return [
+            AssistantRecord(
+                header=header,
+                model=message.get("model"),
+                parts=tuple(convert_content_block(block) for block in blocks),
             )
-    return UnknownPart(raw=block)
+        ]
+    return convert_user_blocks(blocks, tool_names, header)
 
 
 HARNESS = ClaudeCode()

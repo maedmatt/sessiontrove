@@ -22,6 +22,7 @@ from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._common import (
     LINE_LIMIT,
     PREVIEW_RECORDS,
+    chain_records,
     format_preview,
     iter_json_lines,
     list_files,
@@ -119,13 +120,10 @@ class Codex(Harness):
         records: list[Record] = []
         tool_names: dict[Any, Any] = {}
         context = _TurnContext()
-        last_id: str | None = None
         with _open_rollout(session.path) as handle:
             for number, line, record in iter_json_lines(handle):
                 if record is None:
-                    entry = unreadable_line_record(number, line, last_id)
-                    records.append(entry)
-                    last_id = entry.header.id
+                    records.append(unreadable_line_record(number, line))
                     continue
                 if record.get("type") == "session_meta" and not saw_meta:
                     payload = record.get("payload") or {}
@@ -135,26 +133,19 @@ class Codex(Harness):
                     saw_meta = True
                     continue
                 header = RecordHeader(
-                    id=f"line-{number}",
-                    parent_id=last_id,
-                    timestamp=record.get("timestamp"),
+                    id=f"line-{number}", timestamp=record.get("timestamp")
                 )
                 entries = _convert_record(record, tool_names, context, header)
                 for offset, item in enumerate(entries):
                     if len(entries) > 1:
                         item = replace(
                             item,
-                            header=replace(
-                                item.header,
-                                id=f"line-{number}-{offset}",
-                                parent_id=last_id,
-                            ),
+                            header=replace(item.header, id=f"line-{number}-{offset}"),
                         )
                     records.append(item)
-                    last_id = item.header.id
         return Transcript(
             agent=self.name,
-            records=tuple(records),
+            records=chain_records(records),
             session_id=session_id,
             started=started,
             cwd=cwd,

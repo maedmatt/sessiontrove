@@ -1,0 +1,91 @@
+"""Tests for shared content-block converters in ``harnesses._blocks``."""
+
+from __future__ import annotations
+
+from sessiontrove.harnesses._blocks import (
+    convert_content_block,
+    convert_user_blocks,
+    list_content_blocks,
+    record_tool_names,
+)
+from sessiontrove.records import (
+    ImagePart,
+    RecordHeader,
+    TextPart,
+    ThinkingPart,
+    ToolCallPart,
+    ToolResultRecord,
+    UnknownPart,
+    UserRecord,
+)
+
+
+def test_list_content_blocks_and_convert_content_block() -> None:
+    """Strings become one text block and shared block types convert to typed parts."""
+    assert list_content_blocks("hello") == [{"type": "text", "text": "hello"}]
+    assert list_content_blocks(None) == []
+
+    blocks = [
+        {"type": "text", "text": "hi"},
+        {"type": "thinking", "thinking": "plan"},
+        {"type": "tool_use", "id": "c1", "name": "Bash", "input": {"cmd": "ls"}},
+        {
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": "aGk="},
+        },
+        {
+            "type": "image",
+            "source": {"type": "base64", "mediaType": "image/jpeg", "data": "b2s="},
+        },
+        {"type": "other", "x": 1},
+        "raw-item",
+    ]
+    tool_names: dict[object, object] = {}
+    record_tool_names(blocks, tool_names)
+
+    assert tool_names == {"c1": "Bash"}
+    assert [convert_content_block(block) for block in blocks] == [
+        TextPart(text="hi"),
+        ThinkingPart(text="plan"),
+        ToolCallPart(name="Bash", arguments={"cmd": "ls"}),
+        ImagePart(mime_type="image/png", data="aGk="),
+        ImagePart(mime_type="image/jpeg", data="b2s="),
+        UnknownPart(raw={"type": "other", "x": 1}),
+        UnknownPart(raw="raw-item"),
+    ]
+
+
+def test_convert_user_blocks_emits_one_record_per_tool_result() -> None:
+    """Each ``tool_result`` block becomes its own record, with trailing text kept."""
+    tool_names = {"c1": "Bash", "c2": "Read"}
+    blocks = [
+        {"type": "tool_result", "tool_use_id": "c1", "is_error": False, "content": "a"},
+        {
+            "type": "tool_result",
+            "tool_use_id": "c2",
+            "is_error": True,
+            "content": [{"type": "text", "text": "missing"}],
+        },
+        {"type": "text", "text": "follow up"},
+    ]
+
+    records = convert_user_blocks(blocks, tool_names, RecordHeader(id="u1"))
+
+    assert records == [
+        ToolResultRecord(
+            header=RecordHeader(id="u1-0"),
+            tool_name="Bash",
+            is_error=False,
+            parts=(TextPart(text="a"),),
+        ),
+        ToolResultRecord(
+            header=RecordHeader(id="u1-1"),
+            tool_name="Read",
+            is_error=True,
+            parts=(TextPart(text="missing"),),
+        ),
+        UserRecord(
+            header=RecordHeader(id="u1-text"),
+            parts=(TextPart(text="follow up"),),
+        ),
+    ]

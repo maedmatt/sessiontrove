@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from sessiontrove.harness import JsonObject
+from sessiontrove.harnesses._blocks import list_content_blocks
 from sessiontrove.harnesses._common import (
     LINE_LIMIT,
     PREVIEW_RECORDS,
@@ -156,7 +157,7 @@ def _read_preview(handle: TextIO) -> str | None:
             continue
         texts = [
             part["text"]
-            for part in _list_parts(message.get("content"))
+            for part in list_content_blocks(message.get("content"))
             if isinstance(part, dict) and isinstance(part.get("text"), str)
         ]
         preview = format_preview(" ".join(filter(None, texts)))
@@ -237,7 +238,9 @@ def _convert_message(record: JsonObject, header: RecordHeader) -> Record:
     if not isinstance(message, dict):
         return UnknownRecord(header=header, raw=record)
     role = message.get("role")
-    parts = tuple(_convert_part(part) for part in _list_parts(message.get("content")))
+    parts = tuple(
+        _convert_part(part) for part in list_content_blocks(message.get("content"))
+    )
     if role == "user":
         return UserRecord(header=header, parts=parts)
     if role == "assistant":
@@ -265,15 +268,6 @@ def _read_cost(message: JsonObject) -> float | None:
     if isinstance(total, (int, float)) and not isinstance(total, bool):
         return total
     return None
-
-
-def _list_parts(content: Any) -> list[Any]:
-    """Return message content as a list of parts. A string becomes one text part."""
-    if isinstance(content, list):
-        return content
-    if isinstance(content, str):
-        return [{"type": "text", "text": content}]
-    return []
 
 
 def _convert_part(part: Any) -> Part:

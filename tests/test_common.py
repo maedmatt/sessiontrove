@@ -2,24 +2,68 @@
 
 from __future__ import annotations
 
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from sessiontrove.harnesses._common import (
     PREVIEW_CHARS,
+    chain_records,
+    file_uri_to_path,
     follow_redirects,
     format_preview,
     list_files,
     list_subdirs,
+    non_empty_str,
+    open_sqlite_readonly,
     real_dir,
+    timestamp_from_ms,
     unreadable_line_record,
 )
-from sessiontrove.records import RecordHeader, UnknownRecord
+from sessiontrove.records import RecordHeader, TextPart, UnknownRecord, UserRecord
 
 
 def test_format_preview_collapses_whitespace_and_truncates() -> None:
     """Whitespace becomes single spaces and long text is trimmed to the limit."""
     assert format_preview("  hello \n\t world  ") == "hello world"
     assert len(format_preview("a" * 300)) == PREVIEW_CHARS
+
+
+def test_non_empty_str_and_timestamp_and_file_uri() -> None:
+    """Shared string, epoch-millisecond, and ``file://`` helpers normalize inputs."""
+    assert non_empty_str("ok") == "ok"
+    assert non_empty_str("") is None
+    assert non_empty_str(123) is None
+
+    assert timestamp_from_ms(1_765_000_000_000) == "2025-12-06T05:46:40+00:00"
+    assert timestamp_from_ms("2026-01-12T00:38:00Z") == "2026-01-12T00:38:00Z"
+    assert timestamp_from_ms(True) is None
+    assert timestamp_from_ms("") is None
+
+    assert file_uri_to_path("file:///Users/dev/my%20repo") == "/Users/dev/my repo"
+    assert file_uri_to_path("/work/proj") == "/work/proj"
+    assert file_uri_to_path("") is None
+
+
+def test_open_sqlite_readonly_leaves_no_wal_sidecars(tmp_path: Path) -> None:
+    """Opening a WAL database read-only and immutable creates no sidecar files."""
+    db_path = tmp_path / "test.db"
+    with closing(sqlite3.connect(db_path)) as connection:
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("CREATE TABLE items (name TEXT)")
+        connection.execute("INSERT INTO items VALUES ('ok')")
+        connection.commit()
+    for suffix in ("-wal", "-shm"):
+        sidecar = db_path.with_name(db_path.name + suffix)
+        if sidecar.exists():
+            sidecar.unlink()
+
+    with open_sqlite_readonly(db_path) as connection:
+        rows = connection.execute("SELECT name FROM items").fetchall()
+
+    assert rows == [("ok",)]
+    assert not db_path.with_name("test.db-wal").exists()
+    assert not db_path.with_name("test.db-shm").exists()
 
 
 def test_list_files_and_subdirs_skip_hidden_directories_and_symlinks(
@@ -49,6 +93,19 @@ def test_list_files_and_subdirs_skip_hidden_directories_and_symlinks(
     assert real_dir(tmp_path, ".previous") is None
     assert real_dir(tmp_path, "visible", "link") is None
     assert real_dir(tmp_path, "visible", "sub") == tmp_path / "visible/sub"
+
+
+def test_chain_records_links_records_linearly() -> None:
+    """Chained records point each record to the immediately preceding record id."""
+    records = [
+        UserRecord(header=RecordHeader(id="r1"), parts=(TextPart(text="a"),)),
+        UserRecord(header=RecordHeader(id="r2"), parts=(TextPart(text="b"),)),
+        UserRecord(header=RecordHeader(id="r3"), parts=(TextPart(text="c"),)),
+    ]
+
+    chained = chain_records(records)
+
+    assert [record.header.parent_id for record in chained] == [None, "r1", "r2"]
 
 
 def test_follow_redirects_walks_chains_and_stops_on_cycles() -> None:

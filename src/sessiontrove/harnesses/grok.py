@@ -13,27 +13,34 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from sessiontrove.harness import Harness, Host, JsonObject, Source
+from sessiontrove.harnesses._blocks import (
+    convert_content_block,
+    convert_user_blocks,
+    list_content_blocks,
+    record_tool_names,
+)
 from sessiontrove.harnesses._common import (
     LINE_LIMIT,
     PREVIEW_RECORDS,
     TEMPORARY_PATTERNS,
+    chain_records,
     format_preview,
     iter_json_lines,
     list_subdirs,
+    non_empty_str,
     parse_json_line,
     read_json_file,
     real_dir,
+    timestamp_from_ms,
     unreadable_line_record,
 )
 from sessiontrove.records import (
     AssistantRecord,
     CustomRecord,
-    ImagePart,
     Part,
     Record,
     RecordHeader,
@@ -45,7 +52,6 @@ from sessiontrove.records import (
     Transcript,
     UnknownPart,
     UnknownRecord,
-    UserRecord,
 )
 
 # Exclude lock and temporary files plus the rebuildable search index database.
@@ -120,23 +126,21 @@ class Grok(Harness):
         meta = _meta_for_session(session)
         records: list[Record] = []
         tool_names: dict[Any, Any] = {}
-        last_id: str | None = None
         with open(session.path, encoding="utf-8", errors="replace") as handle:
             for number, line, record in iter_json_lines(handle):
                 if record is None:
-                    entry: Record = unreadable_line_record(number, line, last_id)
+                    records.append(unreadable_line_record(number, line))
                 else:
                     header = RecordHeader(
                         id=f"line-{number}",
-                        parent_id=last_id,
-                        timestamp=_as_str(record.get("timestamp")),
+                        timestamp=non_empty_str(record.get("timestamp")),
                     )
-                    entry = _convert_record(record, tool_names, meta.model, header)
-                records.append(entry)
-                last_id = entry.header.id
+                    records.extend(
+                        _convert_record(record, tool_names, meta.model, header)
+                    )
         return Transcript(
             agent=self.name,
-            records=tuple(records),
+            records=chain_records(records),
             session_id=meta.session_id
             or session.session_id
             or session.path.parent.name,
@@ -264,9 +268,9 @@ def _read_agent_host_meta(store_dir: Path, session_id: str) -> _SessionMeta:
             (item for item in workspaces if isinstance(item, str) and item), None
         )
     return _SessionMeta(
-        session_id=_as_str(data.get("sessionId")),
-        title=_as_str(data.get("title")),
-        started=_ms_to_iso(data.get("createdAtMs")),
+        session_id=non_empty_str(data.get("sessionId")),
+        title=non_empty_str(data.get("title")),
+        started=timestamp_from_ms(data.get("createdAtMs")),
         cwd=cwd,
     )
 
@@ -279,11 +283,11 @@ def _read_legacy_meta(path: Path) -> _SessionMeta:
     info = data.get("info")
     info_dict = info if isinstance(info, dict) else {}
     return _SessionMeta(
-        session_id=_as_str(info_dict.get("id")),
-        title=_as_str(data.get("session_summary")),
-        started=_as_str(data.get("created_at")),
-        cwd=_as_str(info_dict.get("cwd")),
-        model=_as_str(data.get("current_model_id")),
+        session_id=non_empty_str(info_dict.get("id")),
+        title=non_empty_str(data.get("session_summary")),
+        started=non_empty_str(data.get("created_at")),
+        cwd=non_empty_str(info_dict.get("cwd")),
+        model=non_empty_str(data.get("current_model_id")),
     )
 
 
@@ -302,8 +306,8 @@ def _convert_record(
     tool_names: dict[Any, Any],
     default_model: str | None,
     header: RecordHeader,
-) -> Record:
-    """Return the typed record for one Grok transcript line."""
+) -> list[Record]:
+    """Return the typed records for one Grok transcript line."""
     message = record.get("message")
     if "role" in record and isinstance(message, dict):
         return _convert_message(
@@ -311,20 +315,22 @@ def _convert_record(
         )
     kind = record.get("type")
     if kind == "system":
-        return CustomRecord(
-            header=header, custom_type="system", raw=record.get("content")
-        )
+        return [
+            CustomRecord(header=header, custom_type="system", raw=record.get("content"))
+        ]
     if kind == "user" and record.get("synthetic_reason"):
-        return CustomRecord(
-            header=header,
-            custom_type=str(record["synthetic_reason"]),
-            raw=record.get("content"),
-        )
+        return [
+            CustomRecord(
+                header=header,
+                custom_type=str(record["synthetic_reason"]),
+                raw=record.get("content"),
+            )
+        ]
     if kind in ("user", "assistant"):
         return _convert_message(kind, record, tool_names, default_model, header, record)
     if kind in ("tool", "tool_result"):
-        return _convert_tool_result_record(record, tool_names, header)
-    return UnknownRecord(header=header, raw=record)
+        return [_convert_tool_result_record(record, tool_names, header)]
+    return [UnknownRecord(header=header, raw=record)]
 
 
 def _convert_message(
@@ -334,19 +340,21 @@ def _convert_message(
     default_model: str | None,
     header: RecordHeader,
     raw_record: JsonObject,
-) -> Record:
-    """Return a user, assistant, or tool result record for a message object."""
-    blocks = _content_blocks(message.get("content"))
+) -> list[Record]:
+    """Return user, assistant, or tool result records for a message object."""
+    blocks = list_content_blocks(message.get("content"))
     if role == "assistant":
         parts = _assistant_parts(message, blocks, tool_names)
-        return AssistantRecord(
-            header=header,
-            parts=tuple(parts),
-            model=_as_str(message.get("model")) or default_model,
-        )
+        return [
+            AssistantRecord(
+                header=header,
+                parts=tuple(parts),
+                model=non_empty_str(message.get("model")) or default_model,
+            )
+        ]
     if role == "user":
-        return _convert_user_blocks(blocks, tool_names, header)
-    return UnknownRecord(header=header, raw=raw_record)
+        return convert_user_blocks(blocks, tool_names, header)
+    return [UnknownRecord(header=header, raw=raw_record)]
 
 
 def _assistant_parts(
@@ -357,8 +365,9 @@ def _assistant_parts(
     reasoning = message.get("thinking") or message.get("reasoning")
     if isinstance(reasoning, str) and reasoning:
         parts.append(ThinkingPart(text=reasoning))
+    record_tool_names(blocks, tool_names)
     for block in blocks:
-        if isinstance(block, dict) and block.get("type") in ("tool_use", "tool_call"):
+        if isinstance(block, dict) and block.get("type") == "tool_call":
             tool_names[block.get("id")] = block.get("name")
         parts.append(_convert_part(block))
     calls = message.get("tool_calls")
@@ -368,48 +377,28 @@ def _assistant_parts(
     return parts
 
 
-def _convert_user_blocks(
-    blocks: list[Any], tool_names: dict[Any, Any], header: RecordHeader
-) -> Record:
-    """Return a user record or a tool result record for user content blocks."""
-    results = [
-        block
-        for block in blocks
-        if isinstance(block, dict) and block.get("type") == "tool_result"
-    ]
-    if not results:
-        return UserRecord(
-            header=header, parts=tuple(_convert_part(block) for block in blocks)
-        )
-    parts: list[Part] = []
-    for block in blocks:
-        if block in results:
-            parts.extend(_convert_result(block))
-        else:
-            parts.append(_convert_part(block))
-    return ToolResultRecord(
-        header=header,
-        tool_name=tool_names.get(results[0].get("tool_use_id")),
-        is_error=any(block.get("is_error") for block in results),
-        parts=tuple(parts),
-    )
-
-
 def _convert_tool_result_record(
     record: JsonObject, tool_names: dict[Any, Any], header: RecordHeader
 ) -> ToolResultRecord:
     """Return a tool result record for a top-level tool output entry."""
     call_id = record.get("tool_call_id") or record.get("tool_use_id")
     tool_name = (
-        _as_str(record.get("tool_name"))
-        or _as_str(record.get("name"))
+        non_empty_str(record.get("tool_name"))
+        or non_empty_str(record.get("name"))
         or tool_names.get(call_id)
     )
+    content = record.get("content")
+    if isinstance(content, str):
+        parts: tuple[Part, ...] = (TextPart(text=content),)
+    elif isinstance(content, list):
+        parts = tuple(_convert_part(inner) for inner in content)
+    else:
+        parts = ()
     return ToolResultRecord(
         header=header,
         tool_name=tool_name,
         is_error=bool(record.get("is_error") or record.get("error")),
-        parts=tuple(_convert_result(record)),
+        parts=parts,
     )
 
 
@@ -419,71 +408,27 @@ def _convert_tool_call(call: Any, tool_names: dict[Any, Any]) -> Part:
         return UnknownPart(raw=call)
     function = call.get("function")
     if isinstance(function, dict):
-        name = _as_str(function.get("name"))
+        name = non_empty_str(function.get("name"))
         arguments = function.get("arguments")
     else:
-        name = _as_str(call.get("name"))
+        name = non_empty_str(call.get("name"))
         arguments = call.get("arguments") or call.get("input")
     if call.get("id") and name:
         tool_names[call["id"]] = name
     return ToolCallPart(name=name, arguments=arguments)
 
 
-def _convert_result(block: JsonObject) -> list[Part]:
-    """Return the viewer parts for the content of a tool result."""
-    content = block.get("content")
-    if isinstance(content, str):
-        return [TextPart(text=content)]
-    if isinstance(content, list):
-        return [_convert_part(inner) for inner in content]
-    return []
-
-
 def _convert_part(block: Any) -> Part:
     """Return the viewer part for one content block of a message."""
-    if not isinstance(block, dict):
-        return UnknownPart(raw=block)
-    kind = block.get("type")
-    if kind == "text":
-        return TextPart(text=block.get("text"))
-    if kind in ("thinking", "reasoning"):
-        text = block.get("thinking") if "thinking" in block else block.get("text")
-        return ThinkingPart(text=text)
-    if kind == "tool_use":
-        return ToolCallPart(name=block.get("name"), arguments=block.get("input"))
-    if kind == "tool_call":
-        return ToolCallPart(name=block.get("name"), arguments=block.get("arguments"))
-    if kind == "image":
-        source = block.get("source")
-        if isinstance(source, dict) and source.get("type") == "base64":
-            return ImagePart(
-                mime_type=source.get("media_type"), data=source.get("data")
+    if isinstance(block, dict):
+        kind = block.get("type")
+        if kind == "reasoning":
+            return ThinkingPart(text=block.get("text"))
+        if kind == "tool_call":
+            return ToolCallPart(
+                name=block.get("name"), arguments=block.get("arguments")
             )
-    return UnknownPart(raw=block)
-
-
-def _content_blocks(content: Any) -> list[Any]:
-    """Normalize a string or list ``content`` field into a list of blocks."""
-    if isinstance(content, list):
-        return content
-    if isinstance(content, str):
-        return [{"type": "text", "text": content}]
-    return []
-
-
-def _ms_to_iso(value: Any) -> str | None:
-    """Convert an epoch millisecond timestamp to an ISO 8601 UTC string."""
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
-        return None
-    try:
-        return datetime.fromtimestamp(value / 1000, UTC).isoformat()
-    except OverflowError, OSError, ValueError:
-        return None
-
-
-def _as_str(value: Any) -> str | None:
-    """Return ``value`` when it is a non-empty string, else None."""
-    return value if isinstance(value, str) and value else None
+    return convert_content_block(block)
 
 
 HARNESS = Grok()

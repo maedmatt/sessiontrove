@@ -14,35 +14,38 @@ always uses ``~/.local/share/amp``.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Sequence
-from dataclasses import replace
-from datetime import UTC, datetime
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlsplit
 
 from sessiontrove.harness import Harness, Host, JsonObject, Source
+from sessiontrove.harnesses._blocks import (
+    convert_content_block,
+    convert_tool_result_block,
+    convert_user_blocks,
+    list_content_blocks,
+    record_tool_names,
+)
 from sessiontrove.harnesses._common import (
+    chain_records,
+    file_uri_to_path,
     format_preview,
     list_files,
+    non_empty_str,
     read_json_file,
     real_dir,
+    timestamp_from_ms,
 )
 from sessiontrove.records import (
     AssistantRecord,
-    ImagePart,
     Part,
     Record,
     RecordHeader,
     Session,
     TextPart,
-    ThinkingPart,
-    ToolCallPart,
     ToolResultRecord,
     Transcript,
-    UnknownPart,
     UnknownRecord,
-    UserRecord,
 )
 
 
@@ -82,22 +85,14 @@ class Amp(Harness):
 
         tool_names: dict[Any, Any] = {}
         records: list[Record] = []
-        last_id: str | None = None
         for index, message in enumerate(thread["messages"]):
-            for entry in _convert_message(message, index, tool_names):
-                chained = replace(
-                    entry, header=replace(entry.header, parent_id=last_id)
-                )
-                records.append(chained)
-                last_id = chained.header.id
+            records.extend(_convert_message(message, index, tool_names))
 
-        thread_id = thread.get("id")
-        title = thread.get("title")
         return Transcript(
             agent=self.name,
-            records=tuple(records),
-            session_id=thread_id if isinstance(thread_id, str) else session.path.stem,
-            title=title if isinstance(title, str) and title else None,
+            records=chain_records(records),
+            session_id=non_empty_str(thread.get("id")) or session.path.stem,
+            title=non_empty_str(thread.get("title")),
             started=_read_started(thread),
             cwd=_read_cwd(thread),
         )
@@ -118,13 +113,11 @@ def _summarize(path: Path) -> Session | None:
     messages = thread.get("messages")
     if not isinstance(messages, list) or not messages:
         return None
-    thread_id = thread.get("id")
-    title = thread.get("title")
     return Session(
         path=path,
         name=path.stem,
-        session_id=thread_id if isinstance(thread_id, str) else path.stem,
-        title=title if isinstance(title, str) and title else None,
+        session_id=non_empty_str(thread.get("id")) or path.stem,
+        title=non_empty_str(thread.get("title")),
         preview=_read_preview(messages),
         started=_read_started(thread),
         cwd=_read_cwd(thread),
@@ -136,7 +129,7 @@ def _read_preview(messages: list[Any]) -> str:
     for message in messages:
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
-        for block in _list_blocks(message.get("content")):
+        for block in list_content_blocks(message.get("content")):
             if isinstance(block, dict) and block.get("type") == "text":
                 text = block.get("text")
                 preview = format_preview(text) if isinstance(text, str) else ""
@@ -147,7 +140,7 @@ def _read_preview(messages: list[Any]) -> str:
 
 def _read_started(thread: JsonObject) -> str | None:
     """Return the ISO 8601 thread start time from ``created`` or first prompt."""
-    started = _to_timestamp_ms(thread.get("created"))
+    started = timestamp_from_ms(thread.get("created"))
     if started is not None:
         return started
     messages = thread.get("messages")
@@ -169,13 +162,7 @@ def _read_cwd(thread: JsonObject) -> str | None:
     trees = initial.get("trees") if isinstance(initial, dict) else None
     if not isinstance(trees, list) or not trees or not isinstance(trees[0], dict):
         return None
-    uri = trees[0].get("uri")
-    if not isinstance(uri, str) or not uri:
-        return None
-    if uri.startswith("file://"):
-        parsed = urlsplit(uri)
-        return unquote(parsed.path) or None
-    return uri
+    return file_uri_to_path(trees[0].get("uri"))
 
 
 def _convert_message(
@@ -192,45 +179,13 @@ def _convert_message(
     role = message.get("role")
     if role == "user":
         header = RecordHeader(id=record_id, timestamp=_read_user_timestamp(message))
-        return _convert_user(message, tool_names, header)
+        blocks = list_content_blocks(message.get("content"))
+        return convert_user_blocks(
+            blocks, tool_names, header, convert_tool_result=_convert_tool_result
+        )
     if role == "assistant":
         return [_convert_assistant(message, tool_names, record_id)]
     return [UnknownRecord(header=RecordHeader(id=record_id), raw=message)]
-
-
-def _convert_user(
-    message: JsonObject, tool_names: dict[Any, Any], header: RecordHeader
-) -> list[Record]:
-    """Return user or tool-result records for one user message."""
-    blocks = _list_blocks(message.get("content"))
-    results = [
-        block
-        for block in blocks
-        if isinstance(block, dict) and block.get("type") == "tool_result"
-    ]
-    if not results:
-        parts = tuple(_convert_part(block) for block in blocks)
-        return [UserRecord(header=header, parts=parts)]
-
-    records: list[Record] = []
-    other_parts: list[Part] = []
-    for block in blocks:
-        if block in results:
-            result_id = (
-                header.id if len(results) == 1 else f"{header.id}-{len(records)}"
-            )
-            result_header = replace(header, id=result_id)
-            records.append(_convert_tool_result(block, tool_names, result_header))
-        else:
-            other_parts.append(_convert_part(block))
-    if other_parts:
-        records.append(
-            UserRecord(
-                header=replace(header, id=f"{header.id}-text"),
-                parts=tuple(other_parts),
-            )
-        )
-    return records
 
 
 def _convert_assistant(
@@ -239,45 +194,35 @@ def _convert_assistant(
     record_id: str,
 ) -> AssistantRecord:
     """Return an assistant record with model, timestamp, and parts."""
-    blocks = _list_blocks(message.get("content"))
-    for block in blocks:
-        if isinstance(block, dict) and block.get("type") == "tool_use":
-            tool_names[block.get("id")] = block.get("name")
+    blocks = list_content_blocks(message.get("content"))
+    record_tool_names(blocks, tool_names)
     usage = message.get("usage")
-    model = None
-    timestamp = None
-    if isinstance(usage, dict):
-        raw_model = usage.get("model")
-        model = raw_model if isinstance(raw_model, str) else None
-        timestamp = _to_timestamp_ms(usage.get("timestamp"))
+    model = non_empty_str(usage.get("model")) if isinstance(usage, dict) else None
+    timestamp = (
+        timestamp_from_ms(usage.get("timestamp")) if isinstance(usage, dict) else None
+    )
     return AssistantRecord(
         header=RecordHeader(id=record_id, timestamp=timestamp),
-        parts=tuple(_convert_part(block) for block in blocks),
+        parts=tuple(convert_content_block(block) for block in blocks),
         model=model,
     )
 
 
 def _convert_tool_result(
-    block: JsonObject, tool_names: dict[Any, Any], header: RecordHeader
+    block: JsonObject, tool_names: Mapping[Any, Any], header: RecordHeader
 ) -> ToolResultRecord:
     """Return a tool-result record for an Amp ``tool_result`` content block."""
-    call_id = block.get("toolUseID") or block.get("tool_use_id")
-    tool_name = tool_names.get(call_id)
     run = block.get("run")
     if isinstance(run, dict):
+        call_id = block.get("toolUseID") or block.get("tool_use_id")
         parts, is_error = _convert_run_result(run)
         return ToolResultRecord(
             header=header,
-            tool_name=tool_name if isinstance(tool_name, str) else None,
+            tool_name=non_empty_str(tool_names.get(call_id)),
             is_error=is_error,
             parts=parts,
         )
-    return ToolResultRecord(
-        header=header,
-        tool_name=tool_name if isinstance(tool_name, str) else None,
-        is_error=bool(block.get("is_error")),
-        parts=_convert_result_content(block.get("content")),
-    )
+    return convert_tool_result_block(block, tool_names, header)
 
 
 def _convert_run_result(run: JsonObject) -> tuple[tuple[Part, ...], bool]:
@@ -309,63 +254,11 @@ def _format_run_error(error: Any) -> str:
     return "Tool call failed"
 
 
-def _convert_result_content(content: Any) -> tuple[Part, ...]:
-    """Return parts for an Anthropic-style ``tool_result.content`` field."""
-    if isinstance(content, str):
-        return (TextPart(text=content),)
-    if isinstance(content, list):
-        return tuple(_convert_part(inner) for inner in content)
-    return ()
-
-
-def _convert_part(block: Any) -> Part:
-    """Return the viewer part for one content block of an Amp message."""
-    if not isinstance(block, dict):
-        return UnknownPart(raw=block)
-    kind = block.get("type")
-    if kind == "text":
-        return TextPart(text=block.get("text"))
-    if kind == "thinking":
-        return ThinkingPart(text=block.get("thinking"))
-    if kind == "tool_use":
-        return ToolCallPart(name=block.get("name"), arguments=block.get("input"))
-    if kind == "image":
-        source = block.get("source")
-        if isinstance(source, dict):
-            mime = source.get("mediaType") or source.get("media_type")
-            return ImagePart(
-                mime_type=mime if isinstance(mime, str) else None,
-                data=source.get("data")
-                if isinstance(source.get("data"), str)
-                else None,
-            )
-    return UnknownPart(raw=block)
-
-
-def _list_blocks(content: Any) -> list[Any]:
-    """Return message content as a list of blocks. A string becomes one text block."""
-    if isinstance(content, list):
-        return content
-    if isinstance(content, str):
-        return [{"type": "text", "text": content}]
-    return []
-
-
 def _read_user_timestamp(message: JsonObject) -> str | None:
     """Return the ISO 8601 timestamp from ``meta.sentAt``, or None."""
     meta = message.get("meta")
     sent_at = meta.get("sentAt") if isinstance(meta, dict) else None
-    return _to_timestamp_ms(sent_at)
-
-
-def _to_timestamp_ms(value: Any) -> str | None:
-    """Return an ISO 8601 UTC timestamp for a Unix time in milliseconds or string."""
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        try:
-            return datetime.fromtimestamp(value / 1000, UTC).isoformat()
-        except OverflowError, OSError, ValueError:
-            return None
-    return value if isinstance(value, str) else None
+    return timestamp_from_ms(sent_at)
 
 
 HARNESS = Amp()

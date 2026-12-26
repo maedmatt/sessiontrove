@@ -15,19 +15,21 @@ import json
 import sqlite3
 from collections import deque
 from collections.abc import Iterator, Sequence
-from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlsplit
 
 from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._common import (
     LINE_LIMIT,
     PREVIEW_RECORDS,
+    chain_records,
+    file_uri_to_path,
     format_preview,
     iter_json_lines,
     list_subdirs,
+    non_empty_str,
+    open_sqlite_readonly,
     parse_json_line,
     real_dir,
     unreadable_line_record,
@@ -125,23 +127,18 @@ class AntigravityCli(Harness):
         records: list[Record] = []
         pending_tools: deque[str | None] = deque()
         started: str | None = None
-        last_id: str | None = None
         with open(session.path, encoding="utf-8", errors="replace") as handle:
             for number, line, record in iter_json_lines(handle):
                 if record is None:
-                    entry: Record = unreadable_line_record(number, line, last_id)
+                    records.append(unreadable_line_record(number, line))
                 else:
-                    timestamp = _as_str(record.get("created_at"))
+                    timestamp = non_empty_str(record.get("created_at"))
                     started = started or timestamp
-                    header = RecordHeader(
-                        id=f"line-{number}", parent_id=last_id, timestamp=timestamp
-                    )
-                    entry = _convert_record(record, pending_tools, header)
-                records.append(entry)
-                last_id = entry.header.id
+                    header = RecordHeader(id=f"line-{number}", timestamp=timestamp)
+                    records.append(_convert_record(record, pending_tools, header))
         return Transcript(
             agent=self.name,
-            records=tuple(records),
+            records=chain_records(records),
             session_id=conversation_id,
             title=session.title or (summary.title if summary else None),
             started=started or session.started,
@@ -202,7 +199,7 @@ def _summarize(
                 if record is None:
                     continue
                 has_record = True
-                started = started or _as_str(record.get("created_at"))
+                started = started or non_empty_str(record.get("created_at"))
                 if not preview and record.get("type") == "USER_INPUT":
                     preview = _read_preview(record)
                 if started and preview:
@@ -236,9 +233,8 @@ def _read_summaries(
     """Read summary metadata from ``conversation_summaries.db`` in one query."""
     if db_path.is_symlink() or not db_path.is_file():
         return {}
-    uri = f"{db_path.as_uri()}?mode=ro&immutable=1"
     try:
-        with closing(sqlite3.connect(uri, uri=True)) as connection:
+        with open_sqlite_readonly(db_path) as connection:
             columns = {
                 row[1]
                 for row in connection.execute(
@@ -266,7 +262,7 @@ def _index_summaries(
     summaries: dict[str, _Summary] = {}
     for row in rows:
         data = dict(zip(columns, row, strict=True))
-        cid = _as_str(data.get("conversation_id"))
+        cid = non_empty_str(data.get("conversation_id"))
         if cid is None:
             continue
         nesting = data.get("nesting_depth")
@@ -277,7 +273,7 @@ def _index_summaries(
             or bool(data.get("spawner_conversation_id"))
         )
         summaries[cid] = _Summary(
-            title=_as_str(data.get("title")),
+            title=non_empty_str(data.get("title")),
             preview=str(data.get("preview") or ""),
             cwd=_first_workspace(data.get("workspace_uris")),
             is_subagent=is_subagent,
@@ -296,14 +292,9 @@ def _first_workspace(value: Any) -> str | None:
     if not isinstance(uris, list):
         return None
     for item in uris:
-        if not isinstance(item, str) or not item:
-            continue
-        if item.startswith("file://"):
-            path = unquote(urlsplit(item).path)
-            if path:
-                return path
-        else:
-            return item
+        path = file_uri_to_path(item)
+        if path is not None:
+            return path
     return None
 
 
@@ -351,7 +342,7 @@ def _convert_record(
         pending_tools.clear()
         return CompactionRecord(
             header=header,
-            summary=_as_str(record.get("content")),
+            summary=non_empty_str(record.get("content")),
             tokens_before=_checkpoint_tokens(record),
         )
     if kind == "SYSTEM_MESSAGE":
@@ -388,7 +379,7 @@ def _convert_planner(
     return AssistantRecord(
         header=header,
         parts=tuple(parts),
-        model=_as_str(record.get("model")),
+        model=non_empty_str(record.get("model")),
     )
 
 
@@ -421,7 +412,7 @@ def _convert_tool_call(call: Any, pending_tools: deque[str | None]) -> Part:
     """Convert one ``PLANNER_RESPONSE`` tool call and queue its name."""
     if not isinstance(call, dict):
         return UnknownPart(raw=call)
-    name = _as_str(call.get("name"))
+    name = non_empty_str(call.get("name"))
     pending_tools.append(name)
     return ToolCallPart(name=name, arguments=call.get("args"))
 
@@ -441,11 +432,11 @@ def _convert_media(item: Any) -> Part:
     """Convert one ``media`` entry into an :class:`AttachmentPart`."""
     if not isinstance(item, dict):
         return UnknownPart(raw=item)
-    uri = _as_str(item.get("uri"))
-    name = Path(unquote(urlsplit(uri).path)).name if uri else None
+    path = file_uri_to_path(item.get("uri"))
+    name = Path(path).name if path else None
     return AttachmentPart(
-        name=name or uri,
-        mime_type=_as_str(item.get("mime_type")),
+        name=name or path,
+        mime_type=non_empty_str(item.get("mime_type")),
     )
 
 
@@ -459,11 +450,6 @@ def _checkpoint_tokens(record: JsonObject) -> int | None:
             total += value
             found = True
     return total if found else None
-
-
-def _as_str(value: Any) -> str | None:
-    """Return ``value`` when it is a non-empty string, else None."""
-    return value if isinstance(value, str) and value else None
 
 
 HARNESS = AntigravityCli()

@@ -10,24 +10,24 @@ JSON files under ``storage``. Both live under ``$XDG_DATA_HOME/opencode``
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 from collections.abc import Iterator, Sequence
-from contextlib import closing
-from dataclasses import replace
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._common import (
     PREVIEW_RECORDS,
+    chain_records,
     format_preview,
     list_files,
     list_subdirs,
+    non_empty_str,
+    open_sqlite_readonly,
     parse_json_line,
     read_json_file,
     real_dir,
+    timestamp_from_ms,
 )
 from sessiontrove.records import (
     AssistantRecord,
@@ -96,18 +96,12 @@ class OpenCode(Harness):
         return _parse_storage_session(self.name, session.path)
 
 
-def _open_database(path: Path) -> sqlite3.Connection:
-    """Open ``path`` read-only without creating ``-wal`` or ``-shm`` files."""
-    uri = f"{Path(os.path.abspath(path)).as_uri()}?mode=ro&immutable=1"
-    return sqlite3.connect(uri, uri=True)
-
-
 def _find_database_sessions(db_path: Path) -> tuple[list[Session], set[str]]:
     """Return top-level sessions from ``opencode.db`` and every session id seen."""
     if db_path.is_symlink() or not db_path.is_file():
         return [], set()
     try:
-        with closing(_open_database(db_path)) as connection:
+        with open_sqlite_readonly(db_path) as connection:
             rows = connection.execute(
                 "SELECT id, parent_id, directory, title, time_created FROM session"
             ).fetchall()
@@ -131,7 +125,7 @@ def _find_database_sessions(db_path: Path) -> tuple[list[Session], set[str]]:
                 session_id=session_id,
                 title=title or None,
                 preview=previews.get(session_id, ""),
-                started=_to_timestamp_ms(time_created),
+                started=timestamp_from_ms(time_created),
                 cwd=directory or None,
             )
         )
@@ -187,7 +181,7 @@ def _summarize_storage(
         session_id=session_id,
         title=record.get("title") or None,
         preview=_read_storage_preview(storage_dir, session_id),
-        started=_to_timestamp_ms(created),
+        started=timestamp_from_ms(created),
         cwd=record.get("directory") or None,
     )
 
@@ -225,7 +219,7 @@ def _extract_preview(part: Any) -> str:
 def _parse_database_session(agent: str, db_path: Path, session_id: str) -> Transcript:
     """Parse one session, its messages, and its parts from ``opencode.db``."""
     try:
-        with closing(_open_database(db_path)) as connection:
+        with open_sqlite_readonly(db_path) as connection:
             row = connection.execute(
                 "SELECT id, directory, title, time_created FROM session WHERE id = ?",
                 (session_id,),
@@ -265,7 +259,7 @@ def _parse_database_session(agent: str, db_path: Path, session_id: str) -> Trans
         records=_convert_messages(messages),
         session_id=str(row_id),
         title=title or None,
-        started=_to_timestamp_ms(time_created),
+        started=timestamp_from_ms(time_created),
         cwd=directory or None,
     )
 
@@ -297,7 +291,7 @@ def _parse_storage_session(agent: str, path: Path) -> Transcript:
         records=_convert_messages(messages),
         session_id=session_id,
         title=record.get("title") or None,
-        started=_to_timestamp_ms(created_ms),
+        started=timestamp_from_ms(created_ms),
         cwd=record.get("directory") or None,
     )
 
@@ -322,13 +316,9 @@ def _load_storage_parts(storage_dir: Path, message_id: str) -> list[_RawPart]:
 def _convert_messages(messages: Sequence[_RawMessage]) -> tuple[Record, ...]:
     """Convert raw OpenCode messages into a linearly chained record tuple."""
     records: list[Record] = []
-    last_id: str | None = None
     for msg_id, created_ms, message, parts in messages:
-        for entry in _convert_message(msg_id, created_ms, message, parts):
-            chained = replace(entry, header=replace(entry.header, parent_id=last_id))
-            records.append(chained)
-            last_id = chained.header.id
-    return tuple(records)
+        records.extend(_convert_message(msg_id, created_ms, message, parts))
+    return chain_records(records)
 
 
 def _convert_message(
@@ -338,7 +328,7 @@ def _convert_message(
     parts: list[_RawPart],
 ) -> list[Record]:
     """Return the viewer records for one OpenCode message and its parts."""
-    timestamp = _to_timestamp_ms(_read_created_ms(message, created_ms))
+    timestamp = timestamp_from_ms(_read_created_ms(message, created_ms))
     header = RecordHeader(id=msg_id, timestamp=timestamp)
     if not isinstance(message, dict):
         return [UnknownRecord(header=header, raw=message)]
@@ -445,7 +435,7 @@ def _convert_tool_part(
     )
     result_header = RecordHeader(
         id=f"{part_id}:result",
-        timestamp=_to_timestamp_ms(end_ms) or fallback_timestamp,
+        timestamp=timestamp_from_ms(end_ms) or fallback_timestamp,
     )
     if status == "error":
         error_text = state.get("error")
@@ -501,16 +491,16 @@ def _convert_file_part(part: Any) -> Part:
     filename = part.get("filename")
     if isinstance(url, str) and url.startswith("data:") and ";base64," in url:
         prefix, data = url.split(";base64,", 1)
-        resolved_mime = mime if isinstance(mime, str) else prefix.removeprefix("data:")
+        resolved_mime = non_empty_str(mime) or prefix.removeprefix("data:")
         if resolved_mime.startswith("image/"):
             return ImagePart(
                 mime_type=resolved_mime,
                 data=data,
-                name=filename if isinstance(filename, str) else None,
+                name=non_empty_str(filename),
             )
     return AttachmentPart(
-        name=filename if isinstance(filename, str) else None,
-        mime_type=mime if isinstance(mime, str) else None,
+        name=non_empty_str(filename),
+        mime_type=non_empty_str(mime),
     )
 
 
@@ -541,16 +531,6 @@ def _decode_json(raw: Any) -> Any:
         return json.loads(raw)
     except json.JSONDecodeError:
         return raw
-
-
-def _to_timestamp_ms(value: Any) -> str | None:
-    """Return an ISO 8601 UTC timestamp for a Unix time in milliseconds."""
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        try:
-            return datetime.fromtimestamp(value / 1000, UTC).isoformat()
-        except OverflowError, OSError, ValueError:
-            return None
-    return value if isinstance(value, str) else None
 
 
 HARNESS = OpenCode()

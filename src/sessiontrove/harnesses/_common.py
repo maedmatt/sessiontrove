@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterator, Mapping
+import sqlite3
+from collections.abc import Generator, Iterable, Iterator, Mapping
+from contextlib import closing, contextmanager
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO
+from urllib.parse import unquote, urlsplit
 
 from sessiontrove.harness import JsonObject
-from sessiontrove.records import RecordHeader, UnknownRecord
+from sessiontrove.records import Record, RecordHeader, UnknownRecord
 
 TEMPORARY_PATTERNS = ("*.lock", "*.tmp")
 """Globs for lock and temporary files skipped during archiving."""
@@ -27,6 +32,39 @@ PREVIEW_CHARS = 160
 def format_preview(text: str) -> str:
     """Collapse whitespace in ``text`` and trim it to ``PREVIEW_CHARS``."""
     return " ".join(text.split())[:PREVIEW_CHARS]
+
+
+def non_empty_str(value: Any) -> str | None:
+    """Return ``value`` when it is a non-empty string, else None."""
+    return value if isinstance(value, str) and value else None
+
+
+def timestamp_from_ms(value: Any) -> str | None:
+    """Return an ISO 8601 UTC timestamp for a Unix time in milliseconds or string."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            return datetime.fromtimestamp(value / 1000, UTC).isoformat()
+        except OverflowError, OSError, ValueError:
+            return None
+    return non_empty_str(value)
+
+
+def file_uri_to_path(value: Any) -> str | None:
+    """Decode a ``file://`` URI to a path, or return a non-empty string as-is."""
+    text = non_empty_str(value)
+    if text is None:
+        return None
+    if text.startswith("file://"):
+        return unquote(urlsplit(text).path) or None
+    return text
+
+
+@contextmanager
+def open_sqlite_readonly(path: Path) -> Generator[sqlite3.Connection]:
+    """Open ``path`` read-only and immutable without creating WAL sidecars."""
+    uri = f"{Path(os.path.abspath(path)).as_uri()}?mode=ro&immutable=1"
+    with closing(sqlite3.connect(uri, uri=True)) as connection:
+        yield connection
 
 
 def parse_json_line(line: str) -> JsonObject | None:
@@ -122,13 +160,24 @@ def list_files(
 
 
 def unreadable_line_record(
-    number: int, line: str, parent_id: str | None
+    number: int, line: str, parent_id: str | None = None
 ) -> UnknownRecord:
     """Return the fallback record for a line that is not a JSON object."""
     return UnknownRecord(
         header=RecordHeader(id=f"line-{number}", parent_id=parent_id),
         raw=line,
     )
+
+
+def chain_records(records: Iterable[Record]) -> tuple[Record, ...]:
+    """Link ``records`` into a linear parent chain in order."""
+    chained: list[Record] = []
+    last_id: str | None = None
+    for record in records:
+        entry = replace(record, header=replace(record.header, parent_id=last_id))
+        chained.append(entry)
+        last_id = entry.header.id
+    return tuple(chained)
 
 
 def follow_redirects(record_id: Any, redirects: Mapping[str, str | None]) -> str | None:

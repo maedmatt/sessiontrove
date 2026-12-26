@@ -246,6 +246,76 @@ def test_parse_maps_messages_tools_and_system_records(tmp_path: Path) -> None:
     assert unknown.raw["type"] == "mystery"
 
 
+def test_parse_emits_one_record_per_tool_result_and_keeps_parent_chain(
+    tmp_path: Path,
+) -> None:
+    """Multiple tool results in one user line become separate records in the chain."""
+    session = tmp_path / "session.jsonl"
+    write_lines(
+        session,
+        [
+            record(
+                "assistant",
+                "a1",
+                None,
+                message={
+                    "role": "assistant",
+                    "content": [
+                        {"type": "tool_use", "id": "t1", "name": "Bash", "input": {}},
+                        {"type": "tool_use", "id": "t2", "name": "Read", "input": {}},
+                    ],
+                },
+            ),
+            record(
+                "user",
+                "u1",
+                "a1",
+                message={
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "t1",
+                            "is_error": False,
+                            "content": "ok",
+                        },
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "t2",
+                            "is_error": True,
+                            "content": "missing",
+                        },
+                    ],
+                },
+            ),
+            record(
+                "assistant",
+                "a2",
+                "u1",
+                message={"role": "assistant", "content": "Done."},
+            ),
+        ],
+    )
+
+    parsed = HARNESS.parse(Session(path=session))
+
+    assert [type(entry) for entry in parsed.records] == [
+        AssistantRecord,
+        ToolResultRecord,
+        ToolResultRecord,
+        AssistantRecord,
+    ]
+    _, first_res, second_res, reply = parsed.records
+    assert isinstance(first_res, ToolResultRecord)
+    assert first_res.tool_name == "Bash"
+    assert first_res.header.parent_id == "a1"
+    assert isinstance(second_res, ToolResultRecord)
+    assert second_res.tool_name == "Read"
+    assert second_res.is_error is True
+    assert second_res.header.parent_id == first_res.header.id
+    assert reply.header.parent_id == second_res.header.id
+
+
 def test_parse_skips_sidechains_and_keeps_bad_lines(tmp_path: Path) -> None:
     """Sidechain records are left out, and a broken line stays as raw text."""
     session = tmp_path / "session.jsonl"
