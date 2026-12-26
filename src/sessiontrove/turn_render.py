@@ -21,11 +21,7 @@ from sessiontrove.records import (
     ToolResultRecord,
     UserRecord,
 )
-from sessiontrove.search_engine import (
-    join_text_parts,
-    tool_call_text,
-    tool_result_text,
-)
+from sessiontrove.search_engine import tool_call_text
 from sessiontrove.search_query import (
     CompiledQuery,
     compile_query,
@@ -159,21 +155,10 @@ def _render_record(
 def _render_user(
     record: UserRecord, options: RenderOptions
 ) -> tuple[RenderedBlock | None, int, int]:
-    """Render a user-side message, filtering by ``--match`` when set."""
-    if options.has_match and not matches_query(
-        join_text_parts(record.parts),
-        options.match_query,
-        whole_word=options.whole_word,
-    ):
-        has_any = any(
-            (isinstance(p, TextPart) and p.text)
-            or isinstance(p, (ImagePart, AttachmentPart))
-            for p in record.parts
-        )
-        return None, 0, (1 if has_any else 0)
-    lines, parts_json = _render_common_parts(record.parts, options)
+    """Render a user-side message, keeping only matching parts under ``--match``."""
+    lines, parts_json, omitted_items = _render_common_parts(record.parts, options)
     if not lines:
-        return None, 0, 0
+        return None, 0, omitted_items
     label = sanitize_line(format_author_label(record.author, record.sender))
     stamp = format_optional_timestamp(record.header.timestamp)
     heading = f"{label} [{stamp}]:" if stamp else f"{label}:"
@@ -184,7 +169,11 @@ def _render_user(
         "timestamp": record.header.timestamp,
         "parts": parts_json,
     }
-    return RenderedBlock(text=f"{heading}\n" + "\n".join(lines), data=data), 0, 0
+    return (
+        RenderedBlock(text=f"{heading}\n" + "\n".join(lines), data=data),
+        0,
+        omitted_items,
+    )
 
 
 def _render_assistant(
@@ -223,28 +212,24 @@ def _collect_assistant_items(
     omitted_items = 0
 
     common_parts = [p for p in parts if not isinstance(p, (ThinkingPart, ToolCallPart))]
-    common_lines, common_json = _render_common_parts(common_parts, options)
-    if common_lines:
-        if not options.has_match or matches_query(
-            join_text_parts(common_parts),
-            options.match_query,
-            whole_word=options.whole_word,
-        ):
-            lines.extend(common_lines)
-            parts_json.extend(common_json)
-        else:
-            omitted_items += 1
+    common_lines, common_json, omitted_common = _render_common_parts(
+        common_parts, options
+    )
+    lines.extend(common_lines)
+    parts_json.extend(common_json)
+    omitted_items += omitted_common
 
     for part in parts:
         if isinstance(part, ThinkingPart):
             if not (options.include_reasoning and part.text):
                 continue
+            cleaned_thinking = sanitize_multiline(part.text)
             if options.has_match and not matches_query(
-                part.text, options.match_query, whole_word=options.whole_word
+                cleaned_thinking, options.match_query, whole_word=options.whole_word
             ):
                 omitted_items += 1
                 continue
-            reason_line, reason_data = _format_reasoning(part.text, options)
+            reason_line, reason_data = _format_reasoning(cleaned_thinking, options)
             lines.append(reason_line)
             parts_json.append(reason_data)
         elif isinstance(part, ToolCallPart):
@@ -266,7 +251,7 @@ def _collect_assistant_items(
 
 def _format_reasoning(text: str, options: RenderOptions) -> tuple[str, dict[str, Any]]:
     """Format one reasoning block, windowed on ``--match`` unless ``--full``."""
-    raw_text, display_text, cut = _bound_text(sanitize_multiline(text), options)
+    raw_text, display_text, cut = _bound_text(text, options)
     part_data: dict[str, Any] = {"type": "reasoning", "text": raw_text}
     if cut:
         part_data["truncated"] = True
@@ -276,30 +261,23 @@ def _format_reasoning(text: str, options: RenderOptions) -> tuple[str, dict[str,
 def _render_tool_result(
     record: ToolResultRecord, options: RenderOptions
 ) -> tuple[RenderedBlock | None, int, int]:
-    """Render a tool result record, windowed on ``--match`` unless ``--full``."""
-    if options.has_match and not matches_query(
-        tool_result_text(record),
-        options.match_query,
-        whole_word=options.whole_word,
-    ):
-        return None, 0, 1
-    name = sanitize_line(record.tool_name or "tool")
+    """Render a tool result record, keeping only matching parts under ``--match``."""
+    raw_name = sanitize_line(record.tool_name) if record.tool_name else ""
+    name = raw_name or "tool"
     suffix = " (error)" if record.is_error else ""
-    lines: list[str] = []
-    parts_json: list[dict[str, Any]] = []
-    for part in record.parts:
-        if isinstance(part, TextPart):
-            if part.text:
-                cleaned = sanitize_multiline(part.text)
-                raw_text, display_text, cut = _bound_text(
-                    cleaned, options, is_tool=True
-                )
-                lines.append(display_text)
-                parts_json.append({"type": "text", "text": raw_text, "truncated": cut})
-        else:
-            extra_lines, extra_json = _render_common_parts((part,), options)
-            lines.extend(extra_lines)
-            parts_json.extend(extra_json)
+    lines, parts_json, omitted_items = _render_tool_result_parts(
+        record.parts, raw_name, options
+    )
+    if options.has_match and not lines:
+        name_matches = bool(
+            not record.parts
+            and raw_name
+            and matches_query(
+                raw_name, options.match_query, whole_word=options.whole_word
+            )
+        )
+        if not name_matches:
+            return None, 0, max(1, omitted_items)
     body = "\n".join(lines) if lines else "(empty)"
     data: dict[str, Any] = {
         "role": "tool_result",
@@ -316,50 +294,102 @@ def _render_tool_result(
         if stamp
         else f"[tool result: {name}{suffix}]"
     )
-    return RenderedBlock(text=f"{heading}\n{body}", data=data), 0, 0
+    return RenderedBlock(text=f"{heading}\n{body}", data=data), 0, omitted_items
+
+
+def _render_tool_result_parts(
+    parts: Sequence[Part], raw_name: str, options: RenderOptions
+) -> tuple[list[str], list[dict[str, Any]], int]:
+    """Render tool result parts, omitting non-matching parts under ``--match``."""
+    lines: list[str] = []
+    parts_json: list[dict[str, Any]] = []
+    omitted_items = 0
+    for part in parts:
+        if isinstance(part, TextPart):
+            if not part.text:
+                continue
+            cleaned = sanitize_multiline(part.text)
+            candidate = f"{raw_name}\n{cleaned}" if raw_name else cleaned
+            if options.has_match and not matches_query(
+                candidate, options.match_query, whole_word=options.whole_word
+            ):
+                omitted_items += 1
+                continue
+            raw_text, display_text, cut = _bound_text(cleaned, options, is_tool=True)
+            lines.append(display_text)
+            parts_json.append({"type": "text", "text": raw_text, "truncated": cut})
+        else:
+            extra_lines, extra_json, extra_omitted = _render_common_parts(
+                (part,), options
+            )
+            lines.extend(extra_lines)
+            parts_json.extend(extra_json)
+            omitted_items += extra_omitted
+    return lines, parts_json, omitted_items
 
 
 def _render_common_parts(
     parts: Sequence[Part], options: RenderOptions
-) -> tuple[list[str], list[dict[str, Any]]]:
-    """Render text, image, and attachment parts without printing binary data."""
+) -> tuple[list[str], list[dict[str, Any]], int]:
+    """Render text, image, and attachment parts, filtering each under ``--match``."""
     lines: list[str] = []
     parts_json: list[dict[str, Any]] = []
+    omitted_items = 0
     for part in parts:
-        if isinstance(part, TextPart) and part.text:
-            raw_text, display_text, cut = _bound_text(
-                sanitize_multiline(part.text), options
-            )
-            lines.append(display_text)
-            entry: dict[str, Any] = {"type": "text", "text": raw_text}
-            if cut:
-                entry["truncated"] = True
-            parts_json.append(entry)
-        elif isinstance(part, ImagePart):
-            label = sanitize_line(part.name or part.file or part.mime_type or "image")
-            lines.append(f"[image: {label}]")
-            parts_json.append(
-                {
-                    "type": "image",
-                    "name": part.name or part.file,
-                    "mime_type": part.mime_type,
-                }
-            )
-        elif isinstance(part, AttachmentPart):
-            label = sanitize_line(
-                part.name or part.file or part.mime_type or "attachment"
-            )
-            size_note = f" ({part.size} bytes)" if part.size is not None else ""
-            lines.append(f"[attachment: {label}{size_note}]")
-            parts_json.append(
-                {
-                    "type": "attachment",
-                    "name": part.name or part.file,
-                    "mime_type": part.mime_type,
-                    "size": part.size,
-                }
-            )
-    return lines, parts_json
+        rendered, omitted = _render_one_common_part(part, options)
+        omitted_items += omitted
+        if rendered is not None:
+            lines.append(rendered[0])
+            parts_json.append(rendered[1])
+    return lines, parts_json, omitted_items
+
+
+def _render_one_common_part(
+    part: Part, options: RenderOptions
+) -> tuple[tuple[str, dict[str, Any]] | None, int]:
+    """Render one text, image, or attachment part, returning ``(pair, omitted)``."""
+    if isinstance(part, TextPart) and part.text:
+        cleaned = sanitize_multiline(part.text)
+        if options.has_match and not matches_query(
+            cleaned, options.match_query, whole_word=options.whole_word
+        ):
+            return None, 1
+        raw_text, display_text, cut = _bound_text(cleaned, options)
+        entry: dict[str, Any] = {"type": "text", "text": raw_text}
+        if cut:
+            entry["truncated"] = True
+        return (display_text, entry), 0
+    if isinstance(part, ImagePart):
+        label = sanitize_line(part.name or part.file or part.mime_type or "image")
+        if options.has_match and not matches_query(
+            label, options.match_query, whole_word=options.whole_word
+        ):
+            return None, 1
+        return (
+            f"[image: {label}]",
+            {
+                "type": "image",
+                "name": part.name or part.file,
+                "mime_type": part.mime_type,
+            },
+        ), 0
+    if isinstance(part, AttachmentPart):
+        label = sanitize_line(part.name or part.file or part.mime_type or "attachment")
+        if options.has_match and not matches_query(
+            label, options.match_query, whole_word=options.whole_word
+        ):
+            return None, 1
+        size_note = f" ({part.size} bytes)" if part.size is not None else ""
+        return (
+            f"[attachment: {label}{size_note}]",
+            {
+                "type": "attachment",
+                "name": part.name or part.file,
+                "mime_type": part.mime_type,
+                "size": part.size,
+            },
+        ), 0
+    return None, 0
 
 
 def _format_tool_call(

@@ -17,7 +17,11 @@ from sessiontrove.records import (
     UserRecord,
 )
 from sessiontrove.search_query import CompiledQuery, matches_query
-from sessiontrove.text_format import format_tool_arguments
+from sessiontrove.text_format import (
+    format_tool_arguments,
+    sanitize_line,
+    sanitize_multiline,
+)
 
 type HitSource = Literal["message", "tools", "reasoning"]
 
@@ -41,10 +45,10 @@ def match_record(
             record, query, include_tools, include_reasoning, whole_word=whole_word
         )
     if include_tools and isinstance(record, ToolResultRecord):
-        text = tool_result_text(record)
+        matched_tool = _match_tool_result(record, query, whole_word=whole_word)
         return (
-            ("tool_result", "tool_result", None, text, "tools")
-            if matches_query(text, query, whole_word=whole_word)
+            ("tool_result", "tool_result", None, matched_tool, "tools")
+            if matched_tool is not None
             else None
         )
     return None
@@ -76,26 +80,62 @@ def count_other_scopes(
 
 
 def join_text_parts(parts: Sequence[Any]) -> str:
-    """Join non-empty :class:`TextPart` strings with newlines."""
-    chunks = [part.text for part in parts if isinstance(part, TextPart) and part.text]
+    """Join sanitized non-empty :class:`TextPart` strings with newlines."""
+    chunks = [
+        sanitize_multiline(part.text)
+        for part in parts
+        if isinstance(part, TextPart) and part.text
+    ]
     return "\n".join(chunks)
 
 
 def tool_call_text(part: ToolCallPart) -> str:
-    """Combine a tool call's name and formatted arguments into one searchable string."""
-    chunks = [part.name] if part.name else []
+    """Combine a tool call's sanitized name and arguments into one string."""
+    chunks = [sanitize_line(part.name)] if part.name else []
     if part.arguments is not None:
-        chunks.append(format_tool_arguments(part.arguments))
+        chunks.append(sanitize_multiline(format_tool_arguments(part.arguments)))
     return "\n".join(chunks)
 
 
 def tool_result_text(record: ToolResultRecord) -> str:
-    """Combine tool result name and text parts into one searchable string."""
-    chunks = [record.tool_name] if record.tool_name else []
+    """Combine sanitized tool result name and text parts into one string."""
+    chunks = [sanitize_line(record.tool_name)] if record.tool_name else []
     body = join_text_parts(record.parts)
     if body:
         chunks.append(body)
     return "\n".join(chunks)
+
+
+def _first_matching_text_part(
+    parts: Sequence[Any], query: CompiledQuery, *, whole_word: bool
+) -> str | None:
+    """Return the first sanitized :class:`TextPart` matching ``query``, or None."""
+    for part in parts:
+        if isinstance(part, TextPart) and part.text:
+            cleaned = sanitize_multiline(part.text)
+            if matches_query(cleaned, query, whole_word=whole_word):
+                return cleaned
+    return None
+
+
+def _match_tool_result(
+    record: ToolResultRecord, query: CompiledQuery, *, whole_word: bool
+) -> str | None:
+    """Return the first sanitized tool result part matching ``query``, or None."""
+    name = sanitize_line(record.tool_name) if record.tool_name else ""
+    if query.is_empty:
+        return tool_result_text(record)
+    has_text = False
+    for part in record.parts:
+        if isinstance(part, TextPart) and part.text:
+            has_text = True
+            cleaned = sanitize_multiline(part.text)
+            candidate = f"{name}\n{cleaned}" if name else cleaned
+            if matches_query(candidate, query, whole_word=whole_word):
+                return cleaned
+    if not has_text and name and matches_query(name, query, whole_word=whole_word):
+        return name
+    return None
 
 
 def _match_user_record(
@@ -110,12 +150,15 @@ def _match_user_record(
         record.author, record.sender, from_filter[0], from_filter[1]
     ):
         return None
-    text = join_text_parts(record.parts)
-    if query.is_empty and not text and record.parts:
-        text = "(attachment)"
+    if query.is_empty:
+        text = join_text_parts(record.parts)
+        if not text and record.parts:
+            text = "(attachment)"
+        return ("user", record.author, record.sender, text, "message") if text else None
+    matched = _first_matching_text_part(record.parts, query, whole_word=whole_word)
     return (
-        ("user", record.author, record.sender, text, "message")
-        if matches_query(text, query, whole_word=whole_word)
+        ("user", record.author, record.sender, matched, "message")
+        if matched is not None
         else None
     )
 
@@ -128,21 +171,50 @@ def _match_assistant_record(
     *,
     whole_word: bool,
 ) -> tuple[str, str, str | None, str, HitSource] | None:
-    """Match an :class:`AssistantRecord` across text, reasoning, and tool calls."""
-    plain = join_text_parts(record.parts)
-    if matches_query(plain, query, whole_word=whole_word):
-        return ("assistant", "assistant", None, plain, "message")
+    """Match an :class:`AssistantRecord` across sanitized text, reasoning, and tools."""
+    matched_text = (
+        join_text_parts(record.parts)
+        if query.is_empty
+        else _first_matching_text_part(record.parts, query, whole_word=whole_word)
+    )
+    if matched_text:
+        return ("assistant", "assistant", None, matched_text, "message")
     if include_reasoning:
-        for part in record.parts:
-            if isinstance(part, ThinkingPart) and part.text:
-                if matches_query(part.text, query, whole_word=whole_word):
-                    return ("assistant", "assistant", None, part.text, "reasoning")
+        matched_reason = _first_matching_thinking(
+            record.parts, query, whole_word=whole_word
+        )
+        if matched_reason is not None:
+            return ("assistant", "assistant", None, matched_reason, "reasoning")
     if include_tools:
-        for part in record.parts:
-            if isinstance(part, ToolCallPart):
-                call_text = tool_call_text(part)
-                if matches_query(call_text, query, whole_word=whole_word):
-                    return ("assistant", "assistant", None, call_text, "tools")
+        matched_call = _first_matching_tool_call(
+            record.parts, query, whole_word=whole_word
+        )
+        if matched_call is not None:
+            return ("assistant", "assistant", None, matched_call, "tools")
+    return None
+
+
+def _first_matching_thinking(
+    parts: Sequence[Any], query: CompiledQuery, *, whole_word: bool
+) -> str | None:
+    """Return the first sanitized :class:`ThinkingPart` matching ``query``, or None."""
+    for part in parts:
+        if isinstance(part, ThinkingPart) and part.text:
+            cleaned = sanitize_multiline(part.text)
+            if matches_query(cleaned, query, whole_word=whole_word):
+                return cleaned
+    return None
+
+
+def _first_matching_tool_call(
+    parts: Sequence[Any], query: CompiledQuery, *, whole_word: bool
+) -> str | None:
+    """Return the first sanitized :class:`ToolCallPart` matching ``query``, or None."""
+    for part in parts:
+        if isinstance(part, ToolCallPart):
+            call_text = tool_call_text(part)
+            if matches_query(call_text, query, whole_word=whole_word):
+                return call_text
     return None
 
 
@@ -159,9 +231,17 @@ def _turn_tools_match_level(records: Sequence[Record], query: CompiledQuery) -> 
 
 
 def _record_tool_texts(record: Record) -> list[str]:
-    """Extract searchable tool call and tool result strings from ``record``."""
+    """Extract sanitized searchable tool call and tool result strings."""
     if isinstance(record, ToolResultRecord):
-        return [tool_result_text(record)]
+        name = sanitize_line(record.tool_name) if record.tool_name else ""
+        texts = [
+            f"{name}\n{sanitize_multiline(part.text)}"
+            if name
+            else sanitize_multiline(part.text)
+            for part in record.parts
+            if isinstance(part, TextPart) and part.text
+        ]
+        return texts or ([name] if name else [])
     if isinstance(record, AssistantRecord):
         return [
             tool_call_text(part)
@@ -180,8 +260,9 @@ def _turn_reasoning_match_level(records: Sequence[Record], query: CompiledQuery)
         for part in record.parts:
             if not (isinstance(part, ThinkingPart) and part.text):
                 continue
-            if matches_query(part.text, query, whole_word=True):
+            cleaned = sanitize_multiline(part.text)
+            if matches_query(cleaned, query, whole_word=True):
                 return 2
-            if level == 0 and matches_query(part.text, query, whole_word=False):
+            if level == 0 and matches_query(cleaned, query, whole_word=False):
                 level = 1
     return level

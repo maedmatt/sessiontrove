@@ -966,3 +966,83 @@ def test_show_indents_archived_text_lines_so_body_cannot_spoof_tool_output(
     assert "[reasoning]" in lines
     assert "[tool call: bash]" in lines
     assert any(line.startswith("[tool result: bash]") for line in lines)
+
+
+def test_show_match_prints_only_matching_parts_and_matches_sanitized_text(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``--match`` omits non-matching sibling parts and matches ANSI-cleaned text."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "parts.jsonl",
+        session_id="sess-2468ace0",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/repo",
+        records=[
+            _msg(
+                "m1",
+                None,
+                "user",
+                [
+                    {"type": "text", "text": "visible \x1b[31mneedle\x1b[0m part"},
+                    {"type": "text", "text": "unrelated user secret"},
+                ],
+            ),
+            _msg(
+                "m2",
+                "m1",
+                "toolResult",
+                [
+                    {"type": "text", "text": "tool \x1b[32mneedle\x1b[0m output"},
+                    {"type": "text", "text": "unrelated tool secret"},
+                ],
+                toolName="bash",
+            ),
+            _msg(
+                "m3",
+                "m2",
+                "user",
+                [{"type": "text", "text": "\x1b]0;ghostword\x07plain message"}],
+            ),
+        ],
+    )
+
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="2468ace0",
+            turns_spec=None,
+            match="needle",
+            include_tools=True,
+            include_reasoning=False,
+            full=False,
+            max_chars=20000,
+            as_json=False,
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "visible needle part" in out
+    assert "tool needle output" in out
+    assert "unrelated user secret" not in out
+    assert "unrelated tool secret" not in out
+
+    # A word hidden solely inside an ANSI escape sequence must not match.
+    assert (
+        run_show(
+            explicit_archive=archive,
+            session_query="2468ace0",
+            turns_spec=None,
+            match="ghostword",
+            include_tools=True,
+            include_reasoning=False,
+            full=False,
+            max_chars=20000,
+            as_json=False,
+        )
+        == 0
+    )
+    ghost_out = capsys.readouterr().out
+    assert "No items matching --match 'ghostword'" in ghost_out
+    assert "plain message" not in ghost_out

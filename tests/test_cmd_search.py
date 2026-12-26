@@ -1307,3 +1307,63 @@ def test_all_suggestions_sanitize_controls_and_parse_with_dash_and_quotes(
     )
     stats_payload = json.loads(capsys.readouterr().out)
     assert stats_payload["next"] is None
+
+
+def test_search_matches_ansi_cleaned_text_and_ignores_words_inside_escapes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Search matches ANSI-colored words and ignores words inside escape sequences."""
+    archive = tmp_path / "arc"
+    _write_pi(
+        archive,
+        "ansi.jsonl",
+        session_id="sess-3579bdf1",
+        started="2026-12-18T10:00:00Z",
+        cwd="/work/repo",
+        records=[
+            _msg(
+                "m1",
+                None,
+                "user",
+                [{"type": "text", "text": "colored \x1b[31mcolortoken\x1b[0m word"}],
+            ),
+            _msg(
+                "m2",
+                "m1",
+                "user",
+                [{"type": "text", "text": "\x1b]0;escapetoken\x07normal text"}],
+            ),
+        ],
+    )
+
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="colortoken",
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            include_tools=False,
+            as_json=True,
+        )
+        == 0
+    )
+    color_payload = json.loads(capsys.readouterr().out)
+    assert [(m["id"], m["turn"]) for m in color_payload["matches"]] == [("3579bdf1", 1)]
+
+    assert (
+        run_search(
+            explicit_archive=archive,
+            text="escapetoken",
+            agents=(),
+            project=None,
+            since=None,
+            limit=20,
+            include_tools=False,
+            as_json=True,
+        )
+        == 0
+    )
+    esc_payload = json.loads(capsys.readouterr().out)
+    assert esc_payload["total"] == 0
