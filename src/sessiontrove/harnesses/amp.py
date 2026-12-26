@@ -70,7 +70,11 @@ class Amp(Harness):
                 target=Path("threads"),
                 patterns=("*.json",),
             ),
-            Source(path=data_dir / "history.jsonl", target=Path("history.jsonl")),
+            Source(
+                path=data_dir / "history.jsonl",
+                target=Path("history.jsonl"),
+                is_file=True,
+            ),
         )
 
     def find_sessions(self, store_dir: Path) -> Iterator[Session]:

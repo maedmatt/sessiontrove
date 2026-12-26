@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import fnmatch
 import os
 import stat
@@ -36,9 +37,10 @@ def list_source_files(
     """Return ``(file, archive location)`` pairs for the files of one source.
 
     The archive location is relative to the directory of the harness. The path
-    of the source itself may be a symlink. Symlinks below it are skipped, both
-    files and directories. A file or directory that cannot be read is passed
-    to ``record_failure``.
+    of the source itself may be a symlink. Symlinks below a directory source
+    are skipped, both files and directories. A file or directory that cannot
+    be read, or has the wrong file type for ``source.is_file``, is passed to
+    ``record_failure``.
     """
     link = Path(os.path.abspath(source.path))
     root = Path(os.path.realpath(link))
@@ -47,11 +49,41 @@ def list_source_files(
     except OSError as error:
         record_failure(error)
         return []
-    if stat.S_ISREG(root_mode):
-        return [(root, source.target)] if is_selected(Path(link.name), source) else []
+    if source.is_file:
+        return _select_single_file(source, link, root, root_mode, record_failure)
     if not stat.S_ISDIR(root_mode):
+        if stat.S_ISREG(root_mode):
+            record_failure(
+                NotADirectoryError(
+                    errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(source.path)
+                )
+            )
         return []
+    return _walk_directory(source, root, record_failure)
 
+
+def _select_single_file(
+    source: Source,
+    link: Path,
+    root: Path,
+    root_mode: int,
+    record_failure: Callable[[OSError], None],
+) -> list[tuple[Path, Path]]:
+    """Return the file pair for a single-file source, refusing a directory."""
+    if stat.S_ISDIR(root_mode):
+        record_failure(
+            IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(source.path))
+        )
+        return []
+    if not stat.S_ISREG(root_mode):
+        return []
+    return [(root, source.target)] if is_selected(Path(link.name), source) else []
+
+
+def _walk_directory(
+    source: Source, root: Path, record_failure: Callable[[OSError], None]
+) -> list[tuple[Path, Path]]:
+    """Walk ``root`` and return selected regular files without following links."""
     selected: list[tuple[Path, Path]] = []
     for directory, dirnames, filenames in os.walk(root, onerror=record_failure):
         current = Path(directory)

@@ -108,6 +108,26 @@ def test_archives_rollouts_history_and_thread_names_only(
     }
 
 
+def test_directory_at_history_file_path_is_refused(
+    tmp_path: Path,
+    machine: str,
+    write: Callable[..., None],
+    list_files: Callable[[Path], set[str]],
+) -> None:
+    """A directory placed at ``history.jsonl`` is reported and nothing in it copies."""
+    home = tmp_path / "home"
+    write(home / ".codex/history.jsonl/another.secret", "secret")
+    destination = tmp_path / "archive"
+
+    report = archive(destination, machine, (HARNESS,), host=Host(home=home))
+
+    assert report.num_copied == {"codex": 0}
+    assert [(failure.harness, failure.path) for failure in report.failures] == [
+        ("codex", home / ".codex/history.jsonl")
+    ]
+    assert list_files(destination) == set()
+
+
 def test_find_discovers_rollouts_in_both_stores(tmp_path: Path) -> None:
     """Rollouts are found in the current and the archived sessions."""
     root = tmp_path / "archive"

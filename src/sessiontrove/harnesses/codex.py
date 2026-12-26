@@ -102,10 +102,15 @@ class Codex(Harness):
                 target=Path("archived_sessions"),
                 patterns=_ROLLOUT_PATTERNS,
             ),
-            Source(path=codex_dir / "history.jsonl", target=Path("history.jsonl")),
+            Source(
+                path=codex_dir / "history.jsonl",
+                target=Path("history.jsonl"),
+                is_file=True,
+            ),
             Source(
                 path=codex_dir / "session_index.jsonl",
                 target=Path("session_index.jsonl"),
+                is_file=True,
             ),
         )
 

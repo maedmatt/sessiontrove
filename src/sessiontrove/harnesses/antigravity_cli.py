@@ -92,6 +92,7 @@ class AntigravityCli(Harness):
             Source(
                 path=cli_dir / "conversation_summaries.db",
                 target=Path("conversation_summaries.db"),
+                is_file=True,
                 kind="sqlite",
             ),
             Source(
@@ -105,7 +106,11 @@ class AntigravityCli(Harness):
                 target=Path("annotations"),
                 patterns=("*.pbtxt",),
             ),
-            Source(path=cli_dir / "history.jsonl", target=Path("history.jsonl")),
+            Source(
+                path=cli_dir / "history.jsonl",
+                target=Path("history.jsonl"),
+                is_file=True,
+            ),
         )
 
     def find_sessions(self, store_dir: Path) -> Iterator[Session]:
