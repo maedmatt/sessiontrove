@@ -2,27 +2,31 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
 
 from sessiontrove.archive_query import (
     UsageError,
     check_non_negative,
+    emit_freshness_warning,
     error_exit_code,
     require_archive_dir,
     resolve_archive_path,
 )
 from sessiontrove.harness import Harness
+from sessiontrove.records import SessionContext
 from sessiontrove.session_context import (
     ContextEntry,
     context_entry_json,
     group_context,
     limit_texts,
+    shorten_name,
 )
 from sessiontrove.session_index import (
+    AmbiguousSessionError,
     IndexedSession,
     load_indexed_sessions,
+    print_ambiguous_error,
     resolve_session_id,
 )
 from sessiontrove.text_format import (
@@ -31,11 +35,10 @@ from sessiontrove.text_format import (
     format_optional_timestamp,
     indent_archived_text,
     sanitize_line,
-    truncate_text,
+    sanitize_multiline,
 )
 
 LIMITS_NOTE = "Only what the agent saved to disk. The model may have received more."
-_NAME_MAX_CHARS = 100
 
 
 def run_context(
@@ -52,37 +55,53 @@ def run_context(
         root = require_archive_dir(resolve_archive_path(explicit_archive))
         indexed, harnesses = load_indexed_sessions(root)
         target = resolve_session_id(session_query, indexed)
-        entries = group_context(_read_items(target, harnesses))
+        context = _read_context(target, harnesses)
+        entries = group_context(context.items)
         chosen = _choose_entry(entries, item) if item is not None else None
+    except AmbiguousSessionError as error:
+        print_ambiguous_error(
+            error, command="context", explicit_archive=explicit_archive
+        )
+        return 1
     except (OSError, ValueError) as error:
         return error_exit_code(error)
     next_cmd = _next_command(entries, chosen, target, explicit_archive)
     if as_json:
-        shown = entries if chosen is None else (chosen,)
         payload = {
             "session": target.short_id,
             "agent": target.session.agent,
-            "note": LIMITS_NOTE,
+            "limits": LIMITS_NOTE,
             "entries": [
                 context_entry_json(entry, max_chars=max_chars if chosen else None)
-                for entry in shown
+                for entry in (entries if chosen is None else (chosen,))
             ],
             "next": next_cmd,
         }
-        print(encode_json(payload))
-        return 0
-    lines = _format_entry(chosen, max_chars) if chosen else _format_list(entries)
-    agent = sanitize_line(target.session.agent or "-")
-    print(f"session: {target.short_id}  agent: {agent}\n")
-    print("\n".join(lines))
-    print(f"\n{LIMITS_NOTE}")
-    if next_cmd is not None:
-        print(f"Next: {next_cmd}")
+        print(encode_json(payload | ({"note": context.note} if context.note else {})))
+    else:
+        print(_format_header(target, context.note))
+        lines = _format_entry(chosen, max_chars) if chosen else _format_list(entries)
+        print("\n".join(lines))
+        print(f"\n{LIMITS_NOTE}")
+        if next_cmd is not None:
+            print(f"Next: {next_cmd}")
+    emit_freshness_warning(
+        root, [entry.session for entry in indexed], explicit_archive=explicit_archive
+    )
     return 0
 
 
-def _read_items(target: IndexedSession, harnesses: dict[str, Harness]) -> Sequence[Any]:
-    """Return the context items of ``target``.
+def _format_header(target: IndexedSession, note: str | None) -> str:
+    """Return the lines above the entries, with any reader ``note``."""
+    agent = sanitize_line(target.session.agent or "-")
+    header = f"session: {target.short_id}  agent: {agent}\n"
+    return f"{header}note: {sanitize_line(note)}\n" if note else header
+
+
+def _read_context(
+    target: IndexedSession, harnesses: Mapping[str, Harness]
+) -> SessionContext:
+    """Return the context of ``target``.
 
     Raises:
       OSError: The session cannot be read.
@@ -110,7 +129,7 @@ def _format_list(entries: Sequence[ContextEntry]) -> list[str]:
         return ["No added context found in this session."]
     lines = [f"{'item':>4}  {'chars':>7}  {'times':>5}  {'versions':>8}  name"]
     for entry in entries:
-        name, _ = truncate_text(sanitize_line(entry.name), _NAME_MAX_CHARS, hint="")
+        name = shorten_name(sanitize_line(entry.name))
         lines.append(
             f"{entry.number:>4}  {entry.longest:>7}  {entry.times:>5}  "
             f"{len(entry.versions):>8}  {name}"
@@ -120,9 +139,11 @@ def _format_list(entries: Sequence[ContextEntry]) -> list[str]:
 
 def _format_entry(entry: ContextEntry, max_chars: int) -> list[str]:
     """Return the heading and the indented versions of one entry."""
-    limited = limit_texts(entry.versions, max_chars)
-    lines = [f"item {entry.number}: {sanitize_line(entry.name)}"]
-    for number, (version, (text, _)) in enumerate(limited, start=1):
+    texts = [sanitize_multiline(version.text) for version in entry.versions]
+    limited = limit_texts(texts, max_chars)
+    lines = [f"item {entry.number}: {shorten_name(sanitize_line(entry.name))}"]
+    for number, (text, _) in enumerate(limited, start=1):
+        version = entry.versions[number - 1]
         stamp = format_optional_timestamp(version.first)
         since = f", first {stamp}" if stamp else ""
         lines.append(
@@ -130,8 +151,7 @@ def _format_entry(entry: ContextEntry, max_chars: int) -> list[str]:
             f"(saved {version.times}x{since}):"
         )
         lines.append(indent_archived_text(text))
-    hidden = len(entry.versions) - len(limited)
-    if hidden:
+    if hidden := len(entry.versions) - len(limited):
         lines.append(f"\n[{hidden} more versions; pass --max-chars 0]")
     return lines
 

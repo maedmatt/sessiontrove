@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -194,3 +195,194 @@ def test_agent_without_saved_context_says_so(
     assert "No added context found" in capsys.readouterr().out
     assert main([*command, "--item", "1"]) == 2
     assert "has no added context" in capsys.readouterr().err
+
+
+def _context(
+    capsys: pytest.CaptureFixture[str], archive: Path, session: str, *options: str
+) -> dict[str, Any]:
+    arguments = ["context", session, "--archive", str(archive), "--json", *options]
+    assert main(arguments) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def _codex_line(kind: str, **payload: Any) -> dict[str, Any]:
+    return {"type": kind, "timestamp": STAMP, "payload": payload}
+
+
+def _codex_message(role: str, *texts: str) -> dict[str, Any]:
+    content = [{"type": "input_text", "text": text} for text in texts]
+    return _codex_line("response_item", type="message", role=role, content=content)
+
+
+def _write_codex_lines(archive: Path, *lines: dict[str, Any]) -> None:
+    meta = _codex_line("session_meta", id="codex-22222222", cwd="/w")
+    _write(archive, "codex/sessions/rollout-codex-22222222.jsonl", meta, *lines)
+
+
+def _write_pi_lines(archive: Path, *lines: dict[str, Any]) -> None:
+    header = {"type": "session", "id": "pi-33333333", "timestamp": STAMP, "cwd": "/w"}
+    _write(archive, "pi/sessions/p/pi-33333333.jsonl", header, *lines)
+
+
+def _pi_system(**fields: Any) -> dict[str, Any]:
+    return {"type": "message", "id": "s", "message": {"role": "system"} | fields}
+
+
+def test_codex_requests_of_the_user_are_not_context(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Text that only resembles added text, or was typed, is left out."""
+    copied = "# AGENTS.md instructions for /w\n\ntyped by hand"
+    _write_codex_lines(
+        tmp_path,
+        _codex_message("user", "# AGENTS.md changes\n\nplease"),
+        _codex_message("user", "Caveat: only on macOS"),
+        _codex_message("user", "<environment_contextual>x</environment_contextual>"),
+        _codex_message("user", copied),
+        _codex_line("event_msg", type="user_message", message=copied),
+    )
+    assert _context(capsys, tmp_path, "22222222")["entries"] == []
+
+
+def test_codex_turn_instructions_are_read_when_no_message_repeats_them(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A field of the turn appears once, and only without an equal message."""
+    _write_codex_lines(
+        tmp_path,
+        _codex_message("developer", "be brief"),
+        _codex_line(
+            "turn_context",
+            developer_instructions="be brief",
+            user_instructions="use uv",
+        ),
+    )
+    entries = _context(capsys, tmp_path, "22222222")["entries"]
+    names = [entry["name"] for entry in entries]
+    assert names == ["developer: message", "user_instructions"]
+
+
+def test_blocks_of_one_message_are_one_version(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Texts saved together stay together, in order."""
+    _write_codex_lines(tmp_path, _codex_message("developer", "alpha", "beta", "alpha"))
+    [entry] = _context(capsys, tmp_path, "22222222", "--item", "1")["entries"]
+    assert (entry["times"], entry["versions"]) == (1, 1)
+    assert entry["texts"][0]["text"] == "alpha\n\nbeta\n\nalpha"
+
+
+def test_pi_prompt_without_sections_falls_back_to_its_content(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An empty set of sections does not hide the prompt."""
+    _write_pi_lines(tmp_path, _pi_system(content="be kind", sections={}))
+    [entry] = _context(capsys, tmp_path, "33333333")["entries"]
+    assert (entry["name"], entry["chars"]) == ("system prompt", 7)
+
+
+def test_claude_texts_in_blocks_and_notifications_are_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Prompts and files made of text blocks count, and so do notifications."""
+
+    def attachment(number: int, **fields: Any) -> dict[str, Any]:
+        base = {"uuid": f"u{number}", "sessionId": "claude-11111111", "cwd": "/w"}
+        return base | {"timestamp": STAMP, "type": "attachment", "attachment": fields}
+
+    block = [{"type": "text", "text": "be kind"}]
+    notice = {"commandMode": "task-notification", "prompt": "task done"}
+    _write(
+        tmp_path,
+        "claude-code/projects/p/claude-11111111.jsonl",
+        attachment(1, type="prompt_snapshot", systemPrompt=block),
+        attachment(
+            2, type="instructions", files=[{"path": "/w/A.md", "content": block}]
+        ),
+        attachment(3, type="queued_command", **notice),
+        attachment(4, type="queued_command", prompt="typed by the user"),
+    )
+    entries = _context(capsys, tmp_path, "11111111")["entries"]
+    names = [entry["name"] for entry in entries]
+    assert names == ["system prompt", "instructions: /w/A.md", "notification"]
+
+
+def test_deeply_nested_tools_are_not_inflated_by_indentation(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The text stays close to the size of the saved data."""
+    nested: list[Any] = []
+    for _ in range(500):
+        nested = [nested]
+    _write_pi_lines(tmp_path, _pi_system(content="", toolsAdded=nested))
+    [entry] = _context(capsys, tmp_path, "33333333")["entries"]
+    assert entry["chars"] < 2_000
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+def test_limit_covers_many_versions_and_long_names(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], as_json: bool
+) -> None:
+    """Headings and names count, and left out versions are reported."""
+    name = "n" * 50_000
+    prompts = [_pi_system(sections={name: str(number)}) for number in range(2_000)]
+    _write_pi_lines(tmp_path, *prompts)
+    arguments = ["context", "33333333", "--item", "1", "--archive", str(tmp_path)]
+    assert main([*arguments, *(["--json"] if as_json else [])]) == 0
+    printed = capsys.readouterr().out
+    assert len(printed) < 30_000
+    if as_json:
+        [entry] = json.loads(printed)["entries"]
+        assert entry["omitted_versions"] == 2_000 - len(entry["texts"]) > 0
+    else:
+        assert "more versions; pass --max-chars 0" in printed
+
+
+def test_json_keeps_versions_that_differ_only_in_control_characters(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Texts are returned exactly as saved."""
+    texts = ["a\nb", "a\r\nb", "a\x1b[0m\nb"]
+    _write_pi_lines(tmp_path, *(_pi_system(content=text) for text in texts))
+    [entry] = _context(capsys, tmp_path, "33333333", "--item", "1")["entries"]
+    assert [version["text"] for version in entry["texts"]] == texts
+
+
+def test_unreadable_number_hides_only_its_own_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A number too long to convert does not stop the reader."""
+    _write_pi_lines(tmp_path, _pi_system(content="one"), _pi_system(content="two"))
+    path = tmp_path / "laptop/pi/sessions/p/pi-33333333.jsonl"
+    lines = path.read_text().splitlines()
+    lines.insert(2, '{"type": "custom", "data": ' + "9" * 5_000 + "}")
+    path.write_text("\n".join(lines) + "\n")
+    [entry] = _context(capsys, tmp_path, "33333333")["entries"]
+    assert entry["versions"] == 2
+
+
+def test_older_copy_is_announced(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The reader note of a damaged newer copy reaches text and JSON."""
+    _write_codex(tmp_path)
+    plain = tmp_path / "laptop/codex/sessions/rollout-codex-22222222.jsonl"
+    os.utime(plain, (1_000, 1_000))
+    plain.with_name(plain.name + ".zst").write_bytes(b"damaged")
+    assert "damaged" in _context(capsys, tmp_path, "22222222")["note"]
+    assert main(["context", "22222222", "--archive", str(tmp_path)]) == 0
+    assert "note: The newest archived copy" in capsys.readouterr().out
+
+
+def test_ambiguous_id_lists_the_candidates(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Several matches are printed with an example for this command."""
+    for name in ("match-aaaa1111", "match-bbbb2222"):
+        header = {"type": "session", "id": name, "timestamp": STAMP, "cwd": "/w"}
+        _write(tmp_path, f"pi/sessions/p/{name}.jsonl", header)
+    assert main(["context", "match", "--archive", str(tmp_path)]) == 1
+    errors = capsys.readouterr().err
+    assert "aaaa1111" in errors
+    assert "bbbb2222" in errors
+    assert "Example: sessiontrove context" in errors

@@ -11,13 +11,12 @@ nearest parent that is shown.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from sessiontrove.authors import build_user_record
+from sessiontrove.authors import build_user_record, classify_text
 from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._blocks import (
     convert_content_block,
@@ -28,7 +27,9 @@ from sessiontrove.harnesses._blocks import (
 )
 from sessiontrove.harnesses._common import (
     TEMPORARY_PATTERNS,
+    build_context_items,
     follow_redirects,
+    format_json,
     format_preview,
     format_tool_definitions,
     iter_head_records,
@@ -51,6 +52,7 @@ from sessiontrove.records import (
     Record,
     RecordHeader,
     Session,
+    SessionContext,
     TextPart,
     Transcript,
     UnknownRecord,
@@ -79,10 +81,9 @@ _STATE_RECORD_TYPES = frozenset(
 )
 
 
-# Attachments that hold a message of the user or bookkeeping of Claude Code.
+# Attachments that hold bookkeeping of Claude Code and no text for the model.
 _OTHER_ATTACHMENTS = frozenset(
     {
-        "queued_command",
         "command_permissions",
         "credential_org",
         "deferred_tools_record",
@@ -180,23 +181,21 @@ class ClaudeCode(Harness):
             cwd=cwd,
         )
 
-    def context(self, session: Session) -> Sequence[ContextItem]:
+    def context(self, session: Session) -> SessionContext:
         items: list[ContextItem] = []
         with open(session.path, encoding="utf-8", errors="replace") as handle:
             for _, _, record in iter_json_lines(handle):
-                if record is None:
-                    continue
-                timestamp = non_empty_str(record.get("timestamp"))
-                items.extend(
-                    ContextItem(name, text, timestamp)
-                    for name, text in _read_context_texts(record)
-                )
-        return items
+                if record is not None:
+                    timestamp = non_empty_str(record.get("timestamp"))
+                    items += build_context_items(_read_context_texts(record), timestamp)
+        return SessionContext(tuple(items))
 
 
 def _read_context_texts(record: JsonObject) -> list[tuple[str, str]]:
     """Return ``(name, text)`` for each text that ``record`` adds to the context."""
     attachment = record.get("attachment")
+    if _is_queued_command(record) and isinstance(attachment, dict):
+        return _read_queued_texts(record, attachment)
     if record.get("type") == "attachment" and isinstance(attachment, dict):
         return _read_attachment_texts(attachment)
     message = record.get("message")
@@ -204,6 +203,16 @@ def _read_context_texts(record: JsonObject) -> list[tuple[str, str]]:
         texts = extract_block_texts(message.get("content"))
         return [("message added by Claude Code", text) for text in texts]
     return []
+
+
+def _read_queued_texts(
+    record: JsonObject, attachment: JsonObject
+) -> list[tuple[str, str]]:
+    """Return the texts of a queued message, unless a person or agent wrote it."""
+    texts = extract_block_texts(attachment.get("prompt"))
+    kind, sender = _read_queued_origin(record, attachment)
+    author, _ = classify_text("\n".join(texts), origin_kind=kind, origin_sender=sender)
+    return [("notification", text) for text in texts] if author == "system" else []
 
 
 def _read_attachment_texts(attachment: JsonObject) -> list[tuple[str, str]]:
@@ -226,15 +235,18 @@ def _read_attachment_texts(attachment: JsonObject) -> list[tuple[str, str]]:
         if text := _join_text(attachment.get(key)):
             return [(name, text)]
     details = {key: value for key, value in attachment.items() if key != "type"}
-    return [(name, json.dumps(details, indent=2, ensure_ascii=False))]
+    return [(name, format_json(details))]
 
 
 def _join_text(value: Any) -> str:
-    """Return the text of a string, a list of texts, or an object with content."""
+    """Return the text of a string, a list of texts or blocks, or an object."""
     if isinstance(value, dict):
         value = value.get("content")
     if isinstance(value, list):
-        return "\n\n".join(text for text in value if isinstance(text, str))
+        blocks = [
+            block.get("text") if isinstance(block, dict) else block for block in value
+        ]
+        return "\n\n".join(text for text in blocks if isinstance(text, str))
     return value if isinstance(value, str) else ""
 
 

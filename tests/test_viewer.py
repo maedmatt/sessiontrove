@@ -643,7 +643,7 @@ def test_serves_the_context_of_a_session(tmp_path: Path) -> None:
     with run_server(tmp_path) as server:
         session_id = quote(json.loads(get(server, "/api/sessions")[2])[0]["id"])
         status, _, body = get(server, f"/api/context?id={session_id}")
-        [entry] = json.loads(body)
+        [entry] = json.loads(body)["entries"]
         assert status == 200
         assert (entry["name"], entry["texts"][0]["text"]) == (
             "system prompt",
@@ -1112,12 +1112,12 @@ for (const session of cyclicSessions) {
 }
 
 // The context view shows a summary line and every version of a text.
-sandbox.renderContext([
+sandbox.renderContext({ note: "older copy", entries: [
   {
     name: "system prompt", chars: 1200, times: 3, versions: 2,
     texts: [{ text: "one", times: 2 }, { text: "two", times: 1 }],
   },
-]);
+] });
 const contextText = collectText(byId.get("conversation"));
 assert.match(contextText, /system prompt \(1,200 chars, saved 3x, 2 versions\)/);
 assert.match(contextText, /one.*two/);

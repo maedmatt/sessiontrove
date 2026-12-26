@@ -429,6 +429,15 @@ class ContextItem:
         _set_normalized(self, _CONTEXT_FIELDS)
 
 
+@dataclass(frozen=True, slots=True)
+class SessionContext:
+    """The texts that the harness added to one session, in file order."""
+
+    items: tuple[ContextItem, ...] = ()
+    note: str | None = None
+    """Reader warning, such as the use of an older copy, if any."""
+
+
 _WIRE_TAGS: dict[type, tuple[str, str]] = {
     UserRecord: ("kind", "user"),
     AssistantRecord: ("kind", "assistant"),

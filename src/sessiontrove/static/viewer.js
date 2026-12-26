@@ -102,7 +102,7 @@ function renderAuthorFilter() {
       saveAuthorFilter(value);
       renderAuthorFilter();
       renderSessionList();
-      if (state.session) renderConversation(state.session);
+      if (state.session) showConversation();
     });
     box.append(button);
   }
@@ -240,25 +240,27 @@ async function toggleContext() {
   }
   state.showsContext = true;
   $("toggle-context").classList.toggle("on", true);
-  let entries;
+  let context;
   try {
-    entries = await fetchJSON(`/api/context?id=${encodeURIComponent(session.id)}`);
+    context = await fetchJSON(`/api/context?id=${encodeURIComponent(session.id)}`);
   } catch (error) {
-    entries = null;
+    context = null;
   }
   // The user may have opened another session or gone back in the meantime.
   if (state.session !== session || !state.showsContext) return;
-  renderContext(entries);
+  renderContext(context);
 }
 
-function renderContext(entries) {
+function renderContext(context) {
   const container = $("conversation");
   container.replaceChildren();
   if (state.expanded) setExpanded(false);
-  if (!entries) {
+  if (!context) {
     container.append(el("p", "session-empty", "Failed to load the context."));
     return;
   }
+  const entries = context.entries;
+  if (context.note) container.append(el("p", "context-note", context.note));
   container.append(
     el(
       "p",
@@ -266,7 +268,7 @@ function renderContext(entries) {
       entries.length
         ? "Added by the agent program, not typed by a person. Only what it saved " +
           "to disk; the model may have received more."
-        : "This agent saved no added context for this session."
+        : "No added context found in this session."
     )
   );
   for (const entry of entries) {
@@ -441,7 +443,7 @@ function renderSegments(session, segments) {
     button.addEventListener("click", () => {
       state.activeLeaf = tipBelow(session, tip);
       renderBranches(session);
-      renderConversation(session);
+      showConversation();
     });
     item.append(button);
     if (segment.children.length) {

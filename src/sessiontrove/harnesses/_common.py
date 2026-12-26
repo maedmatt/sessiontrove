@@ -14,7 +14,13 @@ from typing import Any, TextIO
 from urllib.parse import unquote, urlsplit
 
 from sessiontrove.harness import JsonObject
-from sessiontrove.records import Record, RecordHeader, Session, UnknownRecord
+from sessiontrove.records import (
+    ContextItem,
+    Record,
+    RecordHeader,
+    Session,
+    UnknownRecord,
+)
 
 READER_ERRORS = (
     OSError,
@@ -44,6 +50,7 @@ PREVIEW_RECORDS = 50
 
 PREVIEW_CHARS = 160
 """Maximum length of a session preview string."""
+_MAX_INDENT_GROWTH = 5
 
 
 class _OversizedLine:
@@ -111,7 +118,7 @@ def parse_json_line(line: str) -> JsonObject | None:
     """Return the JSON object on ``line``, or None when the line holds none."""
     try:
         record = json.loads(line)
-    except json.JSONDecodeError:
+    except ValueError, RecursionError:
         return None
     return record if isinstance(record, dict) else None
 
@@ -178,7 +185,37 @@ def format_tool_definitions(tools: Any) -> list[tuple[str, str]]:
     """Return a named context text for a non-empty list of tool definitions."""
     if not isinstance(tools, list) or not tools:
         return []
-    return [("tool definitions", json.dumps(tools, indent=2, ensure_ascii=False))]
+    return [("tool definitions", format_json(tools))]
+
+
+def format_json(value: Any) -> str:
+    """Format ``value`` as indented JSON, or compact when indenting inflates it.
+
+    The indentation of deeply nested data grows with the square of its depth.
+    """
+    compact = json.dumps(value, ensure_ascii=False)
+    limit = _MAX_INDENT_GROWTH * len(compact) + 1_000
+    chunks: list[str] = []
+    length = 0
+    for chunk in json.JSONEncoder(indent=2, ensure_ascii=False).iterencode(value):
+        chunks.append(chunk)
+        length += len(chunk)
+        if length > limit:
+            return compact
+    return "".join(chunks)
+
+
+def build_context_items(
+    texts: Iterable[tuple[str, str]], timestamp: str | None
+) -> list[ContextItem]:
+    """Build one item per name from the ``(name, text)`` pairs of one record."""
+    by_name: dict[str, list[str]] = {}
+    for name, text in texts:
+        by_name.setdefault(name, []).append(text)
+    return [
+        ContextItem(name, "\n\n".join(parts), timestamp)
+        for name, parts in by_name.items()
+    ]
 
 
 def real_dir(base: Path, *parts: str) -> Path | None:

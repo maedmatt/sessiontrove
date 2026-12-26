@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Generator, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from compression import zstd
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -23,6 +23,7 @@ from sessiontrove.authors import build_user_record, classify_text
 from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._common import (
     READER_ERRORS,
+    build_context_items,
     chain_records,
     format_preview,
     format_tool_definitions,
@@ -46,6 +47,7 @@ from sessiontrove.records import (
     Record,
     RecordHeader,
     Session,
+    SessionContext,
     TextPart,
     ThinkingLevelRecord,
     ThinkingPart,
@@ -63,8 +65,15 @@ _ROLLOUT_SUFFIXES = (".jsonl", ".jsonl.zst")
 _OLDER_COPY_NOTE = (
     "The newest archived copy of this session is damaged. This is the other copy."
 )
-# Messages with the role ``user`` that Codex itself writes.
-_ADDED_PREFIXES = ("# AGENTS.md", "<environment_context", "<user_instructions")
+# Texts with the role ``user`` that Codex itself writes.
+_ADDED_MESSAGE_RE = re.compile(
+    r"\s*(?:# AGENTS\.md instructions\b|<(environment_context|user_instructions|"
+    r"turn_aborted|subagent_notification|recommended_plugins|skill|"
+    r"in-app-browser-context|external_codex_apps_open_page|"
+    r"guardian_tool_descriptions)(?:\s[^>]*)?>)"
+)
+# Fields of a turn that repeat a message, except when Codex saved no message.
+_TURN_FIELD_NAMES = ("developer_instructions", "user_instructions")
 _LEADING_TAG_RE = re.compile(r"\s*<([A-Za-z][\w-]{0,60})")
 _ROLLOUT_DIRS = ("sessions", "archived_sessions")
 _SKIPPED_EVENTS = frozenset(
@@ -132,33 +141,19 @@ class Codex(Harness):
         )
 
     def parse(self, session: Session) -> Transcript:
-        sibling = _find_sibling(session.path)
-        is_older = sibling is not None and _rank_copy(sibling) > _rank_copy(
-            session.path
+        transcript, note = _read_newest_copy(
+            session, lambda path: self._parse_rollout(session, path)
         )
-        note = session.note or (_OLDER_COPY_NOTE if is_older else None)
-        try:
-            return self._parse_rollout(session, session.path, note)
-        except OSError:
-            if sibling is None or not _is_same_session(sibling, session):
-                raise
-            return self._parse_rollout(session, sibling, _OLDER_COPY_NOTE)
+        return replace(transcript, note=note)
 
-    def context(self, session: Session) -> Sequence[ContextItem]:
-        try:
-            return _read_context(session.path)
-        except OSError:
-            sibling = _find_sibling(session.path)
-            if sibling is None or not _is_same_session(sibling, session):
-                raise
-            return _read_context(sibling)
+    def context(self, session: Session) -> SessionContext:
+        items, note = _read_newest_copy(session, _read_context)
+        return SessionContext(items, note)
 
     # Private methods.
 
-    def _parse_rollout(
-        self, session: Session, path: Path, note: str | None
-    ) -> Transcript:
-        """Return the transcript in ``path``, carrying any reader ``note``."""
+    def _parse_rollout(self, session: Session, path: Path) -> Transcript:
+        """Return the transcript in ``path``."""
         records: list[Record] = []
         session_id: str | None = None
         started: str | None = None
@@ -206,24 +201,52 @@ class Codex(Harness):
             title=session.title or _title_for_session(session, session_id),
             started=started,
             cwd=cwd,
-            note=note,
         )
 
 
-def _read_context(path: Path) -> list[ContextItem]:
+def _read_newest_copy[T](
+    session: Session, read: Callable[[Path], T]
+) -> tuple[T, str | None]:
+    """Read the newest readable copy of a rollout, with a note if it is older.
+
+    Raises:
+      OSError: No copy of the session can be read.
+    """
+    sibling = _find_sibling(session.path)
+    is_older = sibling is not None and _rank_copy(sibling) > _rank_copy(session.path)
+    try:
+        note = session.note or (_OLDER_COPY_NOTE if is_older else None)
+        return read(session.path), note
+    except OSError:
+        if sibling is None or not _is_same_session(sibling, session):
+            raise
+        return read(sibling), _OLDER_COPY_NOTE
+
+
+def _read_context(path: Path) -> tuple[ContextItem, ...]:
     """Return the base instructions and the messages that Codex itself added."""
     items: list[ContextItem] = []
+    typed: set[str] = set()
     with _open_rollout(path) as handle:
         for _, _, record in iter_json_lines(handle):
             payload = record.get("payload") if record is not None else None
             if record is None or not isinstance(payload, dict):
                 continue
+            if record.get("type") == "event_msg":
+                typed.update(text.strip() for text in _read_user_texts(payload) or ())
+                continue
             timestamp = non_empty_str(record.get("timestamp"))
-            items.extend(
-                ContextItem(name, text, timestamp)
-                for name, text in _read_context_texts(record.get("type"), payload)
-            )
-    return items
+            texts = _read_context_texts(record.get("type"), payload)
+            items += build_context_items(texts, timestamp)
+    # Codex saves a message of the user a second time, as an event.
+    items = [item for item in items if item.text.strip() not in typed]
+    messages = [item.text for item in items if item.name not in _TURN_FIELD_NAMES]
+    return tuple(
+        item
+        for item in items
+        if item.name not in _TURN_FIELD_NAMES
+        or not any(item.text.strip() in message for message in messages)
+    )
 
 
 def _read_context_texts(kind: Any, payload: JsonObject) -> list[tuple[str, str]]:
@@ -233,6 +256,9 @@ def _read_context_texts(kind: Any, payload: JsonObject) -> list[tuple[str, str]]
         text = base.get("text") if isinstance(base, dict) else base
         prompt = [("base instructions", text)] if isinstance(text, str) else []
         return prompt + format_tool_definitions(payload.get("dynamic_tools"))
+    if kind == "turn_context":
+        fields = ((name, payload.get(name)) for name in _TURN_FIELD_NAMES)
+        return [(name, text) for name, text in fields if isinstance(text, str)]
     role = payload.get("role")
     content = payload.get("content")
     if payload.get("type") != "message" or not isinstance(content, list):
@@ -247,10 +273,9 @@ def _read_context_texts(kind: Any, payload: JsonObject) -> list[tuple[str, str]]
     if role != "user":
         return []
     return [
-        (_read_tag(text) or "AGENTS.md", text)
+        (match[1] or "AGENTS.md", text)
         for text in texts
-        if text.lstrip().startswith(_ADDED_PREFIXES)
-        or classify_text(text)[0] == "system"
+        if (match := _ADDED_MESSAGE_RE.match(text))
     ]
 
 

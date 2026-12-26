@@ -191,10 +191,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _send_context(self, session_id: str) -> None:
         self._send_from_session(
             session_id,
-            lambda harness, session: [
-                context_entry_json(entry)
-                for entry in group_context(harness.context(session))
-            ],
+            _read_context_payload,
         )
 
     def _send_from_session(
@@ -303,6 +300,13 @@ def _send_bytes(sender: _ByteSender, data: bytes | memoryview) -> None:
         offset += sent
         retries = 0
         backoff_s = _ENOBUFS_BACKOFF_S
+
+
+def _read_context_payload(harness: Harness, session: Session) -> _Payload:
+    """Return the note and the full context entries of one session."""
+    context = harness.context(session)
+    entries = [context_entry_json(entry) for entry in group_context(context.items)]
+    return {"note": context.note, "entries": entries}
 
 
 def _encode_payload(payload: _Payload) -> bytes:

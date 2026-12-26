@@ -10,6 +10,7 @@ from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeGuard
 
 from sessiontrove.archive_query import UsageError
 from sessiontrove.session_index import IndexedSession
@@ -31,15 +32,17 @@ class ProjectMatchNote:
 def resolve_project_matcher(
     project: str, indexed: Sequence[IndexedSession]
 ) -> tuple[Callable[[str | None], bool], str | None]:
-    """Return ``(matcher, exact_folder_name)`` for ``--project``.
-
-    No real directory contains a null character, so one that does never matches.
-    """
+    """Return ``(matcher, exact_folder_name)`` for ``--project``."""
     folders = [item.session.cwd for item in indexed]
     matcher, exact_name = _choose_matcher(
-        project, [cwd for cwd in folders if cwd and "\0" not in cwd]
+        project, [cwd for cwd in folders if _is_possible(cwd)]
     )
-    return (lambda cwd: bool(cwd) and "\0" not in cwd and matcher(cwd)), exact_name
+    return (lambda cwd: _is_possible(cwd) and matcher(cwd)), exact_name
+
+
+def _is_possible(cwd: str | None) -> TypeGuard[str]:
+    """Return whether ``cwd`` can exist: no real path contains a null character."""
+    return bool(cwd) and "\0" not in cwd
 
 
 def _choose_matcher(
@@ -84,7 +87,7 @@ def build_other_folders_note(
     counts: Counter[str] = Counter()
     for item in candidates:
         cwd = item.session.cwd
-        if not cwd or exact_matcher(cwd) or needle not in cwd.lower():
+        if not _is_possible(cwd) or exact_matcher(cwd) or needle not in cwd.lower():
             continue
         counts[_matching_folder_label(cwd, needle)] += 1
     if not counts:

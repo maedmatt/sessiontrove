@@ -16,6 +16,7 @@ from sessiontrove.authors import build_user_record, classify_parts
 from sessiontrove.harness import JsonObject
 from sessiontrove.harnesses._blocks import extract_block_texts, list_content_blocks
 from sessiontrove.harnesses._common import (
+    build_context_items,
     format_preview,
     format_tool_definitions,
     iter_head_records,
@@ -39,6 +40,7 @@ from sessiontrove.records import (
     Record,
     RecordHeader,
     Session,
+    SessionContext,
     TextPart,
     ThinkingLevelRecord,
     ThinkingPart,
@@ -96,19 +98,15 @@ def parse_session(path: Path, agent: str) -> Transcript:
     )
 
 
-def read_context(path: Path) -> list[ContextItem]:
+def read_context(path: Path) -> SessionContext:
     """Return the system prompts and other texts added by the harness."""
     items: list[ContextItem] = []
     with open(path, encoding="utf-8", errors="replace") as handle:
         for _, _, record in iter_json_lines(handle):
-            if record is None:
-                continue
-            timestamp = non_empty_str(record.get("timestamp"))
-            items.extend(
-                ContextItem(name, text, timestamp)
-                for name, text in _read_context_texts(record)
-            )
-    return items
+            if record is not None:
+                timestamp = non_empty_str(record.get("timestamp"))
+                items += build_context_items(_read_context_texts(record), timestamp)
+    return SessionContext(tuple(items))
 
 
 def _read_context_texts(record: JsonObject) -> list[tuple[str, str]]:
@@ -126,11 +124,13 @@ def _read_context_texts(record: JsonObject) -> list[tuple[str, str]]:
     tools = format_tool_definitions(message.get("toolsAdded"))
     sections = message.get("sections")
     if role == "system" and isinstance(sections, dict):
-        return [
+        named = [
             (f"system prompt: {name}", text)
             for name, text in sections.items()
-            if isinstance(text, str)
-        ] + tools
+            if isinstance(text, str) and text.strip()
+        ]
+        if named:
+            return named + tools
     name = "system prompt" if role == "system" else f"{role} message"
     texts = extract_block_texts(message.get("content"))
     return [(name, text) for text in texts] + tools

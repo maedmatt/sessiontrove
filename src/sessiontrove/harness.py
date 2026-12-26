@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from sessiontrove.records import ContextItem, Session, Transcript
+from sessiontrove.records import Session, SessionContext, Transcript
 
 JsonObject = dict[str, Any]
 """A JSON object read from a harness file."""
@@ -170,7 +170,7 @@ class Harness(ABC):
             "must implement parse()."
         )
 
-    def context(self, session: Session) -> Sequence[ContextItem]:
+    def context(self, session: Session) -> SessionContext:
         """Return the texts that the harness added to a session, in file order.
 
         Examples are the system prompt, instruction files, and skill lists. Only
@@ -179,7 +179,7 @@ class Harness(ABC):
         Raises:
           OSError: The session cannot be read.
         """
-        return ()
+        return SessionContext()
 
     def asset(self, session: Session, filename: str) -> Asset | None:
         """Return the attachment ``filename`` of a session, or None to refuse it.
