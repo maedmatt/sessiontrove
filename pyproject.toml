@@ -6,7 +6,9 @@ readme = "README.md"
 requires-python = ">=3.14"
 license = "MIT"
 license-files = ["LICENSE"]
-dependencies = []
+dependencies = [
+    "tyro>=1.0.17,<2",
+]
 
 [project.urls]
 Repository = "https://github.com/maedmatt/sessiontrove"
