@@ -77,11 +77,11 @@ def test_temp_dir_is_emptied_at_start_and_end_under_lock(
     write(session)
     machine_dir = tmp_path / "archive" / machine
     temp_dir = machine_dir / ".sessiontrove-tmp"
-    write(temp_dir / "leftover-from-crash", "partial")
+    write(temp_dir / "copy-abcd1234", "partial")
 
     with ArchiveWriter(machine_dir) as writer:
         assert os.listdir(temp_dir) == []
-        write(temp_dir / "mid-run-leftover", "partial")
+        write(temp_dir / "copy-abcd1234-wal", "partial")
         writer.copy(session, "agent", Path("sessions/session.jsonl"))
 
     assert not temp_dir.exists()
@@ -98,7 +98,7 @@ def test_symlinked_temp_dir_is_rejected_without_touching_target(
     machine_dir.mkdir(parents=True)
     (machine_dir / ".sessiontrove-tmp").symlink_to(elsewhere)
 
-    with pytest.raises(OSError, match="is a symbolic link"):
+    with pytest.raises(OSError, match="is not a real directory"):
         ArchiveWriter(machine_dir)
 
     assert (elsewhere / "important.txt").read_text(encoding="utf-8") == "keep"
@@ -114,7 +114,7 @@ def test_temp_dir_is_not_emptied_when_locking_is_unsupported(
     session = tmp_path / "sessions/session.jsonl"
     write(session, "conversation")
     machine_dir = tmp_path / "archive" / machine
-    other_run_tmp = machine_dir / ".sessiontrove-tmp/other-run"
+    other_run_tmp = machine_dir / ".sessiontrove-tmp/copy-other_01"
     write(other_run_tmp, "in use")
 
     def refuse_flock(fd: int, op: int) -> None:
@@ -215,3 +215,18 @@ def test_unsupported_lock_warns_and_continues(
         assert writer.copy(session, "agent", Path("sessions/session.jsonl")).copied
 
     assert any("cannot lock" in warning for warning in warnings)
+
+
+def test_temp_dir_with_foreign_content_is_refused_and_kept(
+    tmp_path: Path, machine: str, write: Callable[..., None]
+) -> None:
+    """Data that no run created is never deleted, even in the temporary directory."""
+    temp_dir = tmp_path / "archive" / machine / ".sessiontrove-tmp"
+    write(temp_dir / "kept/only.jsonl", "archived earlier")
+    write(temp_dir / "copy-abcd1234", "partial")
+
+    with pytest.raises(OSError, match="is reserved for temporary files"):
+        ArchiveWriter(tmp_path / "archive" / machine)
+
+    kept = temp_dir / "kept/only.jsonl"
+    assert kept.read_text(encoding="utf-8") == "archived earlier"

@@ -86,7 +86,8 @@ class ArchiveWriter:
         if descriptor is None:
             return
         try:
-            clear_temp_dir(self._temp_dir, remove_dir=True)
+            clear_temp_dir(self._temp_dir)
+            self._temp_dir.rmdir()
         except OSError:
             pass
         finally:

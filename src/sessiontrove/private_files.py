@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import errno
 import os
-import shutil
+import re
 import stat
 import tempfile
 from collections.abc import Generator
@@ -23,6 +23,10 @@ else:
     fcntl = _fcntl
 
 TEMPORARY_DIR_NAME = ".sessiontrove-tmp"
+_TEMPORARY_PREFIX = "copy-"
+_TEMPORARY_NAME = re.compile(
+    rf"{_TEMPORARY_PREFIX}\w{{8}}(?:{'|'.join(SQLITE_COMPANION_SUFFIXES)})?"
+)
 # Errnos returned when a filesystem or platform cannot lock a directory fd.
 _LOCK_UNSUPPORTED_ERRNOS = frozenset(
     {
@@ -128,49 +132,44 @@ def prepare_dir(directory: Path, prepared_dirs: set[Path]) -> None:
 
 
 def prepare_temp_dir(temp_dir: Path, *, clear: bool) -> None:
-    """Create the private temporary directory and empty it when ``clear`` is set."""
+    """Create the private temporary directory and empty it when ``clear`` is set.
+
+    Raises:
+      OSError: The path holds something that no run created, which is kept.
+    """
     try:
         mode = os.lstat(temp_dir).st_mode
     except FileNotFoundError:
         temp_dir.mkdir(mode=0o700, exist_ok=True)
         return
-    if stat.S_ISLNK(mode):
-        raise OSError(f"{temp_dir} in the archive is a symbolic link")
     if not stat.S_ISDIR(mode):
-        raise OSError(f"{temp_dir} in the archive is not a directory")
+        raise OSError(f"{temp_dir} in the archive is not a real directory")
+    foreign = [name for name in os.listdir(temp_dir) if not _is_temporary(name)]
+    if foreign:
+        raise OSError(
+            f"{temp_dir} is reserved for temporary files but holds {foreign[0]!r}. "
+            "Move it elsewhere, or use another --machine name."
+        )
     if clear:
         clear_temp_dir(temp_dir)
 
 
-def clear_temp_dir(temp_dir: Path, *, remove_dir: bool = False) -> None:
-    """Delete everything inside ``temp_dir`` without following symlinks."""
-    try:
-        mode = os.lstat(temp_dir).st_mode
-    except FileNotFoundError:
-        return
-    if not stat.S_ISDIR(mode):
-        return
-    with os.scandir(temp_dir) as entries:
-        items = [(entry.path, entry.is_dir(follow_symlinks=False)) for entry in entries]
-    for item_path, is_dir in items:
-        try:
-            if is_dir:
-                shutil.rmtree(item_path)
-            else:
-                os.unlink(item_path)
-        except FileNotFoundError:
-            continue
-    if remove_dir:
-        try:
-            temp_dir.rmdir()
-        except OSError:
-            pass
+def clear_temp_dir(temp_dir: Path) -> None:
+    """Delete the temporary files of earlier copies, and nothing else."""
+    for name in os.listdir(temp_dir):
+        if _is_temporary(name):
+            (temp_dir / name).unlink(missing_ok=True)
+
+
+def _is_temporary(name: str) -> bool:
+    """Return whether ``name`` is one that :func:`temporary_path` creates."""
+    return _TEMPORARY_NAME.fullmatch(name) is not None
 
 
 @contextmanager
 def temporary_path(directory: Path) -> Generator[Path]:
     """Yield an empty file with mode 0600 and delete what is left of it."""
-    handle, name = tempfile.mkstemp(dir=directory)
+    handle, name = tempfile.mkstemp(dir=directory, prefix=_TEMPORARY_PREFIX)
     os.close(handle)
     temporary = Path(name)
     try:
