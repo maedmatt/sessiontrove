@@ -7,11 +7,174 @@ objects read by ``static/viewer.js`` from the dataclass fields.
 
 from __future__ import annotations
 
+import math
+import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, fields
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 
 type Author = Literal["user", "agent", "system"]
+
+_MIN_TZ = timezone(timedelta(hours=-14))
+_MAX_TZ = timezone(timedelta(hours=14))
+_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def _replace_surrogates(value: str) -> str:
+    """Replace unpaired UTF-16 surrogates in ``value`` with U+FFFD."""
+    if value.isascii():
+        return value
+    return _SURROGATE_RE.sub("\ufffd", value)
+
+
+def _clean_str(value: Any) -> str:
+    """Return ``value`` as a valid UTF-8 string, or ``""`` when not a string."""
+    return _replace_surrogates(value) if isinstance(value, str) else ""
+
+
+def _clean_opt_str(value: Any) -> str | None:
+    """Return ``value`` as a valid UTF-8 string, or None when not a string."""
+    return _replace_surrogates(value) if isinstance(value, str) else None
+
+
+def _clean_timestamp(value: Any) -> str | None:
+    """Return ``value`` when it is an ISO timestamp showable in any timezone."""
+    text = _clean_opt_str(value)
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text)
+        utc = (
+            parsed.replace(tzinfo=UTC)
+            if parsed.tzinfo is None
+            else parsed.astimezone(UTC)
+        )
+        utc.astimezone(_MIN_TZ)
+        utc.astimezone(_MAX_TZ)
+        utc.astimezone()
+        utc.timestamp()
+    except ValueError, OverflowError, OSError:
+        return None
+    return text
+
+
+def _clean_opt_int(value: Any) -> int | None:
+    """Return ``value`` when it is an int (excluding bool), else None."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _clean_opt_float(value: Any) -> float | None:
+    """Return ``value`` when it is a finite real number (excluding bool), else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value):
+        return None
+    return value if isinstance(value, float) else float(value)
+
+
+def _clean_nested(value: Any) -> Any:
+    """Replace unpaired surrogates in strings nested inside JSON-like containers."""
+    if isinstance(value, str):
+        return _replace_surrogates(value)
+    if isinstance(value, list):
+        cleaned = [_clean_nested(item) for item in value]
+        return (
+            cleaned
+            if any(a is not b for a, b in zip(cleaned, value, strict=True))
+            else value
+        )
+    if isinstance(value, tuple):
+        cleaned_t = tuple(_clean_nested(item) for item in value)
+        return (
+            cleaned_t
+            if any(a is not b for a, b in zip(cleaned_t, value, strict=True))
+            else value
+        )
+    if isinstance(value, dict):
+        return _clean_dict(value)
+    return value
+
+
+def _clean_dict(mapping: dict[Any, Any]) -> dict[Any, Any]:
+    """Replace unpaired surrogates inside keys and values of ``mapping``."""
+    changed = False
+    out: dict[Any, Any] = {}
+    for key, item in mapping.items():
+        clean_key = _clean_nested(key)
+        clean_item = _clean_nested(item)
+        if clean_key is not key or clean_item is not item:
+            changed = True
+        out[clean_key] = clean_item
+    return out if changed else mapping
+
+
+def _set_normalized(
+    instance: Any, normalizers: Sequence[tuple[str, Callable[[Any], Any]]]
+) -> None:
+    """Normalize selected fields on a frozen dataclass during ``__post_init__``."""
+    for name, clean in normalizers:
+        current = getattr(instance, name)
+        cleaned = clean(current)
+        if cleaned is not current:
+            object.__setattr__(instance, name, cleaned)
+
+
+_SESSION_FIELDS = (
+    ("key", _clean_str),
+    ("id", _clean_opt_str),
+    ("agent", _clean_opt_str),
+    ("machine", _clean_opt_str),
+    ("name", _clean_opt_str),
+    ("session_id", _clean_opt_str),
+    ("title", _clean_opt_str),
+    ("preview", _clean_str),
+    ("started", _clean_timestamp),
+    ("updated", _clean_timestamp),
+    ("sender", _clean_opt_str),
+    ("cwd", _clean_opt_str),
+    ("parent_session", _clean_opt_str),
+)
+_TEXT_FIELDS = (("text", _clean_opt_str),)
+_TOOL_CALL_FIELDS = (("name", _clean_opt_str), ("arguments", _clean_nested))
+_IMAGE_FIELDS = (
+    ("mime_type", _clean_opt_str),
+    ("data", _clean_opt_str),
+    ("file", _clean_opt_str),
+    ("name", _clean_opt_str),
+)
+_ATTACHMENT_FIELDS = (
+    ("name", _clean_opt_str),
+    ("mime_type", _clean_opt_str),
+    ("file", _clean_opt_str),
+    ("size", _clean_opt_int),
+)
+_RAW_FIELDS = (("raw", _clean_nested),)
+_HEADER_FIELDS = (
+    ("id", _clean_str),
+    ("parent_id", _clean_opt_str),
+    ("timestamp", _clean_timestamp),
+)
+_USER_FIELDS = (("sender", _clean_opt_str),)
+_ASSISTANT_FIELDS = (("model", _clean_opt_str), ("cost", _clean_opt_float))
+_TOOL_RESULT_FIELDS = (("tool_name", _clean_opt_str),)
+_MODEL_CHANGE_FIELDS = (("provider", _clean_opt_str), ("model", _clean_opt_str))
+_THINKING_LEVEL_FIELDS = (("level", _clean_opt_str),)
+_COMPACTION_FIELDS = (
+    ("summary", _clean_opt_str),
+    ("tokens_before", _clean_opt_int),
+)
+_CUSTOM_FIELDS = (("custom_type", _clean_opt_str), ("raw", _clean_nested))
+_TRANSCRIPT_FIELDS = (
+    ("agent", _clean_str),
+    ("id", _clean_opt_str),
+    ("session_id", _clean_opt_str),
+    ("title", _clean_opt_str),
+    ("started", _clean_timestamp),
+    ("cwd", _clean_opt_str),
+    ("current_node", _clean_opt_str),
+)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -62,12 +225,18 @@ class Session:
     parent_session: str | None = None
     """Parent session id or file stem when forked from another session."""
 
+    def __post_init__(self) -> None:
+        _set_normalized(self, _SESSION_FIELDS)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TextPart:
     """Plain or markdown text inside a message."""
 
     text: str | None = None
+
+    def __post_init__(self) -> None:
+        _set_normalized(self, _TEXT_FIELDS)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -76,6 +245,9 @@ class ThinkingPart:
 
     text: str | None = None
 
+    def __post_init__(self) -> None:
+        _set_normalized(self, _TEXT_FIELDS)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ToolCallPart:
@@ -83,6 +255,9 @@ class ToolCallPart:
 
     name: str | None = None
     arguments: Any = None
+
+    def __post_init__(self) -> None:
+        _set_normalized(self, _TOOL_CALL_FIELDS)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -94,6 +269,9 @@ class ImagePart:
     file: str | None = None
     name: str | None = None
 
+    def __post_init__(self) -> None:
+        _set_normalized(self, _IMAGE_FIELDS)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AttachmentPart:
@@ -104,12 +282,18 @@ class AttachmentPart:
     file: str | None = None
     size: int | None = None
 
+    def __post_init__(self) -> None:
+        _set_normalized(self, _ATTACHMENT_FIELDS)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class UnknownPart:
     """Fallback for a content part that the reader does not recognize."""
 
     raw: Any = None
+
+    def __post_init__(self) -> None:
+        _set_normalized(self, _RAW_FIELDS)
 
 
 type Part = (
@@ -125,6 +309,9 @@ class RecordHeader:
     parent_id: str | None = None
     timestamp: str | None = None
 
+    def __post_init__(self) -> None:
+        _set_normalized(self, _HEADER_FIELDS)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class UserRecord:
@@ -134,6 +321,9 @@ class UserRecord:
     parts: tuple[Part, ...] = ()
     author: Author = "user"
     sender: str | None = None
+
+    def __post_init__(self) -> None:
+        _set_normalized(self, _USER_FIELDS)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -145,6 +335,9 @@ class AssistantRecord:
     model: str | None = None
     cost: float | None = None
 
+    def __post_init__(self) -> None:
+        _set_normalized(self, _ASSISTANT_FIELDS)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ToolResultRecord:
@@ -155,6 +348,9 @@ class ToolResultRecord:
     tool_name: str | None = None
     is_error: bool = False
 
+    def __post_init__(self) -> None:
+        _set_normalized(self, _TOOL_RESULT_FIELDS)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ModelChangeRecord:
@@ -164,6 +360,9 @@ class ModelChangeRecord:
     provider: str | None = None
     model: str | None = None
 
+    def __post_init__(self) -> None:
+        _set_normalized(self, _MODEL_CHANGE_FIELDS)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ThinkingLevelRecord:
@@ -171,6 +370,9 @@ class ThinkingLevelRecord:
 
     header: RecordHeader
     level: str | None = None
+
+    def __post_init__(self) -> None:
+        _set_normalized(self, _THINKING_LEVEL_FIELDS)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -181,6 +383,9 @@ class CompactionRecord:
     summary: str | None = None
     tokens_before: int | None = None
 
+    def __post_init__(self) -> None:
+        _set_normalized(self, _COMPACTION_FIELDS)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CustomRecord:
@@ -190,6 +395,9 @@ class CustomRecord:
     custom_type: str | None = None
     raw: Any = None
 
+    def __post_init__(self) -> None:
+        _set_normalized(self, _CUSTOM_FIELDS)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class UnknownRecord:
@@ -197,6 +405,9 @@ class UnknownRecord:
 
     header: RecordHeader
     raw: Any = None
+
+    def __post_init__(self) -> None:
+        _set_normalized(self, _RAW_FIELDS)
 
 
 type Record = (
@@ -236,6 +447,9 @@ class Transcript:
 
     current_node: str | None = None
     """Record id of the active branch tip, when the format tracks one."""
+
+    def __post_init__(self) -> None:
+        _set_normalized(self, _TRANSCRIPT_FIELDS)
 
 
 _WIRE_TAGS: dict[type, tuple[str, str]] = {

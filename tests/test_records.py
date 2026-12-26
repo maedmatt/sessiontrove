@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -89,7 +90,7 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
         current_node="r8",
         records=(
             UserRecord(
-                header=RecordHeader("r1", None, "t1"),
+                header=RecordHeader("r1", None, "2026-08-20T10:01:00Z"),
                 parts=(
                     TextPart(text="hello"),
                     ImagePart(
@@ -111,7 +112,7 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
                 ),
             ),
             AssistantRecord(
-                header=RecordHeader("r2", "r1", "t2"),
+                header=RecordHeader("r2", "r1", "2026-08-20T10:02:00Z"),
                 model="claude",
                 cost=0.5,
                 parts=(
@@ -120,7 +121,7 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
                 ),
             ),
             ToolResultRecord(
-                header=RecordHeader("r3", "r2", "t3"),
+                header=RecordHeader("r3", "r2", "2026-08-20T10:03:00Z"),
                 tool_name="bash",
                 is_error=True,
                 parts=(
@@ -129,18 +130,20 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
                 ),
             ),
             ModelChangeRecord(
-                header=RecordHeader("r4", "r3", "t4"),
+                header=RecordHeader("r4", "r3", "2026-08-20T10:04:00Z"),
                 provider="anthropic",
                 model="claude-2",
             ),
-            ThinkingLevelRecord(header=RecordHeader("r5", "r4", "t5"), level="high"),
+            ThinkingLevelRecord(
+                header=RecordHeader("r5", "r4", "2026-08-20T10:05:00Z"), level="high"
+            ),
             CompactionRecord(
-                header=RecordHeader("r6", "r5", "t6"),
+                header=RecordHeader("r6", "r5", "2026-08-20T10:06:00Z"),
                 summary="Summary",
                 tokens_before=4000,
             ),
             CustomRecord(
-                header=RecordHeader("r7", "r6", "t7"),
+                header=RecordHeader("r7", "r6", "2026-08-20T10:07:00Z"),
                 custom_type="title",
                 raw="Demo",
             ),
@@ -162,7 +165,7 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
     assert payload["records"] == [
         {
             "id": "r1",
-            "timestamp": "t1",
+            "timestamp": "2026-08-20T10:01:00Z",
             "kind": "user",
             "author": "user",
             "parts": [
@@ -191,7 +194,7 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
         {
             "id": "r2",
             "parentId": "r1",
-            "timestamp": "t2",
+            "timestamp": "2026-08-20T10:02:00Z",
             "kind": "assistant",
             "model": "claude",
             "usage": {"cost": {"total": 0.5}},
@@ -203,7 +206,7 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
         {
             "id": "r3",
             "parentId": "r2",
-            "timestamp": "t3",
+            "timestamp": "2026-08-20T10:03:00Z",
             "kind": "tool_result",
             "toolName": "bash",
             "isError": True,
@@ -215,7 +218,7 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
         {
             "id": "r4",
             "parentId": "r3",
-            "timestamp": "t4",
+            "timestamp": "2026-08-20T10:04:00Z",
             "kind": "model_change",
             "provider": "anthropic",
             "model": "claude-2",
@@ -223,14 +226,14 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
         {
             "id": "r5",
             "parentId": "r4",
-            "timestamp": "t5",
+            "timestamp": "2026-08-20T10:05:00Z",
             "kind": "thinking_level",
             "level": "high",
         },
         {
             "id": "r6",
             "parentId": "r5",
-            "timestamp": "t6",
+            "timestamp": "2026-08-20T10:06:00Z",
             "kind": "compaction",
             "summary": "Summary",
             "tokensBefore": 4000,
@@ -238,7 +241,7 @@ def test_transcript_to_json_serializes_meta_and_all_record_kinds() -> None:
         {
             "id": "r7",
             "parentId": "r6",
-            "timestamp": "t7",
+            "timestamp": "2026-08-20T10:07:00Z",
             "kind": "custom",
             "customType": "title",
             "raw": "Demo",
@@ -259,3 +262,53 @@ def test_transcript_to_json_omits_id_when_unset() -> None:
         "meta": {},
         "records": [],
     }
+
+
+def test_records_and_sessions_normalize_non_strings_timestamps_and_surrogates() -> None:
+    """Non-string fields become None, invalid dates become None, surrogates clean."""
+    bad_any: Any = 42
+    bad_ts_any: Any = 123456
+    session = Session(
+        path=Path("/archive/a.jsonl"),
+        key=bad_any,
+        id=bad_any,
+        agent="pi",
+        machine="mac",
+        name=bad_any,
+        session_id="id-\ud800-ok",
+        title="title-\udfff",
+        preview="hello \ud800 world",
+        started="0001-01-01T00:00:00+01:00",
+        updated="9999-12-31T23:59:59Z",
+        sender=bad_any,
+        cwd=bad_any,
+    )
+    assert session.key == ""
+    assert session.id is None
+    assert session.name is None
+    assert session.session_id == "id-\ufffd-ok"
+    assert session.title == "title-\ufffd"
+    assert session.preview == "hello \ufffd world"
+    assert session.started is None
+    assert session.updated is None
+    assert session.sender is None
+    assert session.cwd is None
+
+    header = RecordHeader(id="r\ud8001", parent_id=bad_any, timestamp=bad_ts_any)
+    assert header == RecordHeader(id="r\ufffd1", parent_id=None, timestamp=None)
+    assert RecordHeader("r2", None, "0001-01-01T00:00:00Z").timestamp is None
+    assert RecordHeader("r3", None, "not-a-timestamp").timestamp is None
+
+    assert TextPart(text=bad_any).text is None
+    assert TextPart(text="hi \ud800").text == "hi \ufffd"
+    assert ThinkingPart(text=bad_any).text is None
+    call = ToolCallPart(name=bad_any, arguments={"cmd": "echo \ud800"})
+    assert call.name is None
+    assert call.arguments == {"cmd": "echo \ufffd"}
+    assert AssistantRecord(header=header, model=bad_any, cost=float("nan")) == (
+        AssistantRecord(header=header, model=None, cost=None)
+    )
+    assert ToolResultRecord(header=header, tool_name=bad_any).tool_name is None
+    assert Transcript(
+        agent="pi", started="0001-01-01T00:00:00+01:00", title="a\ud800b"
+    ) == Transcript(agent="pi", started=None, title="a\ufffdb")
