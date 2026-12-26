@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 from collections.abc import Callable
+from compression import zstd
 from pathlib import Path
 
 import pytest
@@ -13,11 +13,6 @@ import pytest
 from sessiontrove.archive import archive
 from sessiontrove.harness import Host, JsonObject, SessionRef
 from sessiontrove.harnesses.codex import HARNESS
-
-if sys.version_info >= (3, 14):
-    from compression import zstd
-else:
-    from backports import zstd
 
 META: JsonObject = {
     "timestamp": "2026-08-20T10:00:00.000Z",
