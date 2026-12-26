@@ -127,11 +127,15 @@ class Codex(Harness):
         )
 
     def parse(self, session: Session) -> Transcript:
+        sibling = _find_sibling(session.path)
+        is_older = sibling is not None and _rank_copy(sibling) > _rank_copy(
+            session.path
+        )
+        first_records: list[Record] = [_OLDER_COPY_RECORD] if is_older else []
         try:
-            return self._parse_rollout(session, session.path, [])
+            return self._parse_rollout(session, session.path, first_records)
         except OSError:
-            sibling = _find_sibling(session.path)
-            if sibling is None:
+            if sibling is None or not _is_same_session(sibling, session):
                 raise
             return self._parse_rollout(session, sibling, [_OLDER_COPY_RECORD])
 
@@ -203,14 +207,12 @@ def _list_session_groups(store_dir: Path) -> list[list[Path]]:
         for path in list_files(directory, suffixes=_ROLLOUT_SUFFIXES):
             plain = path.with_name(path.name.removesuffix(".zst"))
             groups.setdefault(plain, []).append(path)
-    return [
-        sorted(
-            paths,
-            key=lambda path: (_read_mtime_ns(path), path.name.endswith(".zst")),
-            reverse=True,
-        )
-        for paths in groups.values()
-    ]
+    return [sorted(paths, key=_rank_copy, reverse=True) for paths in groups.values()]
+
+
+def _rank_copy(path: Path) -> tuple[int, bool]:
+    """Return the sort key by which the preferred copy of a rollout is highest."""
+    return _read_mtime_ns(path), path.name.endswith(".zst")
 
 
 def _find_sibling(path: Path) -> Path | None:
@@ -219,6 +221,15 @@ def _find_sibling(path: Path) -> Path | None:
     name = plain_name if plain_name != path.name else f"{plain_name}.zst"
     sibling = path.with_name(name)
     return sibling if sibling.is_file() and not sibling.is_symlink() else None
+
+
+def _is_same_session(sibling: Path, session: Session) -> bool:
+    """Return whether the other copy is a readable rollout of the same session."""
+    try:
+        other = _summarize(sibling, {})
+    except READER_ERRORS:
+        return False
+    return other is not None and other.session_id == session.session_id
 
 
 def _summarize_group(paths: Sequence[Path], titles: dict[str, str]) -> Session | None:
