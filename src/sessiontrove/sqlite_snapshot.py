@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import stat
 import time
 from contextlib import closing
 from pathlib import Path
@@ -74,6 +75,7 @@ def snapshot_sqlite(source: Path, temporary: Path, copy_bytes: ByteCopier) -> in
         mtime_ns = copy_bytes(source, temporary, must_be_stable=True)
         _leave_write_ahead_mode(temporary)
         return mtime_ns
+    _check_sqlite_sidecars(source)
     mtime_ns = read_sqlite_mtime(source)
     deadline_s = time.monotonic() + _SQLITE_LOCK_TIMEOUT_S
 
@@ -92,6 +94,20 @@ def snapshot_sqlite(source: Path, temporary: Path, copy_bytes: ByteCopier) -> in
         reader.backup(writer, progress=stop_when_locked)
     _leave_write_ahead_mode(temporary)
     return mtime_ns
+
+
+def _check_sqlite_sidecars(database: Path) -> None:
+    """Raise when a source database has an unsafe ``-wal`` or ``-shm`` sidecar."""
+    for suffix in ("-wal", "-shm"):
+        sidecar = database.with_name(database.name + suffix)
+        try:
+            status = os.lstat(sidecar)
+        except FileNotFoundError, NotADirectoryError:
+            continue
+        if not stat.S_ISREG(status.st_mode):
+            raise OSError(f"{sidecar} is not a regular file")
+        if status.st_nlink > 1:
+            raise OSError(f"{sidecar} has more than one hard link")
 
 
 def _leave_write_ahead_mode(snapshot: Path) -> None:
