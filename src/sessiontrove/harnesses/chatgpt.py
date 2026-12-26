@@ -24,9 +24,12 @@ from sessiontrove.harness import (
 from sessiontrove.harnesses._common import (
     follow_redirects,
     format_preview,
+    iter_sessions,
     list_files,
     list_subdirs,
+    non_empty_str,
     read_json_file,
+    safe_convert,
 )
 from sessiontrove.records import (
     AssistantRecord,
@@ -68,16 +71,10 @@ class ChatGpt(Harness):
         for shard in list_files(store_dir, suffixes=(".json",), recursive=False):
             if not shard.name.startswith("conversations-"):
                 continue
-            for conversation_id, conversation in _read_conversations(shard):
-                yield Session(
-                    path=shard,
-                    key=conversation_id,
-                    name=conversation_id,
-                    session_id=conversation_id,
-                    title=conversation.get("title"),
-                    preview=_read_preview(conversation),
-                    started=_to_timestamp(conversation.get("create_time")),
-                )
+            yield from iter_sessions(
+                _read_conversations(shard),
+                lambda item, s=shard: _summarize(s, item[0], item[1]),
+            )
 
     def parse(self, session: Session) -> Transcript:
         conversation = _load_conversation(session)
@@ -105,18 +102,22 @@ class ChatGpt(Harness):
                 parent_id=parent,
                 timestamp=_to_timestamp(message.get("create_time")),
             )
-            entry = _convert_message(message, export, asset_names, header)
-            if entry is None:
+            entries = safe_convert(
+                lambda m=message, h=header: _convert_message(m, export, asset_names, h),
+                header,
+                message,
+            )
+            if not entries:
                 redirects[record_id] = parent
                 continue
-            records.append(entry)
+            records.extend(entries)
 
         current = follow_redirects(conversation.get("current_node"), redirects)
         return Transcript(
             agent=self.name,
             records=tuple(records),
             session_id=session.key,
-            title=conversation.get("title"),
+            title=non_empty_str(conversation.get("title")),
             started=_to_timestamp(conversation.get("create_time")),
             current_node=current,
         )
@@ -147,6 +148,19 @@ def _list_exports(root: Path) -> list[Path]:
     if account in children:
         candidates += list_subdirs(account)
     return [path for path in candidates if any(path.glob("conversations-*.json"))]
+
+
+def _summarize(shard: Path, conversation_id: str, conversation: JsonObject) -> Session:
+    """Return the session row of one ChatGPT conversation object."""
+    return Session(
+        path=shard,
+        key=conversation_id,
+        name=conversation_id,
+        session_id=conversation_id,
+        title=non_empty_str(conversation.get("title")),
+        preview=_read_preview(conversation),
+        started=_to_timestamp(conversation.get("create_time")),
+    )
 
 
 def _read_conversations(shard: Path) -> list[tuple[str, JsonObject]]:
@@ -424,7 +438,7 @@ def _to_timestamp(value: Any) -> str | None:
             return datetime.fromtimestamp(value, UTC).isoformat()
         except OverflowError, OSError, ValueError:
             return None
-    return value if isinstance(value, str) else None
+    return non_empty_str(value)
 
 
 def _detect_content_type(path: Path, name: str) -> str:

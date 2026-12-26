@@ -94,3 +94,30 @@ def test_convert_user_blocks_emits_one_record_per_tool_result() -> None:
             parts=(TextPart(text="follow up"),),
         ),
     ]
+
+
+def test_missing_or_unhashable_tool_call_ids_are_never_stored_or_matched() -> None:
+    """Missing or non-string tool ids do not pollute ``tool_names`` or raise."""
+    tool_names: dict[object, object] = {}
+    record_tool_names(
+        [
+            {"type": "tool_use", "name": "WrongTool"},
+            {"type": "tool_use", "id": ["bad"], "name": "BadIdTool"},
+            {"type": "tool_use", "id": "ok-1", "name": "Bash"},
+        ],
+        tool_names,
+    )
+    assert tool_names == {"ok-1": "Bash"}
+
+    records = convert_user_blocks(
+        [
+            {"type": "tool_result", "content": "orphan"},
+            {"type": "tool_result", "tool_use_id": ["bad"], "content": "bad-id"},
+        ],
+        tool_names,
+        RecordHeader(id="u1"),
+    )
+    assert [
+        isinstance(record, ToolResultRecord) and record.tool_name is None
+        for record in records
+    ] == [True, True]

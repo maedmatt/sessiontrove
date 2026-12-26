@@ -63,3 +63,25 @@ def test_scan_archive_skips_hidden_dirs_and_symlinks_and_sets_metadata(
         ("linux/notes/b.txt", "notes", "linux"),
         ("mac/notes/a.txt", "notes", "mac"),
     ]
+
+
+def test_scan_archive_isolates_a_failing_harness(tmp_path: Path) -> None:
+    """A harness that raises while listing does not hide other harnesses."""
+
+    class _BrokenHarness(Harness):
+        name = "broken"
+
+        def sources(self, host: Host) -> Sequence[Source]:
+            return ()
+
+        def find_sessions(self, store_dir: Path) -> Iterator[Session]:
+            raise RuntimeError("boom")
+
+    root = tmp_path / "archive"
+    (root / "mac/broken").mkdir(parents=True)
+    (root / "mac/notes").mkdir(parents=True)
+    (root / "mac/notes/a.txt").write_text("hi", encoding="utf-8")
+
+    found = scan_archive(root, (_BrokenHarness(), _NotesHarness()))
+
+    assert [session.id for session in found] == ["mac/notes/a.txt"]

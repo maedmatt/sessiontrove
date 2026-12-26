@@ -73,7 +73,12 @@ class ViewerServer(ThreadingHTTPServer):
         """Scan the archive again and return the session list, newest first."""
         harnesses_by_name = {harness.name: harness for harness in self._harnesses}
         found = scan_archive(self.root, self._harnesses)
-        found.sort(key=lambda session: session.started or "", reverse=True)
+        found.sort(
+            key=lambda session: (
+                session.started if isinstance(session.started, str) else ""
+            ),
+            reverse=True,
+        )
         payloads = [to_json(session) for session in found]
         sessions: dict[str, tuple[Harness, Session]] = {}
         for session, payload in zip(found, payloads, strict=True):
@@ -139,10 +144,14 @@ class _Handler(BaseHTTPRequestHandler):
         harness, session = entry
         try:
             parsed = harness.parse(session)
+            payload = to_json(replace(parsed, id=session_id))
         except OSError:
             self._send_not_found()
             return
-        self._send_json(to_json(replace(parsed, id=session_id)))
+        except Exception:
+            self._send(500, "text/plain; charset=utf-8", b"failed to parse session")
+            return
+        self._send_json(payload)
 
     def _send_asset(self, session_id: str, filename: str) -> None:
         entry = self._viewer.lookup(session_id)

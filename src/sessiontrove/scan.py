@@ -21,10 +21,14 @@ def list_machine_dirs(root: Path) -> list[tuple[str, Path]]:
     """
     if root.is_symlink() or not root.is_dir():
         return []
+    try:
+        children = sorted(root.iterdir())
+    except OSError:
+        return []
     found = [("", root)]
     found += [
         (child.name, child)
-        for child in sorted(root.iterdir())
+        for child in children
         if not child.name.startswith(".") and not child.is_symlink() and child.is_dir()
     ]
     return found
@@ -43,22 +47,25 @@ def scan_archive(root: Path, harnesses: Sequence[Harness]) -> list[Session]:
     machine_dirs = list_machine_dirs(root)
     found: list[Session] = []
     for harness in harnesses:
-        for machine, store_dir in _harness_store_dirs(harness, root, machine_dirs):
-            for session in harness.find_sessions(store_dir):
-                relative = session.path.relative_to(root).as_posix()
-                session_id = (
-                    f"{harness.name}:{relative}#{session.key}"
-                    if session.key
-                    else relative
-                )
-                found.append(
-                    replace(
-                        session,
-                        id=session_id,
-                        agent=harness.name,
-                        machine=machine,
+        try:
+            for machine, store_dir in _harness_store_dirs(harness, root, machine_dirs):
+                for session in harness.find_sessions(store_dir):
+                    relative = session.path.relative_to(root).as_posix()
+                    session_id = (
+                        f"{harness.name}:{relative}#{session.key}"
+                        if session.key
+                        else relative
                     )
-                )
+                    found.append(
+                        replace(
+                            session,
+                            id=session_id,
+                            agent=harness.name,
+                            machine=machine,
+                        )
+                    )
+        except Exception:
+            continue
     return found
 
 

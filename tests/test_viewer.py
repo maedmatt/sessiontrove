@@ -440,3 +440,78 @@ def test_serves_large_session_across_enobufs(
     parsed = json.loads(body)
     assert len(parsed["records"]) == 10
     assert parsed["records"][-1]["parts"][0]["text"] == chunk_text
+
+
+def test_hostile_files_do_not_break_session_list_or_drop_connections(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Damaged JSON files do not break ``/api/sessions`` or drop ``/api/session``."""
+    root = tmp_path / "archive"
+    good = root / "mac/pi/sessions/good.jsonl"
+    good.parent.mkdir(parents=True)
+    good.write_text(
+        json.dumps({"type": "session", "id": "g1", "timestamp": "2026-08-20T10:00:00Z"})
+        + "\n",
+        encoding="utf-8",
+    )
+    bad_ts = root / "mac/pi/sessions/bad_ts.jsonl"
+    bad_ts.write_text(
+        json.dumps({"type": "session", "id": "b1", "timestamp": 12345}) + "\n",
+        encoding="utf-8",
+    )
+    bad_codex = root / "mac/codex/sessions/bad.jsonl"
+    bad_codex.parent.mkdir(parents=True)
+    bad_codex.write_text(
+        json.dumps({"type": "session_meta", "payload": [1, 2]}) + "\n",
+        encoding="utf-8",
+    )
+    bad_cc = root / "mac/claude-code/projects/p/bad.jsonl"
+    bad_cc.parent.mkdir(parents=True)
+    bad_cc.write_text(
+        json.dumps(
+            {
+                "type": "user",
+                "sessionId": "s1",
+                "uuid": "u1",
+                "timestamp": "2026-08-20T10:01:00Z",
+                "message": {"content": "hello"},
+            }
+        )
+        + "\n"
+        + json.dumps({"type": ["bad"], "uuid": "u2", "sessionId": "s1"})
+        + "\n",
+        encoding="utf-8",
+    )
+
+    server = ViewerServer(root)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        status, _, body = get(server, "/api/sessions")
+        assert status == 200
+        ids = {item["id"] for item in json.loads(body)}
+        assert "mac/pi/sessions/good.jsonl" in ids
+        assert "mac/pi/sessions/bad_ts.jsonl" in ids
+        assert "mac/claude-code/projects/p/bad.jsonl" in ids
+
+        status2, _, body2 = get(
+            server, "/api/session?id=mac/claude-code/projects/p/bad.jsonl"
+        )
+        assert status2 == 200
+        records = json.loads(body2)["records"]
+        assert [record["kind"] for record in records] == ["user", "unknown"]
+
+        # A parse bug that escapes a reader returns HTTP 500 instead of dropping.
+        pi_harness = next(h for h in server._harnesses if h.name == "pi")
+        monkeypatch.setattr(
+            pi_harness,
+            "parse",
+            lambda session: (_ for _ in ()).throw(RuntimeError("unexpected")),
+        )
+        status3, _, body3 = get(server, "/api/session?id=mac/pi/sessions/good.jsonl")
+        assert status3 == 500
+        assert b"failed to parse session" in body3
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()

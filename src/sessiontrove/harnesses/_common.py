@@ -6,7 +6,7 @@ import json
 import os
 import re
 import sqlite3
-from collections.abc import Generator, Iterable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -15,7 +15,20 @@ from typing import Any, TextIO
 from urllib.parse import unquote, urlsplit
 
 from sessiontrove.harness import JsonObject
-from sessiontrove.records import Record, RecordHeader, UnknownRecord
+from sessiontrove.records import Record, RecordHeader, Session, UnknownRecord
+
+READER_ERRORS = (
+    OSError,
+    sqlite3.Error,
+    TypeError,
+    ValueError,
+    AttributeError,
+    KeyError,
+)
+"""Errors ignored per item when listing sessions so one bad file cannot hide others."""
+
+DATA_ERRORS = (TypeError, ValueError, AttributeError, KeyError)
+"""Data-shape errors caught per record when converting a transcript."""
 
 TEMPORARY_PATTERNS = ("*.lock", "*.tmp")
 """Globs for lock and temporary files skipped during archiving."""
@@ -129,9 +142,13 @@ def list_subdirs(directory: Path | None) -> list[Path]:
     """Return non-hidden, non-symlink subdirectories of ``directory``, sorted."""
     if directory is None or directory.is_symlink() or not directory.is_dir():
         return []
+    try:
+        entries = sorted(directory.iterdir())
+    except OSError:
+        return []
     return [
         child
-        for child in sorted(directory.iterdir())
+        for child in entries
         if not child.name.startswith(".") and not child.is_symlink() and child.is_dir()
     ]
 
@@ -149,9 +166,13 @@ def list_files(
     if directory is None or directory.is_symlink() or not directory.is_dir():
         return []
     if not recursive:
+        try:
+            entries = sorted(directory.iterdir())
+        except OSError:
+            return []
         return [
             path
-            for path in sorted(directory.iterdir())
+            for path in entries
             if path.name.endswith(suffixes) and not path.is_symlink() and path.is_file()
         ]
     files: list[Path] = []
@@ -168,6 +189,34 @@ def list_files(
             if filename.endswith(suffixes) and not path.is_symlink() and path.is_file():
                 files.append(path)
     return files
+
+
+def iter_sessions[T](
+    items: Iterable[T], summarize: Callable[[T], Session | None]
+) -> Iterator[Session]:
+    """Yield summarized sessions from ``items``, skipping any item that fails."""
+    for item in items:
+        try:
+            session = summarize(item)
+        except READER_ERRORS:
+            continue
+        if session is not None:
+            yield session
+
+
+def safe_convert(
+    convert: Callable[[], Record | list[Record] | None],
+    header: RecordHeader,
+    raw: Any,
+) -> list[Record]:
+    """Run ``convert`` and fall back to an :class:`UnknownRecord` on data errors."""
+    try:
+        result = convert()
+    except DATA_ERRORS:
+        return [UnknownRecord(header=header, raw=raw)]
+    if result is None:
+        return []
+    return result if isinstance(result, list) else [result]
 
 
 def unreadable_line_record(

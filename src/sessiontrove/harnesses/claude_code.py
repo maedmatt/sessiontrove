@@ -26,10 +26,13 @@ from sessiontrove.harnesses._common import (
     follow_redirects,
     format_preview,
     iter_json_lines,
+    iter_sessions,
     list_files,
     list_subdirs,
+    non_empty_str,
     parse_json_line,
     real_dir,
+    safe_convert,
     unreadable_line_record,
 )
 from sessiontrove.records import (
@@ -84,10 +87,7 @@ class ClaudeCode(Harness):
         )
 
     def find_sessions(self, store_dir: Path) -> Iterator[Session]:
-        for path in _list_session_files(store_dir):
-            session = _summarize(path)
-            if session is not None:
-                yield session
+        return iter_sessions(_list_session_files(store_dir), _summarize)
 
     def parse(self, session: Session) -> Transcript:
         session_id = started = cwd = title = None
@@ -108,9 +108,9 @@ class ClaudeCode(Harness):
                     and record.get("sessionId")
                     and record.get("uuid")
                 ):
-                    session_id = record.get("sessionId")
-                    started = record.get("timestamp")
-                    cwd = record.get("cwd")
+                    session_id = non_empty_str(record.get("sessionId"))
+                    started = non_empty_str(record.get("timestamp"))
+                    cwd = non_empty_str(record.get("cwd"))
                 last_id = _append_record(
                     record, number, last_id, redirects, tool_names, records
                 )
@@ -138,24 +138,21 @@ def _summarize(path: Path) -> Session | None:
     cwd = started = title = None
     preview = ""
     has_transcript_record = False
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            for number, line in enumerate(handle, start=1):
-                if number > _SUMMARY_LINES or (preview and title):
-                    break
-                record = parse_json_line(line)
-                if record is None:
-                    continue
-                title = _read_title(record) or title
-                if not record.get("sessionId") or not record.get("uuid"):
-                    continue
-                has_transcript_record = True
-                cwd = cwd or record.get("cwd")
-                started = started or record.get("timestamp")
-                if not preview and record.get("type") == "user":
-                    preview = _read_preview(record)
-    except OSError:
-        return None
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for number, line in enumerate(handle, start=1):
+            if number > _SUMMARY_LINES or (preview and title):
+                break
+            record = parse_json_line(line)
+            if record is None:
+                continue
+            title = _read_title(record) or title
+            if not record.get("sessionId") or not record.get("uuid"):
+                continue
+            has_transcript_record = True
+            cwd = cwd or non_empty_str(record.get("cwd"))
+            started = started or non_empty_str(record.get("timestamp"))
+            if not preview and record.get("type") == "user":
+                preview = _read_preview(record)
     if not has_transcript_record:
         return None
     return Session(
@@ -184,11 +181,11 @@ def _read_title(record: JsonObject) -> str | None:
     """Return the session title that a title or summary record carries."""
     kind = record.get("type")
     if kind == "custom-title":
-        return record.get("customTitle")
+        return non_empty_str(record.get("customTitle"))
     if kind == "ai-title":
-        return record.get("aiTitle")
+        return non_empty_str(record.get("aiTitle"))
     if kind == "summary":
-        return record.get("summary")
+        return non_empty_str(record.get("summary"))
     return None
 
 
@@ -209,10 +206,12 @@ def _append_record(
     header = RecordHeader(
         id=str(record.get("uuid") or f"line-{number}"),
         parent_id=parent if "parentUuid" in record else last_id,
-        timestamp=record.get("timestamp"),
+        timestamp=non_empty_str(record.get("timestamp")),
     )
     parent_id = header.parent_id
-    for entry in _convert_record(record, tool_names, header):
+    for entry in safe_convert(
+        lambda: _convert_record(record, tool_names, header), header, record
+    ):
         linked = replace(entry, header=replace(entry.header, parent_id=parent_id))
         records.append(linked)
         parent_id = linked.header.id
@@ -224,11 +223,12 @@ def _append_record(
 
 def _is_skipped(record: JsonObject) -> bool:
     """Return whether the viewer leaves the record out of the conversation."""
-    if record.get("type") in _STATE_RECORD_TYPES:
+    kind = record.get("type")
+    if isinstance(kind, str) and kind in _STATE_RECORD_TYPES:
         return True
     if record.get("isSidechain") is True or record.get("isMeta") is True:
         return True
-    return record.get("type") == "system" and record.get("subtype") == "turn_duration"
+    return kind == "system" and record.get("subtype") == "turn_duration"
 
 
 def _convert_record(

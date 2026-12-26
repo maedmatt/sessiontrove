@@ -19,9 +19,12 @@ from sessiontrove.harnesses._common import (
     PREVIEW_RECORDS,
     format_preview,
     iter_json_lines,
+    iter_sessions,
     list_files,
+    non_empty_str,
     parse_json_line,
     real_dir,
+    safe_convert,
     unreadable_line_record,
 )
 from sessiontrove.records import (
@@ -57,10 +60,7 @@ def find_sessions_in_dir(directory: Path | None) -> Iterator[Session]:
     A file without a session header and the task session of a spawned subagent
     are left out.
     """
-    for path in list_files(directory):
-        session = _summarize(path)
-        if session is not None:
-            yield session
+    return iter_sessions(list_files(directory), _summarize)
 
 
 def parse_session(path: Path, agent: str) -> Transcript:
@@ -77,9 +77,14 @@ def parse_session(path: Path, agent: str) -> Transcript:
                 continue
             if _read_header_record(record, header):
                 continue
-            entry = _convert_record(record, number, last_id)
-            records.append(entry)
-            last_id = entry.header.id
+            fallback = RecordHeader(id=f"line-{number}", parent_id=last_id)
+            for entry in safe_convert(
+                lambda r=record, n=number, p=last_id: _convert_record(r, n, p),
+                fallback,
+                record,
+            ):
+                records.append(entry)
+                last_id = entry.header.id
     return Transcript(
         agent=agent,
         records=tuple(records),
@@ -102,22 +107,19 @@ class _Header:
 
 def _summarize(path: Path) -> Session | None:
     """Return the session row of one file, or None when it is not a session."""
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            header, title = _read_header(handle)
-            if header is None:
-                return None
-            preview = _read_preview(handle)
-    except OSError:
-        return None
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        header, title = _read_header(handle)
+        if header is None:
+            return None
+        preview = _read_preview(handle)
     if preview is None:
         return None
     return Session(
         path=path,
         name=path.stem,
-        session_id=header.get("id"),
-        cwd=header.get("cwd"),
-        started=header.get("timestamp"),
+        session_id=non_empty_str(header.get("id")),
+        cwd=non_empty_str(header.get("cwd")),
+        started=non_empty_str(header.get("timestamp")),
         title=title,
         preview=preview,
     )
@@ -131,10 +133,10 @@ def _read_header(handle: TextIO) -> tuple[JsonObject | None, str | None]:
         if record is None:
             return None, None
         if record.get("type") == "title":
-            title = record.get("title") or title
+            title = non_empty_str(record.get("title")) or title
             continue
         if record.get("type") == "session":
-            return record, record.get("title") or title
+            return record, non_empty_str(record.get("title")) or title
         return None, None
     return None, None
 
@@ -169,16 +171,16 @@ def _read_header_record(record: JsonObject, header: _Header) -> bool:
     """
     kind = record.get("type")
     if kind == "title":
-        header.title = record.get("title") or header.title
+        header.title = non_empty_str(record.get("title")) or header.title
         return True
-    if kind == "title_change" and record.get("title"):
-        header.title = record["title"]
+    if kind == "title_change" and (new_title := non_empty_str(record.get("title"))):
+        header.title = new_title
     if kind == "session" and header.session_id is None:
-        header.session_id = record.get("id")
-        header.started = record.get("timestamp")
-        header.cwd = record.get("cwd")
-        if record.get("title"):
-            header.title = record["title"]
+        header.session_id = non_empty_str(record.get("id"))
+        header.started = non_empty_str(record.get("timestamp"))
+        header.cwd = non_empty_str(record.get("cwd"))
+        if session_title := non_empty_str(record.get("title")):
+            header.title = session_title
         return True
     return False
 

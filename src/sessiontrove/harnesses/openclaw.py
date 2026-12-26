@@ -26,6 +26,7 @@ from sessiontrove.harnesses._common import (
     follow_redirects,
     iter_json_lines,
     list_subdirs,
+    non_empty_str,
     read_json_file,
     real_dir,
 )
@@ -124,11 +125,15 @@ def _read_titles(path: Path) -> dict[str, str]:
     index = read_json_file(path)
     if not isinstance(index, dict):
         return {}
-    return {
-        entry["sessionId"]: entry["label"]
-        for entry in index.values()
-        if isinstance(entry, dict) and entry.get("sessionId") and entry.get("label")
-    }
+    titles: dict[str, str] = {}
+    for entry in index.values():
+        if not isinstance(entry, dict):
+            continue
+        session_id = non_empty_str(entry.get("sessionId"))
+        label = non_empty_str(entry.get("label"))
+        if session_id and label:
+            titles[session_id] = label
+    return titles
 
 
 def _find_duplicate_ids(path: Path) -> set[str]:
@@ -143,8 +148,8 @@ def _find_duplicate_ids(path: Path) -> set[str]:
                 message = record.get("message")
                 if not isinstance(message, dict) or message.get("role") != "user":
                     continue
-                key = message.get("idempotencyKey")
-                if not key:
+                key = non_empty_str(message.get("idempotencyKey"))
+                if key is None:
                     continue
                 if key in seen_keys:
                     duplicate_ids.add(str(record.get("id")))

@@ -30,10 +30,12 @@ from sessiontrove.harnesses._common import (
     chain_records,
     file_uri_to_path,
     format_preview,
+    iter_sessions,
     list_files,
     non_empty_str,
     read_json_file,
     real_dir,
+    safe_convert,
     timestamp_from_ms,
 )
 from sessiontrove.records import (
@@ -73,10 +75,9 @@ class Amp(Harness):
 
     def find_sessions(self, store_dir: Path) -> Iterator[Session]:
         threads = real_dir(store_dir, "threads")
-        for path in list_files(threads, suffixes=(".json",), recursive=False):
-            session = _summarize(path)
-            if session is not None:
-                yield session
+        return iter_sessions(
+            list_files(threads, suffixes=(".json",), recursive=False), _summarize
+        )
 
     def parse(self, session: Session) -> Transcript:
         if session.path.is_symlink() or not session.path.is_file():
@@ -88,7 +89,14 @@ class Amp(Harness):
         tool_names: dict[Any, Any] = {}
         records: list[Record] = []
         for index, message in enumerate(thread["messages"]):
-            records.extend(_convert_message(message, index, tool_names))
+            fallback = RecordHeader(id=f"msg-{index}")
+            records.extend(
+                safe_convert(
+                    lambda m=message, i=index: _convert_message(m, i, tool_names),
+                    fallback,
+                    message,
+                )
+            )
 
         return Transcript(
             agent=self.name,
@@ -182,7 +190,8 @@ def _convert_tool_result(
     block: JsonObject, tool_names: Mapping[Any, Any], header: RecordHeader
 ) -> ToolResultRecord:
     """Return a tool-result record for an Amp ``tool_result`` content block."""
-    tool_name = non_empty_str(tool_names.get(block.get("toolUseID")))
+    call_id = non_empty_str(block.get("toolUseID"))
+    tool_name = non_empty_str(tool_names.get(call_id)) if call_id is not None else None
     run = block.get("run")
     if not isinstance(run, dict):
         return ToolResultRecord(

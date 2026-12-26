@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -12,16 +13,24 @@ from sessiontrove.harnesses._common import (
     file_uri_to_path,
     follow_redirects,
     format_preview,
+    iter_sessions,
     list_files,
     list_subdirs,
     non_empty_str,
     open_sqlite_readonly,
     real_dir,
+    safe_convert,
     timestamp_from_ms,
     unreadable_line_record,
     unwrap_prompt,
 )
-from sessiontrove.records import RecordHeader, TextPart, UnknownRecord, UserRecord
+from sessiontrove.records import (
+    RecordHeader,
+    Session,
+    TextPart,
+    UnknownRecord,
+    UserRecord,
+)
 
 
 def test_format_preview_collapses_whitespace_and_truncates() -> None:
@@ -132,3 +141,49 @@ def test_unwrap_prompt_returns_the_text_inside_the_tag() -> None:
 
     assert unwrap_prompt(text, "USER_REQUEST").strip() == "fix it"
     assert unwrap_prompt("plain prompt", "USER_REQUEST") == "plain prompt"
+
+
+def test_iter_sessions_skips_failing_items(tmp_path: Path) -> None:
+    """One item raising a reader error does not prevent later items from listing."""
+    good = tmp_path / "good.jsonl"
+
+    def summarize(item: str) -> Session | None:
+        if item == "bad_type":
+            raise TypeError("unexpected shape")
+        if item == "bad_attr":
+            raise AttributeError("missing method")
+        if item == "skip":
+            return None
+        return Session(path=good, name=item)
+
+    found = list(
+        iter_sessions(["bad_type", "ok1", "skip", "bad_attr", "ok2"], summarize)
+    )
+
+    assert [session.name for session in found] == ["ok1", "ok2"]
+
+
+def test_safe_convert_falls_back_to_unknown_record_on_data_error() -> None:
+    """A conversion data error produces one UnknownRecord carrying the raw payload."""
+    header = RecordHeader(id="line-3", parent_id="line-2")
+
+    def broken() -> UserRecord:
+        raise TypeError("unhashable type: 'list'")
+
+    records = safe_convert(broken, header, {"type": ["bad"]})
+
+    assert records == [UnknownRecord(header=header, raw={"type": ["bad"]})]
+
+
+def test_unreadable_directory_returns_empty_lists(tmp_path: Path) -> None:
+    """An unreadable directory yields empty lists instead of raising PermissionError."""
+    if os.geteuid() == 0:
+        return
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    os.chmod(locked, 0o000)
+    try:
+        assert list_subdirs(locked) == []
+        assert list_files(locked, recursive=False) == []
+    finally:
+        os.chmod(locked, 0o700)

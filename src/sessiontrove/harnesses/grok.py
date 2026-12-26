@@ -30,11 +30,13 @@ from sessiontrove.harnesses._common import (
     chain_records,
     format_preview,
     iter_json_lines,
+    iter_sessions,
     list_subdirs,
     non_empty_str,
     parse_json_line,
     read_json_file,
     real_dir,
+    safe_convert,
     timestamp_from_ms,
     unreadable_line_record,
     unwrap_prompt,
@@ -97,12 +99,11 @@ class Grok(Harness):
 
     def find_sessions(self, store_dir: Path) -> Iterator[Session]:
         seen_ids: set[str] = set()
-        for session_id, path in _list_session_files(store_dir):
-            meta = _read_meta(path, store_dir)
-            session = _summarize(path, session_id, meta)
-            if session is None:
-                continue
-            key_id = session.session_id or session_id
+        for session in iter_sessions(
+            _list_session_files(store_dir),
+            lambda item: _summarize(item[1], item[0], _read_meta(item[1], store_dir)),
+        ):
+            key_id = session.session_id or session.name or ""
             if key_id not in seen_ids:
                 seen_ids.add(key_id)
                 yield session
@@ -121,7 +122,13 @@ class Grok(Harness):
                         timestamp=non_empty_str(record.get("timestamp")),
                     )
                     records.extend(
-                        _convert_record(record, tool_names, meta.model, header)
+                        safe_convert(
+                            lambda r=record, h=header: _convert_record(
+                                r, tool_names, meta.model, h
+                            ),
+                            header,
+                            record,
+                        )
                     )
         return Transcript(
             agent=self.name,
@@ -166,22 +173,19 @@ def _summarize(path: Path, session_id: str, meta: _SessionMeta) -> Session | Non
     """Return the session row of one transcript file, or None when empty."""
     has_record = False
     preview = ""
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            for _ in range(PREVIEW_RECORDS):
-                line = handle.readline(LINE_LIMIT)
-                if not line:
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for _ in range(PREVIEW_RECORDS):
+            line = handle.readline(LINE_LIMIT)
+            if not line:
+                break
+            record = parse_json_line(line)
+            if record is None:
+                continue
+            has_record = True
+            if not preview:
+                preview = _read_preview(record)
+                if preview:
                     break
-                record = parse_json_line(line)
-                if record is None:
-                    continue
-                has_record = True
-                if not preview:
-                    preview = _read_preview(record)
-                    if preview:
-                        break
-    except OSError:
-        return None
     if not has_record:
         return None
     return Session(

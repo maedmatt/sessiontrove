@@ -25,9 +25,12 @@ from sessiontrove.harnesses._common import (
     chain_records,
     format_preview,
     iter_json_lines,
+    iter_sessions,
     list_files,
+    non_empty_str,
     parse_json_line,
     real_dir,
+    safe_convert,
     unreadable_line_record,
 )
 from sessiontrove.records import (
@@ -105,12 +108,9 @@ class Codex(Harness):
 
     def find_sessions(self, store_dir: Path) -> Iterator[Session]:
         titles = _read_titles(store_dir / "session_index.jsonl")
-        for path in _list_session_files(store_dir):
-            session = _summarize(path)
-            if session is None:
-                continue
-            title = titles.get(session.session_id) if session.session_id else None
-            yield replace(session, title=title)
+        return iter_sessions(
+            _list_session_files(store_dir), lambda path: _summarize(path, titles)
+        )
 
     def parse(self, session: Session) -> Transcript:
         session_id: str | None = None
@@ -126,16 +126,26 @@ class Codex(Harness):
                     records.append(unreadable_line_record(number, line))
                     continue
                 if record.get("type") == "session_meta" and not saw_meta:
-                    payload = record.get("payload") or {}
-                    session_id = payload.get("id")
-                    started = payload.get("timestamp") or record.get("timestamp")
-                    cwd = payload.get("cwd")
-                    saw_meta = True
-                    continue
+                    payload = record.get("payload")
+                    if isinstance(payload, dict):
+                        session_id = non_empty_str(payload.get("id"))
+                        started = non_empty_str(
+                            payload.get("timestamp")
+                        ) or non_empty_str(record.get("timestamp"))
+                        cwd = non_empty_str(payload.get("cwd"))
+                        saw_meta = True
+                        continue
                 header = RecordHeader(
-                    id=f"line-{number}", timestamp=record.get("timestamp")
+                    id=f"line-{number}",
+                    timestamp=non_empty_str(record.get("timestamp")),
                 )
-                entries = _convert_record(record, tool_names, context, header)
+                entries = safe_convert(
+                    lambda r=record, h=header: _convert_record(
+                        r, tool_names, context, h
+                    ),
+                    header,
+                    record,
+                )
                 for offset, item in enumerate(entries):
                     if len(entries) > 1:
                         item = replace(
@@ -196,26 +206,28 @@ def _open_rollout(path: Path) -> Generator[TextIO, None, None]:
         raise OSError(f"cannot decompress {path}: {error}") from error
 
 
-def _summarize(path: Path) -> Session | None:
+def _summarize(path: Path, titles: dict[str, str]) -> Session | None:
     """Return the session row of one rollout, or None when it is not a chat."""
-    try:
-        with _open_rollout(path) as handle:
-            header = parse_json_line(handle.readline(LINE_LIMIT))
-            if header is None or header.get("type") != "session_meta":
-                return None
-            payload = header.get("payload") or {}
-            # A dict as source marks a spawned subagent or an automatic review.
-            if isinstance(payload.get("source"), dict):
-                return None
-            preview = _read_preview(handle)
-    except OSError:
-        return None
+    with _open_rollout(path) as handle:
+        header = parse_json_line(handle.readline(LINE_LIMIT))
+        if header is None or header.get("type") != "session_meta":
+            return None
+        payload = header.get("payload")
+        if not isinstance(payload, dict):
+            return None
+        # A dict as source marks a spawned subagent or an automatic review.
+        if isinstance(payload.get("source"), dict):
+            return None
+        preview = _read_preview(handle)
+    session_id = non_empty_str(payload.get("id"))
     return Session(
         path=path,
         name=path.name.removesuffix(".zst").removesuffix(".jsonl"),
-        session_id=payload.get("id"),
-        cwd=payload.get("cwd"),
-        started=payload.get("timestamp") or header.get("timestamp"),
+        session_id=session_id,
+        title=titles.get(session_id) if session_id else None,
+        cwd=non_empty_str(payload.get("cwd")),
+        started=non_empty_str(payload.get("timestamp"))
+        or non_empty_str(header.get("timestamp")),
         preview=preview,
     )
 
@@ -259,8 +271,12 @@ def _read_titles(path: Path) -> dict[str, str]:
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
             for _, _, record in iter_json_lines(handle):
-                if record and record.get("id") and record.get("thread_name"):
-                    titles[record["id"]] = record["thread_name"]
+                if not record:
+                    continue
+                session_id = non_empty_str(record.get("id"))
+                thread_name = non_empty_str(record.get("thread_name"))
+                if session_id and thread_name:
+                    titles[session_id] = thread_name
     except OSError:
         pass
     return titles
@@ -369,7 +385,7 @@ def _convert_item(
             [AssistantRecord(header=header, model=model, parts=parts)] if parts else []
         )
     if kind in ("function_call", "custom_tool_call"):
-        tool_names[payload.get("call_id")] = payload.get("name")
+        _remember_tool(tool_names, payload.get("call_id"), payload.get("name"))
         call = ToolCallPart(
             name=payload.get("name"),
             arguments=payload.get("arguments") or payload.get("input"),
@@ -380,7 +396,7 @@ def _convert_item(
         return [
             ToolResultRecord(
                 header=header,
-                tool_name=tool_names.get(payload.get("call_id")),
+                tool_name=_lookup_tool(tool_names, payload.get("call_id")),
                 is_error=is_error,
                 parts=(TextPart(text=text),),
             )
@@ -389,7 +405,7 @@ def _convert_item(
         call = ToolCallPart(name="web_search", arguments=payload.get("action"))
         return [AssistantRecord(header=header, model=model, parts=(call,))]
     if kind == "tool_search_call":
-        tool_names[payload.get("call_id")] = "tool_search"
+        _remember_tool(tool_names, payload.get("call_id"), "tool_search")
         call = ToolCallPart(name="tool_search", arguments=payload.get("arguments"))
         return [AssistantRecord(header=header, model=model, parts=(call,))]
     if kind == "tool_search_output":
@@ -397,7 +413,7 @@ def _convert_item(
         return [
             ToolResultRecord(
                 header=header,
-                tool_name=tool_names.get(payload.get("call_id")),
+                tool_name=_lookup_tool(tool_names, payload.get("call_id")),
                 is_error=False,
                 parts=(TextPart(text=text),),
             )
@@ -409,6 +425,19 @@ def _convert_item(
     if kind in _SKIPPED_ITEMS:
         return []
     return [UnknownRecord(header=header, raw=payload)]
+
+
+def _remember_tool(tool_names: dict[Any, Any], raw_id: Any, name: Any) -> None:
+    """Record ``name`` under ``raw_id`` when ``raw_id`` is a non-empty string."""
+    call_id = non_empty_str(raw_id)
+    if call_id is not None:
+        tool_names[call_id] = name
+
+
+def _lookup_tool(tool_names: dict[Any, Any], raw_id: Any) -> str | None:
+    """Return the tool name recorded for ``raw_id``, or None."""
+    call_id = non_empty_str(raw_id)
+    return non_empty_str(tool_names.get(call_id)) if call_id is not None else None
 
 
 def _unwrap_output(output: Any) -> tuple[str, bool]:

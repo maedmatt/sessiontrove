@@ -27,11 +27,13 @@ from sessiontrove.harnesses._common import (
     file_uri_to_path,
     format_preview,
     iter_json_lines,
+    iter_sessions,
     list_subdirs,
     non_empty_str,
     open_sqlite_readonly,
     parse_json_line,
     real_dir,
+    safe_convert,
     unreadable_line_record,
     unwrap_prompt,
 )
@@ -109,13 +111,10 @@ class AntigravityCli(Harness):
 
     def find_sessions(self, store_dir: Path) -> Iterator[Session]:
         summaries = _read_summaries(store_dir / "conversation_summaries.db")
-        for conversation_id, path in _list_session_files(store_dir):
-            summary = summaries.get(conversation_id)
-            if summary is not None and summary.is_subagent:
-                continue
-            session = _summarize(path, conversation_id, summary)
-            if session is not None:
-                yield session
+        return iter_sessions(
+            _list_session_files(store_dir),
+            lambda item: _summarize(item[1], item[0], summaries.get(item[0])),
+        )
 
     def parse(self, session: Session) -> Transcript:
         conversation_id = _conversation_id(session)
@@ -131,7 +130,15 @@ class AntigravityCli(Harness):
                     timestamp = non_empty_str(record.get("created_at"))
                     started = started or timestamp
                     header = RecordHeader(id=f"line-{number}", timestamp=timestamp)
-                    records.append(_convert_record(record, pending_tools, header))
+                    records.extend(
+                        safe_convert(
+                            lambda r=record, h=header: _convert_record(
+                                r, pending_tools, h
+                            ),
+                            header,
+                            record,
+                        )
+                    )
         return Transcript(
             agent=self.name,
             records=chain_records(records),
@@ -182,27 +189,26 @@ def _summarize(
     path: Path, conversation_id: str, summary: _Summary | None
 ) -> Session | None:
     """Return the session row of one transcript file, or None when empty."""
+    if summary is not None and summary.is_subagent:
+        return None
     has_record = False
     started: str | None = None
     preview = ""
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            for _ in range(PREVIEW_RECORDS):
-                line = handle.readline(LINE_LIMIT)
-                if not line:
-                    break
-                record = parse_json_line(line)
-                if record is None:
-                    continue
-                has_record = True
-                started = started or non_empty_str(record.get("created_at"))
-                if not preview and record.get("type") == "USER_INPUT":
-                    content = non_empty_str(record.get("content")) or ""
-                    preview = format_preview(unwrap_prompt(content, "USER_REQUEST"))
-                if started and preview:
-                    break
-    except OSError:
-        return None
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for _ in range(PREVIEW_RECORDS):
+            line = handle.readline(LINE_LIMIT)
+            if not line:
+                break
+            record = parse_json_line(line)
+            if record is None:
+                continue
+            has_record = True
+            started = started or non_empty_str(record.get("created_at"))
+            if not preview and record.get("type") == "USER_INPUT":
+                content = non_empty_str(record.get("content")) or ""
+                preview = format_preview(unwrap_prompt(content, "USER_REQUEST"))
+            if started and preview:
+                break
     if not has_record:
         return None
     if not preview and summary and summary.preview:

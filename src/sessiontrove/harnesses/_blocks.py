@@ -55,7 +55,9 @@ def record_tool_names(blocks: Sequence[Any], tool_names: dict[Any, Any]) -> None
     """Store the tool name of each ``tool_use`` block in ``tool_names`` by call id."""
     for block in blocks:
         if isinstance(block, dict) and block.get("type") == "tool_use":
-            tool_names[block.get("id")] = block.get("name")
+            call_id = non_empty_str(block.get("id"))
+            if call_id is not None:
+                tool_names[call_id] = block.get("name")
 
 
 def convert_content_block(block: Any) -> Part:
@@ -93,9 +95,11 @@ def convert_tool_result_block(
         parts = tuple(convert_content_block(inner) for inner in content)
     else:
         parts = ()
+    call_id = non_empty_str(block.get("tool_use_id"))
+    tool_name = non_empty_str(tool_names.get(call_id)) if call_id is not None else None
     return ToolResultRecord(
         header=header,
-        tool_name=non_empty_str(tool_names.get(block.get("tool_use_id"))),
+        tool_name=tool_name,
         is_error=bool(block.get("is_error")),
         parts=parts,
     )

@@ -19,9 +19,11 @@ from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._common import (
     chain_records,
     format_preview,
+    iter_sessions,
     non_empty_str,
     open_sqlite_readonly,
     parse_json_line,
+    safe_convert,
     timestamp_from_ms,
 )
 from sessiontrove.records import (
@@ -73,7 +75,7 @@ class OpenCode(Harness):
     def find_sessions(self, store_dir: Path) -> Iterator[Session]:
         db_path = store_dir / "opencode.db"
         if db_path.is_symlink() or not db_path.is_file():
-            return
+            return iter(())
         try:
             with open_sqlite_readonly(db_path) as connection:
                 rows = connection.execute(
@@ -81,20 +83,8 @@ class OpenCode(Harness):
                 ).fetchall()
                 previews = _read_previews(connection)
         except OSError, sqlite3.Error:
-            return
-        for session_id, parent_id, directory, title, time_created in rows:
-            if not isinstance(session_id, str) or not session_id or parent_id:
-                continue
-            yield Session(
-                path=db_path,
-                key=session_id,
-                name=session_id,
-                session_id=session_id,
-                title=non_empty_str(title),
-                preview=previews.get(session_id, ""),
-                started=timestamp_from_ms(time_created),
-                cwd=non_empty_str(directory),
-            )
+            return iter(())
+        return iter_sessions(rows, lambda row: _summarize_row(db_path, row, previews))
 
     def parse(self, session: Session) -> Transcript:
         if session.path.is_symlink() or not session.path.is_file() or not session.key:
@@ -129,12 +119,15 @@ class OpenCode(Harness):
         records: list[Record] = []
         for msg_id, created_ms, raw_msg in message_rows:
             msg_key = str(msg_id)
+            decoded = _decode_json(raw_msg)
+            fallback = RecordHeader(id=msg_key, timestamp=timestamp_from_ms(created_ms))
             records.extend(
-                _convert_message(
-                    msg_key,
-                    created_ms,
-                    _decode_json(raw_msg),
-                    parts_by_message.get(msg_key, []),
+                safe_convert(
+                    lambda k=msg_key, c=created_ms, d=decoded: _convert_message(
+                        k, c, d, parts_by_message.get(k, [])
+                    ),
+                    fallback,
+                    decoded,
                 )
             )
         row_id, directory, title, time_created = row
@@ -146,6 +139,25 @@ class OpenCode(Harness):
             started=timestamp_from_ms(time_created),
             cwd=non_empty_str(directory),
         )
+
+
+def _summarize_row(
+    db_path: Path, row: tuple[Any, ...], previews: dict[str, str]
+) -> Session | None:
+    """Return the session row for one ``session`` table record, or None."""
+    session_id, parent_id, directory, title, time_created = row
+    if not isinstance(session_id, str) or not session_id or parent_id:
+        return None
+    return Session(
+        path=db_path,
+        key=session_id,
+        name=session_id,
+        session_id=session_id,
+        title=non_empty_str(title),
+        preview=previews.get(session_id, ""),
+        started=timestamp_from_ms(time_created),
+        cwd=non_empty_str(directory),
+    )
 
 
 def _read_previews(connection: sqlite3.Connection) -> dict[str, str]:
