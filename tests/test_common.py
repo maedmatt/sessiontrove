@@ -19,6 +19,7 @@ from sessiontrove.harnesses._common import (
     real_dir,
     timestamp_from_ms,
     unreadable_line_record,
+    unwrap_prompt,
 )
 from sessiontrove.records import RecordHeader, TextPart, UnknownRecord, UserRecord
 
@@ -123,3 +124,11 @@ def test_unreadable_line_record_builds_unknown_record() -> None:
         header=RecordHeader(id="line-4", parent_id="p1", timestamp=None),
         raw="bad json",
     )
+
+
+def test_unwrap_prompt_returns_the_text_inside_the_tag() -> None:
+    """Context that the harness adds around the prompt is dropped."""
+    text = "<USER_REQUEST>\nfix it\n</USER_REQUEST>\n<META>\ntime\n</META>"
+
+    assert unwrap_prompt(text, "USER_REQUEST").strip() == "fix it"
+    assert unwrap_prompt("plain prompt", "USER_REQUEST") == "plain prompt"

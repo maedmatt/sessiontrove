@@ -33,6 +33,7 @@ from sessiontrove.harnesses._common import (
     parse_json_line,
     real_dir,
     unreadable_line_record,
+    unwrap_prompt,
 )
 from sessiontrove.records import (
     AssistantRecord,
@@ -196,10 +197,8 @@ def _summarize(
                 has_record = True
                 started = started or non_empty_str(record.get("created_at"))
                 if not preview and record.get("type") == "USER_INPUT":
-                    content = record.get("content")
-                    preview = (
-                        format_preview(content) if isinstance(content, str) else ""
-                    )
+                    content = non_empty_str(record.get("content")) or ""
+                    preview = format_preview(unwrap_prompt(content, "USER_REQUEST"))
                 if started and preview:
                     break
     except OSError:

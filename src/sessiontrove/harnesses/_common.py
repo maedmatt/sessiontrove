@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 from collections.abc import Generator, Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager
@@ -32,6 +33,16 @@ PREVIEW_CHARS = 160
 def format_preview(text: str) -> str:
     """Collapse whitespace in ``text`` and trim it to ``PREVIEW_CHARS``."""
     return " ".join(text.split())[:PREVIEW_CHARS]
+
+
+def unwrap_prompt(text: str, tag: str) -> str:
+    """Return the text inside ``<tag>``, or ``text`` when the tag is missing.
+
+    Some harnesses wrap the typed prompt in a tag and add their own context
+    around it.
+    """
+    match = re.search(rf"<{tag}>(.*?)</{tag}>", text, re.DOTALL)
+    return match.group(1) if match else text
 
 
 def non_empty_str(value: Any) -> str | None:

@@ -10,7 +10,6 @@ agent-host transcript once.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,6 +37,7 @@ from sessiontrove.harnesses._common import (
     real_dir,
     timestamp_from_ms,
     unreadable_line_record,
+    unwrap_prompt,
 )
 from sessiontrove.records import (
     AssistantRecord,
@@ -55,7 +55,6 @@ _SESSION_EXCLUDES = (
     "session_search.sqlite",
     "session_search.sqlite-*",
 )
-_USER_QUERY_RE = re.compile(r"<user_query>(.*?)</user_query>", re.DOTALL)
 
 
 class Grok(Harness):
@@ -205,13 +204,7 @@ def _read_preview(record: JsonObject) -> str:
     else:
         return ""
     for text in extract_block_texts(content):
-        match = _USER_QUERY_RE.search(text)
-        if match:
-            preview = format_preview(match.group(1))
-            if preview:
-                return preview
-            continue
-        preview = format_preview(text)
+        preview = format_preview(unwrap_prompt(text, "user_query"))
         if preview and not preview.startswith("<"):
             return preview
     return ""
