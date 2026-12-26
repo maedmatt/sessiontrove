@@ -196,7 +196,10 @@ def _summarize(
                 has_record = True
                 started = started or non_empty_str(record.get("created_at"))
                 if not preview and record.get("type") == "USER_INPUT":
-                    preview = _read_preview(record)
+                    content = record.get("content")
+                    preview = (
+                        format_preview(content) if isinstance(content, str) else ""
+                    )
                 if started and preview:
                     break
     except OSError:
@@ -214,12 +217,6 @@ def _summarize(
         started=started,
         cwd=summary.cwd if summary else None,
     )
-
-
-def _read_preview(record: JsonObject) -> str:
-    """Return the preview text of a ``USER_INPUT`` record, or ``""``."""
-    content = record.get("content")
-    return format_preview(content) if isinstance(content, str) else ""
 
 
 def _read_summaries(
@@ -410,20 +407,17 @@ def _text_and_media_parts(content: Any, media: Any) -> list[Part]:
         parts.append(TextPart(text=content))
     if isinstance(media, list):
         for item in media:
-            parts.append(_convert_media(item))
+            if not isinstance(item, dict):
+                parts.append(UnknownPart(raw=item))
+                continue
+            path = file_uri_to_path(item.get("uri"))
+            name = Path(path).name if path else None
+            parts.append(
+                AttachmentPart(
+                    name=name or path, mime_type=non_empty_str(item.get("mime_type"))
+                )
+            )
     return parts
-
-
-def _convert_media(item: Any) -> Part:
-    """Convert one ``media`` entry into an :class:`AttachmentPart`."""
-    if not isinstance(item, dict):
-        return UnknownPart(raw=item)
-    path = file_uri_to_path(item.get("uri"))
-    name = Path(path).name if path else None
-    return AttachmentPart(
-        name=name or path,
-        mime_type=non_empty_str(item.get("mime_type")),
-    )
 
 
 def _checkpoint_tokens(record: JsonObject) -> int | None:

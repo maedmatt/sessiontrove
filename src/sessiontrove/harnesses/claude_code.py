@@ -18,6 +18,7 @@ from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._blocks import (
     convert_content_block,
     convert_user_blocks,
+    extract_block_texts,
     list_content_blocks,
     record_tool_names,
 )
@@ -45,21 +46,23 @@ from sessiontrove.records import (
 _SUMMARY_LINES = 300
 
 # Record types that hold application state and are not part of the conversation.
-_STATE_RECORD_TYPES = {
-    "mode",
-    "permission-mode",
-    "file-history-snapshot",
-    "file-history-delta",
-    "attachment",
-    "last-prompt",
-    "queue-operation",
-    "atis-latch",
-    "agent-name",
-    "agent-color",
-    "ai-title",
-    "custom-title",
-    "summary",
-}
+_STATE_RECORD_TYPES = frozenset(
+    {
+        "mode",
+        "permission-mode",
+        "file-history-snapshot",
+        "file-history-delta",
+        "attachment",
+        "last-prompt",
+        "queue-operation",
+        "atis-latch",
+        "agent-name",
+        "agent-color",
+        "ai-title",
+        "custom-title",
+        "summary",
+    }
+)
 
 
 class ClaudeCode(Harness):
@@ -87,17 +90,37 @@ class ClaudeCode(Harness):
                 yield session
 
     def parse(self, session: Session) -> Transcript:
-        transcript = _Transcript()
+        session_id = started = cwd = title = None
+        records: list[Record] = []
+        redirects: dict[str, str | None] = {}
+        tool_names: dict[Any, Any] = {}
+        last_id: str | None = None
         with open(session.path, encoding="utf-8", errors="replace") as handle:
             for number, line, record in iter_json_lines(handle):
-                transcript.add_line(number, line, record)
+                if record is None:
+                    entry = unreadable_line_record(number, line, last_id)
+                    records.append(entry)
+                    last_id = entry.header.id
+                    continue
+                title = _read_title(record) or title
+                if (
+                    session_id is None
+                    and record.get("sessionId")
+                    and record.get("uuid")
+                ):
+                    session_id = record.get("sessionId")
+                    started = record.get("timestamp")
+                    cwd = record.get("cwd")
+                last_id = _append_record(
+                    record, number, last_id, redirects, tool_names, records
+                )
         return Transcript(
             agent=self.name,
-            records=tuple(transcript.records),
-            session_id=transcript.session_id,
-            title=transcript.title,
-            started=transcript.started,
-            cwd=transcript.cwd,
+            records=tuple(records),
+            session_id=session_id,
+            title=title,
+            started=started,
+            cwd=cwd,
         )
 
 
@@ -150,15 +173,7 @@ def _read_preview(record: JsonObject) -> str:
     message = record.get("message")
     if not isinstance(message, dict):
         return ""
-    content = message.get("content")
-    texts: list[str] = [content] if isinstance(content, str) else []
-    if isinstance(content, list):
-        texts = [
-            part["text"]
-            for part in content
-            if isinstance(part, dict) and isinstance(part.get("text"), str)
-        ]
-    for text in texts:
+    for text in extract_block_texts(message.get("content")):
         preview = format_preview(text)
         if preview and not preview.startswith(("<", "Caveat:")):
             return preview
@@ -177,54 +192,34 @@ def _read_title(record: JsonObject) -> str | None:
     return None
 
 
-class _Transcript:
-    """The viewer records of one transcript, built one line at a time."""
-
-    def __init__(self) -> None:
-        self.session_id: str | None = None
-        self.started: str | None = None
-        self.cwd: str | None = None
-        self.title: str | None = None
-        self.records: list[Record] = []
-        self._redirects: dict[str, str | None] = {}
-        self._tool_names: dict[Any, Any] = {}
-        self._last_id: str | None = None
-
-    # Methods.
-
-    def add_line(self, number: int, line: str, record: JsonObject | None) -> None:
-        """Add the record on line ``number`` of the transcript file."""
-        if record is None:
-            self._append(unreadable_line_record(number, line, self._last_id))
-            return
-        self.title = _read_title(record) or self.title
-        if self.session_id is None and record.get("sessionId") and record.get("uuid"):
-            self.session_id = record.get("sessionId")
-            self.started = record.get("timestamp")
-            self.cwd = record.get("cwd")
-        parent = follow_redirects(record.get("parentUuid"), self._redirects)
-        if _is_skipped(record):
-            if record.get("uuid"):
-                self._redirects[str(record["uuid"])] = parent
-            return
-        header = RecordHeader(
-            id=str(record.get("uuid") or f"line-{number}"),
-            parent_id=parent if "parentUuid" in record else self._last_id,
-            timestamp=record.get("timestamp"),
-        )
-        parent_id = header.parent_id
-        for entry in _convert_record(record, self._tool_names, header):
-            linked = replace(entry, header=replace(entry.header, parent_id=parent_id))
-            self._append(linked)
-            parent_id = linked.header.id
-        if parent_id != header.id and record.get("uuid"):
-            self._redirects[str(record["uuid"])] = parent_id
-
-    # Private methods.
-
-    def _append(self, entry: Record) -> None:
-        self.records.append(entry)
-        self._last_id = entry.header.id
+def _append_record(
+    record: JsonObject,
+    number: int,
+    last_id: str | None,
+    redirects: dict[str, str | None],
+    tool_names: dict[Any, Any],
+    records: list[Record],
+) -> str | None:
+    """Convert one parsed record, update ``redirects`` and ``records``, return tip."""
+    parent = follow_redirects(record.get("parentUuid"), redirects)
+    if _is_skipped(record):
+        if record.get("uuid"):
+            redirects[str(record["uuid"])] = parent
+        return last_id
+    header = RecordHeader(
+        id=str(record.get("uuid") or f"line-{number}"),
+        parent_id=parent if "parentUuid" in record else last_id,
+        timestamp=record.get("timestamp"),
+    )
+    parent_id = header.parent_id
+    for entry in _convert_record(record, tool_names, header):
+        linked = replace(entry, header=replace(entry.header, parent_id=parent_id))
+        records.append(linked)
+        parent_id = linked.header.id
+        last_id = parent_id
+    if parent_id != header.id and record.get("uuid"):
+        redirects[str(record["uuid"])] = parent_id
+    return last_id
 
 
 def _is_skipped(record: JsonObject) -> bool:

@@ -178,36 +178,43 @@ def _convert_message(
     parts: list[_RawPart],
 ) -> list[Record]:
     """Return the viewer records for one OpenCode message and its parts."""
-    timestamp = timestamp_from_ms(created_ms)
-    header = RecordHeader(id=msg_id, timestamp=timestamp)
+    header = RecordHeader(id=msg_id, timestamp=timestamp_from_ms(created_ms))
     if not isinstance(message, dict):
         return [UnknownRecord(header=header, raw=message)]
     role = message.get("role")
-    if role not in ("user", "assistant"):
-        return [UnknownRecord(header=header, raw=message)]
-    converted_parts, follow_ups = _collect_parts(
-        parts, timestamp, allow_tools=(role == "assistant")
-    )
     if role == "user":
-        records: list[Record] = (
-            [UserRecord(header=header, parts=converted_parts)]
-            if converted_parts or not follow_ups
-            else []
+        converted = tuple(
+            _convert_part(part)
+            for _, part in parts
+            if not (isinstance(part, dict) and part.get("type") in _SKIPPED_PART_TYPES)
         )
-        return records + follow_ups
-    return _build_assistant_records(
-        msg_id, message, converted_parts, follow_ups, header
-    )
+        return [UserRecord(header=header, parts=converted)]
+    if role == "assistant":
+        return _convert_assistant(msg_id, message, parts, header)
+    return [UnknownRecord(header=header, raw=message)]
 
 
-def _build_assistant_records(
+def _convert_assistant(
     msg_id: str,
     message: JsonObject,
-    parts: tuple[Part, ...],
-    follow_ups: list[Record],
+    raw_parts: list[_RawPart],
     header: RecordHeader,
 ) -> list[Record]:
-    """Assemble an assistant record with any error and tool-result records."""
+    """Convert an assistant message, its tools, and any error into records."""
+    parts: list[Part] = []
+    tool_results: list[Record] = []
+    for part_id, part in raw_parts:
+        kind = part.get("type") if isinstance(part, dict) else None
+        if kind in _SKIPPED_PART_TYPES:
+            continue
+        if kind == "tool" and isinstance(part, dict):
+            call, result = _convert_tool_part(part_id, part, header.timestamp)
+            parts.append(call)
+            if result is not None:
+                tool_results.append(result)
+        else:
+            parts.append(_convert_part(part))
+
     error = message.get("error")
     records: list[Record] = []
     if parts or error is None:
@@ -220,7 +227,7 @@ def _build_assistant_records(
         records.append(
             AssistantRecord(
                 header=header,
-                parts=parts,
+                parts=tuple(parts),
                 model=non_empty_str(message.get("modelID")),
                 cost=cost,
             )
@@ -234,27 +241,7 @@ def _build_assistant_records(
                 raw=error,
             )
         )
-    return records + follow_ups
-
-
-def _collect_parts(
-    parts: list[_RawPart], fallback_timestamp: str | None, *, allow_tools: bool
-) -> tuple[tuple[Part, ...], list[Record]]:
-    """Convert raw parts into message parts and follow-up tool-result records."""
-    converted: list[Part] = []
-    follow_ups: list[Record] = []
-    for part_id, part in parts:
-        kind = part.get("type") if isinstance(part, dict) else None
-        if kind in _SKIPPED_PART_TYPES:
-            continue
-        if kind == "tool" and allow_tools and isinstance(part, dict):
-            call, result = _convert_tool_part(part_id, part, fallback_timestamp)
-            converted.append(call)
-            if result is not None:
-                follow_ups.append(result)
-            continue
-        converted.append(_convert_part(part))
-    return tuple(converted), follow_ups
+    return records + tool_results
 
 
 def _convert_tool_part(

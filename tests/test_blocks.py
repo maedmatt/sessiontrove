@@ -5,6 +5,7 @@ from __future__ import annotations
 from sessiontrove.harnesses._blocks import (
     convert_content_block,
     convert_user_blocks,
+    extract_block_texts,
     list_content_blocks,
     record_tool_names,
 )
@@ -24,6 +25,10 @@ def test_list_content_blocks_and_convert_content_block() -> None:
     """Strings become one text block and shared block types convert to typed parts."""
     assert list_content_blocks("hello") == [{"type": "text", "text": "hello"}]
     assert list_content_blocks(None) == []
+    assert extract_block_texts("hello") == ["hello"]
+    assert extract_block_texts(
+        [{"type": "text", "text": "a"}, {"type": "thinking", "text": "skip"}]
+    ) == ["a"]
 
     blocks = [
         {"type": "text", "text": "hi"},

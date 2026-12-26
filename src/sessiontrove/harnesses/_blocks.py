@@ -40,6 +40,17 @@ def list_content_blocks(content: Any) -> list[Any]:
     return []
 
 
+def extract_block_texts(content: Any) -> list[str]:
+    """Return text strings carried by ``text`` blocks in ``content``."""
+    return [
+        block["text"]
+        for block in list_content_blocks(content)
+        if isinstance(block, dict)
+        and block.get("type") == "text"
+        and isinstance(block.get("text"), str)
+    ]
+
+
 def record_tool_names(blocks: Sequence[Any], tool_names: dict[Any, Any]) -> None:
     """Store the tool name of each ``tool_use`` block in ``tool_names`` by call id."""
     for block in blocks:

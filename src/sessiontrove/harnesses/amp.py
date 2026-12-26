@@ -22,6 +22,7 @@ from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._blocks import (
     convert_content_block,
     convert_user_blocks,
+    extract_block_texts,
     list_content_blocks,
     record_tool_names,
 )
@@ -71,7 +72,8 @@ class Amp(Harness):
         )
 
     def find_sessions(self, store_dir: Path) -> Iterator[Session]:
-        for path in _list_session_files(store_dir):
+        threads = real_dir(store_dir, "threads")
+        for path in list_files(threads, suffixes=(".json",), recursive=False):
             session = _summarize(path)
             if session is not None:
                 yield session
@@ -93,16 +95,9 @@ class Amp(Harness):
             records=chain_records(records),
             session_id=non_empty_str(thread.get("id")) or session.path.stem,
             title=non_empty_str(thread.get("title")),
-            started=_read_started(thread),
+            started=timestamp_from_ms(thread.get("created")),
             cwd=_read_cwd(thread),
         )
-
-
-def _list_session_files(store_dir: Path) -> list[Path]:
-    """Return thread JSON files directly inside ``threads/``."""
-    return list_files(
-        real_dir(store_dir, "threads"), suffixes=(".json",), recursive=False
-    )
 
 
 def _summarize(path: Path) -> Session | None:
@@ -119,7 +114,7 @@ def _summarize(path: Path) -> Session | None:
         session_id=non_empty_str(thread.get("id")) or path.stem,
         title=non_empty_str(thread.get("title")),
         preview=_read_preview(messages),
-        started=_read_started(thread),
+        started=timestamp_from_ms(thread.get("created")),
         cwd=_read_cwd(thread),
     )
 
@@ -129,30 +124,11 @@ def _read_preview(messages: list[Any]) -> str:
     for message in messages:
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
-        for block in list_content_blocks(message.get("content")):
-            if isinstance(block, dict) and block.get("type") == "text":
-                text = block.get("text")
-                preview = format_preview(text) if isinstance(text, str) else ""
-                if preview:
-                    return preview
+        for text in extract_block_texts(message.get("content")):
+            preview = format_preview(text)
+            if preview:
+                return preview
     return ""
-
-
-def _read_started(thread: JsonObject) -> str | None:
-    """Return the ISO 8601 thread start time from ``created`` or first prompt."""
-    started = timestamp_from_ms(thread.get("created"))
-    if started is not None:
-        return started
-    messages = thread.get("messages")
-    if not isinstance(messages, list):
-        return None
-    for message in messages:
-        if not isinstance(message, dict):
-            continue
-        timestamp = _read_user_timestamp(message)
-        if timestamp is not None:
-            return timestamp
-    return None
 
 
 def _read_cwd(thread: JsonObject) -> str | None:
@@ -166,9 +142,7 @@ def _read_cwd(thread: JsonObject) -> str | None:
 
 
 def _convert_message(
-    message: Any,
-    index: int,
-    tool_names: dict[Any, Any],
+    message: Any, index: int, tool_names: dict[Any, Any]
 ) -> list[Record]:
     """Return the viewer records for one entry in ``messages``."""
     fallback_id = f"msg-{index}"
@@ -177,35 +151,31 @@ def _convert_message(
     raw_id = message.get("messageId")
     record_id = str(raw_id) if raw_id is not None else fallback_id
     role = message.get("role")
+    blocks = list_content_blocks(message.get("content"))
     if role == "user":
-        header = RecordHeader(id=record_id, timestamp=_read_user_timestamp(message))
-        blocks = list_content_blocks(message.get("content"))
+        meta = message.get("meta")
+        sent_at = meta.get("sentAt") if isinstance(meta, dict) else None
+        header = RecordHeader(id=record_id, timestamp=timestamp_from_ms(sent_at))
         return convert_user_blocks(
             blocks, tool_names, header, convert_tool_result=_convert_tool_result
         )
     if role == "assistant":
-        return [_convert_assistant(message, tool_names, record_id)]
+        record_tool_names(blocks, tool_names)
+        usage = message.get("usage")
+        model = non_empty_str(usage.get("model")) if isinstance(usage, dict) else None
+        timestamp = (
+            timestamp_from_ms(usage.get("timestamp"))
+            if isinstance(usage, dict)
+            else None
+        )
+        return [
+            AssistantRecord(
+                header=RecordHeader(id=record_id, timestamp=timestamp),
+                parts=tuple(convert_content_block(block) for block in blocks),
+                model=model,
+            )
+        ]
     return [UnknownRecord(header=RecordHeader(id=record_id), raw=message)]
-
-
-def _convert_assistant(
-    message: JsonObject,
-    tool_names: dict[Any, Any],
-    record_id: str,
-) -> AssistantRecord:
-    """Return an assistant record with model, timestamp, and parts."""
-    blocks = list_content_blocks(message.get("content"))
-    record_tool_names(blocks, tool_names)
-    usage = message.get("usage")
-    model = non_empty_str(usage.get("model")) if isinstance(usage, dict) else None
-    timestamp = (
-        timestamp_from_ms(usage.get("timestamp")) if isinstance(usage, dict) else None
-    )
-    return AssistantRecord(
-        header=RecordHeader(id=record_id, timestamp=timestamp),
-        parts=tuple(convert_content_block(block) for block in blocks),
-        model=model,
-    )
 
 
 def _convert_tool_result(
@@ -237,30 +207,18 @@ def _convert_run_result(run: JsonObject) -> tuple[tuple[Part, ...], bool]:
         text = result if isinstance(result, str) else json.dumps(result, indent=2)
         return (TextPart(text=text),), False
     if status == "error":
-        return (TextPart(text=_format_run_error(run.get("error"))),), True
-    if status in ("cancelled", "rejected-by-user"):
-        reason = run.get("reason")
-        fallback = "cancelled" if status == "cancelled" else "rejected by user"
-        text = reason if isinstance(reason, str) and reason else fallback
+        error = run.get("error")
+        if isinstance(error, str):
+            text = error
+        elif isinstance(error, dict):
+            text = non_empty_str(error.get("message")) or json.dumps(error, indent=2)
+        else:
+            text = "Tool call failed"
         return (TextPart(text=text),), True
+    if status in ("cancelled", "rejected-by-user"):
+        fallback = "cancelled" if status == "cancelled" else "rejected by user"
+        return (TextPart(text=non_empty_str(run.get("reason")) or fallback),), True
     return (TextPart(text=json.dumps(run, indent=2)),), False
-
-
-def _format_run_error(error: Any) -> str:
-    """Return human-readable text for a failed tool run's ``error`` field."""
-    if isinstance(error, str):
-        return error
-    if isinstance(error, dict):
-        message = error.get("message")
-        return message if isinstance(message, str) else json.dumps(error, indent=2)
-    return "Tool call failed"
-
-
-def _read_user_timestamp(message: JsonObject) -> str | None:
-    """Return the ISO 8601 timestamp from ``meta.sentAt``, or None."""
-    meta = message.get("meta")
-    sent_at = meta.get("sentAt") if isinstance(meta, dict) else None
-    return timestamp_from_ms(sent_at)
 
 
 HARNESS = Amp()

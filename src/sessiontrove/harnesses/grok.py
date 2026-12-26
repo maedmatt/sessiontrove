@@ -20,6 +20,7 @@ from sessiontrove.harness import Harness, Host, JsonObject, Source
 from sessiontrove.harnesses._blocks import (
     convert_content_block,
     convert_user_blocks,
+    extract_block_texts,
     list_content_blocks,
     record_tool_names,
 )
@@ -97,17 +98,8 @@ class Grok(Harness):
 
     def find_sessions(self, store_dir: Path) -> Iterator[Session]:
         seen_ids: set[str] = set()
-        for session_id, path in _list_agent_host_files(store_dir):
-            meta = _read_agent_host_meta(store_dir, session_id)
-            session = _summarize(path, session_id, meta)
-            if session is None:
-                continue
-            key_id = session.session_id or session_id
-            if key_id not in seen_ids:
-                seen_ids.add(key_id)
-                yield session
-        for session_id, path in _list_legacy_files(store_dir):
-            meta = _read_legacy_meta(path.parent / "summary.json")
+        for session_id, path in _list_session_files(store_dir):
+            meta = _read_meta(path, store_dir)
             session = _summarize(path, session_id, meta)
             if session is None:
                 continue
@@ -117,7 +109,7 @@ class Grok(Harness):
                 yield session
 
     def parse(self, session: Session) -> Transcript:
-        meta = _meta_for_session(session)
+        meta = _read_meta(session.path)
         records: list[Record] = []
         tool_names: dict[Any, Any] = {}
         with open(session.path, encoding="utf-8", errors="replace") as handle:
@@ -155,24 +147,15 @@ class _SessionMeta:
     model: str | None = None
 
 
-def _list_agent_host_files(store_dir: Path) -> list[tuple[str, Path]]:
-    """Return ``(session_id, transcript_path)`` pairs from ``agent-host``."""
-    projects = real_dir(store_dir, "agent-host", "projects")
+def _list_session_files(store_dir: Path) -> list[tuple[str, Path]]:
+    """Return ``(session_id, transcript_path)`` pairs, agent-host first."""
     files: list[tuple[str, Path]] = []
-    for project in list_subdirs(projects):
-        transcripts = real_dir(project, "agent-transcripts")
-        for session_dir in list_subdirs(transcripts):
+    for project in list_subdirs(real_dir(store_dir, "agent-host", "projects")):
+        for session_dir in list_subdirs(real_dir(project, "agent-transcripts")):
             path = session_dir / f"{session_dir.name}.jsonl"
             if not path.is_symlink() and path.is_file():
                 files.append((session_dir.name, path))
-    return files
-
-
-def _list_legacy_files(store_dir: Path) -> list[tuple[str, Path]]:
-    """Return ``(session_id, chat_history_path)`` pairs from ``sessions``."""
-    sessions = real_dir(store_dir, "sessions")
-    files: list[tuple[str, Path]] = []
-    for directory in list_subdirs(sessions):
+    for directory in list_subdirs(real_dir(store_dir, "sessions")):
         for session_dir in list_subdirs(directory):
             path = session_dir / "chat_history.jsonl"
             if not path.is_symlink() and path.is_file():
@@ -221,7 +204,7 @@ def _read_preview(record: JsonObject) -> str:
         content = record.get("content")
     else:
         return ""
-    for text in _extract_texts(content):
+    for text in extract_block_texts(content):
         match = _USER_QUERY_RE.search(text)
         if match:
             preview = format_preview(match.group(1))
@@ -234,65 +217,41 @@ def _read_preview(record: JsonObject) -> str:
     return ""
 
 
-def _extract_texts(content: Any) -> list[str]:
-    """Return text strings carried by a message ``content`` field."""
-    if isinstance(content, str):
-        return [content]
-    if isinstance(content, list):
-        return [
-            part["text"]
-            for part in content
-            if isinstance(part, dict) and isinstance(part.get("text"), str)
-        ]
-    return []
-
-
-def _read_agent_host_meta(store_dir: Path, session_id: str) -> _SessionMeta:
-    """Read session metadata from ``agent-host/sessions/<id>/meta.json``."""
-    session_dir = real_dir(store_dir, "agent-host", "sessions", session_id)
-    if session_dir is None:
-        return _SessionMeta()
-    data = read_json_file(session_dir / "meta.json")
+def _read_meta(path: Path, store_dir: Path | None = None) -> _SessionMeta:
+    """Load sidecar metadata for a Grok transcript file."""
+    if path.name == "chat_history.jsonl":
+        data = read_json_file(path.parent / "summary.json")
+        if not isinstance(data, dict):
+            return _SessionMeta()
+        info = data.get("info")
+        info_dict = info if isinstance(info, dict) else {}
+        return _SessionMeta(
+            session_id=non_empty_str(info_dict.get("id")),
+            title=non_empty_str(data.get("session_summary")),
+            started=non_empty_str(data.get("created_at")),
+            cwd=non_empty_str(info_dict.get("cwd")),
+            model=non_empty_str(data.get("current_model_id")),
+        )
+    if store_dir is None:
+        if len(path.parents) <= 5 or path.parents[4].name != "agent-host":
+            return _SessionMeta()
+        store_dir = path.parents[5]
+    session_dir = real_dir(store_dir, "agent-host", "sessions", path.parent.name)
+    data = read_json_file(session_dir / "meta.json") if session_dir else None
     if not isinstance(data, dict):
         return _SessionMeta()
     workspaces = data.get("workspacePaths")
-    cwd = None
-    if isinstance(workspaces, list):
-        cwd = next(
-            (item for item in workspaces if isinstance(item, str) and item), None
-        )
+    cwd = (
+        next((item for item in workspaces if isinstance(item, str) and item), None)
+        if isinstance(workspaces, list)
+        else None
+    )
     return _SessionMeta(
         session_id=non_empty_str(data.get("sessionId")),
         title=non_empty_str(data.get("title")),
         started=timestamp_from_ms(data.get("createdAtMs")),
         cwd=cwd,
     )
-
-
-def _read_legacy_meta(path: Path) -> _SessionMeta:
-    """Read session metadata from a legacy ``summary.json`` file."""
-    data = read_json_file(path)
-    if not isinstance(data, dict):
-        return _SessionMeta()
-    info = data.get("info")
-    info_dict = info if isinstance(info, dict) else {}
-    return _SessionMeta(
-        session_id=non_empty_str(info_dict.get("id")),
-        title=non_empty_str(data.get("session_summary")),
-        started=non_empty_str(data.get("created_at")),
-        cwd=non_empty_str(info_dict.get("cwd")),
-        model=non_empty_str(data.get("current_model_id")),
-    )
-
-
-def _meta_for_session(session: Session) -> _SessionMeta:
-    """Load sidecar metadata for ``session.path`` when present on disk."""
-    path = session.path
-    if path.name == "chat_history.jsonl":
-        return _read_legacy_meta(path.parent / "summary.json")
-    if len(path.parents) > 5 and path.parents[4].name == "agent-host":
-        return _read_agent_host_meta(path.parents[5], path.parent.name)
-    return _SessionMeta()
 
 
 def _convert_record(

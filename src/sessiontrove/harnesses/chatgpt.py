@@ -291,13 +291,10 @@ def _convert_content(
     parts: list[Part] = []
     referenced: set[str] = set()
     for part in content.get("parts") or []:
-        converted, file_ids = _convert_part(part, export, asset_names, attachments)
-        referenced.update(file_ids)
-        if converted is None:
-            continue
-        if isinstance(converted, list):
-            parts.extend(converted)
-        else:
+        converted, file_id = _convert_part(part, export, asset_names, attachments)
+        if file_id:
+            referenced.add(file_id)
+        if converted is not None:
             parts.append(converted)
     if not parts and isinstance(content.get("content"), str):
         parts.append(TextPart(text=content["content"]))
@@ -321,36 +318,38 @@ def _convert_part(
     export: Path,
     asset_names: dict[str, str],
     attachments: dict[str, JsonObject],
-) -> tuple[Part | list[Part] | None, set[str]]:
-    """Return the viewer part for one content part and the file ids it shows.
+) -> tuple[Part | None, str | None]:
+    """Return the viewer part for one content part and any file id it shows.
 
     The part is None for content that the viewer does not show.
     """
     if isinstance(part, str):
-        return TextPart(text=part), set()
+        return TextPart(text=part), None
     if not isinstance(part, dict):
-        return UnknownPart(raw=part), set()
+        return UnknownPart(raw=part), None
 
     kind = part.get("content_type") or part.get("type")
     if kind == "audio_transcription":
         text = part.get("text")
-        return (TextPart(text=text) if text else None), set()
+        return (TextPart(text=text) if text else None), None
     if kind in ("image_asset_pointer", "audio_asset_pointer"):
         file_id = _read_file_id(part.get("asset_pointer"))
-        converted = _convert_pointer(part, file_id, export, asset_names, attachments)
-        return converted, ({file_id} if file_id else set())
+        return _convert_pointer(
+            part, file_id, export, asset_names, attachments
+        ), file_id
     if kind == "real_time_user_audio_video_asset_pointer":
         audio = part.get("audio_asset_pointer")
         if not isinstance(audio, dict):
-            return None, set()
+            return None, None
         file_id = _read_file_id(audio.get("asset_pointer"))
-        converted = _convert_pointer(audio, file_id, export, asset_names, attachments)
-        return converted, ({file_id} if file_id else set())
+        return _convert_pointer(
+            audio, file_id, export, asset_names, attachments
+        ), file_id
     if kind == "app_pairing_content":
-        return None, set()
+        return None, None
     if isinstance(part.get("text"), str):
-        return TextPart(text=part["text"]), set()
-    return UnknownPart(raw=part), set()
+        return TextPart(text=part["text"]), None
+    return UnknownPart(raw=part), None
 
 
 def _convert_pointer(
@@ -420,7 +419,7 @@ def _read_file_id(pointer: Any) -> str | None:
 
 def _to_timestamp(value: Any) -> str | None:
     """Return an ISO 8601 timestamp for a Unix time in seconds or a string."""
-    if isinstance(value, (int, float)):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
         try:
             return datetime.fromtimestamp(value, UTC).isoformat()
         except OverflowError, OSError, ValueError:

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from sessiontrove.harness import JsonObject
-from sessiontrove.harnesses._blocks import list_content_blocks
+from sessiontrove.harnesses._blocks import extract_block_texts, list_content_blocks
 from sessiontrove.harnesses._common import (
     LINE_LIMIT,
     PREVIEW_RECORDS,
@@ -155,11 +155,7 @@ def _read_preview(handle: TextIO) -> str | None:
         message = record.get("message")
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
-        texts = [
-            part["text"]
-            for part in list_content_blocks(message.get("content"))
-            if isinstance(part, dict) and isinstance(part.get("text"), str)
-        ]
+        texts = extract_block_texts(message.get("content"))
         preview = format_preview(" ".join(filter(None, texts)))
         if preview:
             return preview
