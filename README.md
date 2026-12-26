@@ -9,7 +9,7 @@ It does not upload, parse, or normalize conversations.
 
 ## Use
 
-Sessiontrove requires Python 3.11 or newer and [uv](https://docs.astral.sh/uv/). Install the command:
+Sessiontrove requires Python 3.14 or newer and [uv](https://docs.astral.sh/uv/). Install the command:
 
 ```bash
 uv tool install git+https://github.com/maedmatt/sessiontrove
