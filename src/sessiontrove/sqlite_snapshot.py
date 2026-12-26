@@ -224,7 +224,7 @@ def _key_columns(
 
 def _file_uri(path: Path, query: str) -> str:
     """Return a SQLite ``file://`` URI for ``path`` with ``query`` parameters."""
-    return f"{Path(os.path.abspath(path)).as_uri()}?{query}"
+    return f"{Path(os.path.realpath(path)).as_uri()}?{query}"
 
 
 def _quote_identifier(name: str) -> str:

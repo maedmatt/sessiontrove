@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import warnings
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
@@ -42,7 +41,7 @@ def scan_archive(root: Path, harnesses: Sequence[Harness]) -> list[Session]:
     hidden directory exclusion, and stamps ``id``, ``agent``, and ``machine``
     onto each returned :class:`Session`.
     """
-    root = Path(os.path.abspath(root))
+    root = root.absolute()
     if root.is_symlink() or not root.is_dir():
         return []
     machine_dirs = list_machine_dirs(root)

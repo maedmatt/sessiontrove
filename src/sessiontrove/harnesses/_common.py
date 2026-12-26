@@ -98,7 +98,7 @@ def file_uri_to_path(value: Any) -> str | None:
 @contextmanager
 def open_sqlite_readonly(path: Path) -> Generator[sqlite3.Connection]:
     """Open ``path`` read-only and immutable without creating WAL sidecars."""
-    uri = f"{Path(os.path.abspath(path)).as_uri()}?mode=ro&immutable=1"
+    uri = f"{Path(os.path.realpath(path)).as_uri()}?mode=ro&immutable=1"
     with closing(sqlite3.connect(uri, uri=True)) as connection:
         yield connection
 

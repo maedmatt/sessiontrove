@@ -73,7 +73,9 @@ def archive(
     for harness in harnesses:
         check_directory_name(f"harness name {harness.name!r}", harness.name)
     host = Host.current() if host is None else host
-    destination = Path(os.path.abspath(destination.expanduser()))
+    # The real path is used from here on. Removing ".." from the text of a path
+    # would name another directory when a symlink comes before it.
+    destination = Path(os.path.realpath(destination.expanduser()))
     report = ArchiveReport(machine_dir=destination / machine)
 
     sources = _collect_sources(harnesses, host, report)
@@ -124,7 +126,7 @@ def _select_present(
     present: list[tuple[str, Source]] = []
     for name, source in sources:
         try:
-            os.stat(os.path.abspath(source.path))
+            os.stat(source.path)
         except FileNotFoundError, NotADirectoryError:
             continue
         except OSError as error:
@@ -194,7 +196,7 @@ def _check_destination(
         if identity is not None
     }
     for _, source in sources:
-        root = Path(os.path.abspath(source.path))
+        root = source.path.absolute()
         root_identity = _read_identity(root)
         if root_identity is None:
             continue

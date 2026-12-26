@@ -324,3 +324,44 @@ def test_harness_name_is_a_single_safe_directory_name(
 
     with pytest.raises(ValueError, match="harness name '../escape' must start"):
         archive(tmp_path / "archive", machine, harnesses)
+
+
+def test_dot_dot_after_a_symlink_does_not_hide_an_overlap(
+    tmp_path: Path, write: Callable[..., None], make_harness: Callable[..., Harness]
+) -> None:
+    """The live file behind ``link/..`` is protected, not a file of a similar name."""
+    write(tmp_path / "live/share/agent/data.jsonl", "live")
+    write(tmp_path / "other/share/agent/data.jsonl", "a different file")
+    (tmp_path / "live/child").mkdir()
+    (tmp_path / "other/link").symlink_to(tmp_path / "live/child")
+    source = Source(
+        path=tmp_path / "other/link/../share/agent/data.jsonl",
+        target=Path("data.jsonl"),
+        is_file=True,
+    )
+
+    with pytest.raises(ValueError, match="destination cannot"):
+        archive(tmp_path / "live", "share", (make_harness("agent", source),))
+
+    live = tmp_path / "live/share/agent/data.jsonl"
+    assert live.read_text(encoding="utf-8") == "live"
+
+
+def test_destination_with_dot_dot_after_a_symlink_is_followed(
+    tmp_path: Path,
+    machine: str,
+    write: Callable[..., None],
+    make_harness: Callable[..., Harness],
+) -> None:
+    """The archive is written where the system resolves the path."""
+    write(tmp_path / "sessions/session.jsonl")
+    (tmp_path / "live/child").mkdir(parents=True)
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other/link").symlink_to(tmp_path / "live/child")
+    harnesses = (make_harness("agent", _jsonl_source(tmp_path / "sessions")),)
+
+    archive(tmp_path / "other/link/../archive", machine, harnesses)
+
+    copied = tmp_path / "live/archive" / machine / "agent/sessions/session.jsonl"
+    assert copied.is_file()
+    assert not (tmp_path / "other/archive").exists()

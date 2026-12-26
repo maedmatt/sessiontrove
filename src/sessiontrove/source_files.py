@@ -42,7 +42,7 @@ def list_source_files(
     be read, or has the wrong file type for ``source.is_file``, is passed to
     ``record_failure``.
     """
-    link = Path(os.path.abspath(source.path))
+    link = source.path
     root = Path(os.path.realpath(link))
     try:
         root_mode = os.stat(root).st_mode
