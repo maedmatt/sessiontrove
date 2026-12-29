@@ -7,10 +7,11 @@ import plistlib
 import re
 import shlex
 import subprocess
+import tempfile
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -25,6 +26,8 @@ _SYSTEMD_NAME = "sessiontrove-archive"
 _UNLOAD_TIMEOUT_S = 10.0
 # Marks the files of the scheduled job as written by sessiontrove.
 _OWNER_VARIABLE = "SESSIONTROVE_SCHEDULE"
+_OWNER_COMMENT = f"# {_OWNER_VARIABLE}=1"
+_OWNER_LINES = {_OWNER_COMMENT.encode(), f"<key>{_OWNER_VARIABLE}</key>".encode()}
 # Directories in which uvx keeps environments that uv may delete at any time.
 _UV_CACHE_DIR_RE = re.compile(r"(archive|builds|environments)-v\d+")
 
@@ -89,9 +92,11 @@ class LaunchdScheduler(Scheduler):
     def turn_on(self, backup: ScheduledBackup) -> None:
         self._check_manager()
         files = {self._plist: self._build_plist(backup)}
-        with _lock(self._plist.parent), _change_files(files, self._restore):
-            self._unload()
-            _run("launchctl", "bootstrap", self._domain, str(self._plist))
+        with _lock(self._plist.parent):
+            restore = self._load if self._is_loaded() else self._unload
+            with _change_files(files, restore):
+                self._unload()
+                self._load()
 
     def turn_off(self) -> None:
         self._check_manager()
@@ -159,9 +164,9 @@ class LaunchdScheduler(Scheduler):
                 raise OSError(f"launchd did not remove {_LAUNCHD_LABEL}. Try again.")
             time.sleep(0.1)
 
-    def _restore(self) -> None:
-        """Load the old job again, if there was one."""
-        if self._plist.exists() and not self._is_loaded():
+    def _load(self) -> None:
+        """Give the job to ``launchd``, unless it already has one."""
+        if not self._is_loaded():
             _run("launchctl", "bootstrap", self._domain, str(self._plist))
 
 
@@ -183,13 +188,14 @@ class SystemdScheduler(Scheduler):
             self._timer: _build_timer().encode(),
         }
         self._check_manager()
-        # A start during a run would only join that run, with its old settings.
-        if self._read_property("ActiveState", self._service) == "activating":
-            raise OSError("a scheduled backup is running. Try again when it is done.")
-        with _lock(self._timer.parent), _change_files(units, self._restore):
-            self._reload()
-            _run("systemctl", "--user", "enable", "--now", self._timer.name)
-            _run("systemctl", "--user", "start", "--no-block", self._service.name)
+        with _lock(self._timer.parent):
+            # A start during a run would only join that run, with its old settings.
+            if self._read_property("ActiveState", self._service) == "activating":
+                raise OSError("a scheduled backup is running. Try again later.")
+            restore = self._enable if self._is_active() else self._disable
+            with _change_files(units, restore):
+                self._enable()
+                _run("systemctl", "--user", "start", "--no-block", self._service.name)
 
     def turn_off(self) -> None:
         self._check_manager()
@@ -197,8 +203,8 @@ class SystemdScheduler(Scheduler):
         with _lock(self._timer.parent):
             _check_owned(self._timer)
             _check_owned(self._service)
-            if self._timer.exists():
-                _run("systemctl", "--user", "disable", "--now", timer)
+            if self._timer.exists() or self._is_active():
+                self._disable()
                 # Older versions of systemd cannot delete the time of the last run.
                 _succeeds("systemctl", "--user", "clean", "--what=state", timer)
             self._timer.unlink(missing_ok=True)
@@ -207,7 +213,7 @@ class SystemdScheduler(Scheduler):
 
     def read_command(self) -> tuple[str, ...] | None:
         self._check_manager()
-        if not _succeeds("systemctl", "--user", "is-active", self._timer.name):
+        if not self._is_active():
             return None
         _check_owned(self._service)
         for line in self._service.read_text(encoding="utf-8").splitlines():
@@ -236,10 +242,21 @@ class SystemdScheduler(Scheduler):
         option = f"--property={name}"
         return _run("systemctl", "--user", "show", "--value", option, unit.name).strip()
 
-    def _restore(self) -> None:
-        """Use the old units again, or none if there were none."""
-        if not self._timer.exists():
-            _succeeds("systemctl", "--user", "disable", "--now", self._timer.name)
+    def _is_active(self) -> bool:
+        """Return whether systemd waits for the next date."""
+        return _succeeds("systemctl", "--user", "is-active", self._timer.name)
+
+    def _enable(self) -> None:
+        """Start the timer now and at every login."""
+        self._reload()
+        _run("systemctl", "--user", "enable", "--now", self._timer.name)
+
+    def _disable(self) -> None:
+        """Stop the timer, also when its file is gone."""
+        if self._is_active():
+            _run("systemctl", "--user", "stop", self._timer.name)
+        # This fails for a missing file, but still deletes the links to it.
+        _succeeds("systemctl", "--user", "disable", self._timer.name)
         self._reload()
 
     def _reload(self) -> None:
@@ -276,15 +293,18 @@ def _change_files(
         for path, content in files.items():
             _replace_file(path, content)
         yield
-    except BaseException:
+    except BaseException as error:
         for path, content in old.items():
             if content is None:
                 path.unlink(missing_ok=True)
             else:
                 _replace_file(path, content)
-        # The first error is the one to report.
-        with suppress(OSError):
+        try:
             restore()
+        except OSError as second:
+            raise OSError(
+                f"{error}. The earlier schedule is not active again either: {second}"
+            ) from error
         raise
 
 
@@ -293,15 +313,21 @@ def _check_owned(path: Path) -> None:
     if not os.path.lexists(path):
         return
     is_file = path.is_file() and not path.is_symlink()
-    if not is_file or _OWNER_VARIABLE.encode() not in path.read_bytes():
+    content = path.read_bytes() if is_file else b""
+    if _OWNER_LINES.isdisjoint(line.strip() for line in content.splitlines()):
         raise OSError(f"{path} was not written by sessiontrove. Move it away first.")
 
 
 def _replace_file(path: Path, content: bytes) -> None:
     """Write ``path`` in one step, so that no reader sees half of it."""
-    temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_bytes(content)
-    temporary.replace(path)
+    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=".sessiontrove-")
+    try:
+        with open(descriptor, "wb") as handle:
+            handle.write(content)
+        os.replace(name, path)
+    except BaseException:
+        os.unlink(name)
+        raise
 
 
 def select_scheduler(host: Host) -> Scheduler:
@@ -365,7 +391,7 @@ def collect_environ(harnesses: Sequence[Harness], host: Host) -> dict[str, str]:
 
 def _make_absolute(directory: str) -> str:
     """Return ``directory`` as an absolute path, unless it is empty or in ``~``."""
-    if not directory or directory.startswith("~"):
+    if not directory or directory == "~" or directory.startswith(("~/", "~\\")):
         return directory
     return str(Path(directory).absolute())
 
@@ -395,9 +421,10 @@ def _build_service(backup: ScheduledBackup) -> str:
     command = " ".join([program, *(word.replace("$", "$$") for word in arguments)])
     variables = [
         f"Environment={_quote_unit(f'{name}={value}')}\n"
-        for name, value in {**backup.environ, _OWNER_VARIABLE: "1"}.items()
+        for name, value in backup.environ.items()
     ]
     return (
+        f"{_OWNER_COMMENT}\n"
         "[Unit]\n"
         "Description=Back up coding-agent sessions with sessiontrove\n\n"
         "[Service]\n"
@@ -413,7 +440,7 @@ def _build_timer() -> str:
     """Return the timer. ``Persistent`` makes up for dates that were missed."""
     days = ",".join(f"{day:02}" for day in SCHEDULE_DAYS)
     return (
-        f"# {_OWNER_VARIABLE}=1\n"
+        f"{_OWNER_COMMENT}\n"
         "[Unit]\n"
         "Description=Schedule of the sessiontrove backup\n\n"
         "[Timer]\n"

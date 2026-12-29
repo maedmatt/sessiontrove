@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -33,7 +32,7 @@ def empty_home(
 ) -> Path:
     """Keep every test away from the real sessions of the person who runs it."""
     home = tmp_path_factory.mktemp("home")
-    host = Host(home=home, environ=os.environ, platform=sys.platform)
+    host = Host(home=home, environ={}, platform=sys.platform)
     for name in collect_environ(load_harnesses(), host):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("SESSIONTROVE_ARCHIVE", raising=False)

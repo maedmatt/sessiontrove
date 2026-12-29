@@ -193,16 +193,29 @@ def ensure_private_file_mode(path: Path) -> None:
 
 
 def mark_backup(machine_dir: Path) -> None:
-    """Record that a complete backup of ``machine_dir`` succeeded now."""
+    """Record that a complete backup of ``machine_dir`` succeeded now.
+
+    Raises:
+      OSError: Something else than the marker has its name.
+    """
     marker = machine_dir / _LAST_BACKUP_NAME
     flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-    os.close(os.open(marker, flags, 0o600))
-    os.utime(marker)
+    with open(os.open(marker, flags, 0o600), "wb") as handle:
+        if not _is_marker(os.fstat(handle.fileno())):
+            raise OSError(f"{marker} was not written by sessiontrove")
+        os.utime(handle.fileno() if os.utime in os.supports_fd else marker)
 
 
 def read_last_backup(machine_dir: Path) -> float | None:
     """Return the time (epoch seconds) of the last complete backup, if known."""
     try:
-        return os.lstat(machine_dir / _LAST_BACKUP_NAME).st_mtime
+        status = os.lstat(machine_dir / _LAST_BACKUP_NAME)
     except OSError:
         return None
+    return status.st_mtime if _is_marker(status) else None
+
+
+def _is_marker(status: os.stat_result) -> bool:
+    """Return whether this is an empty file without a second name."""
+    is_single_file = stat.S_ISREG(status.st_mode) and status.st_nlink == 1
+    return is_single_file and status.st_size == 0

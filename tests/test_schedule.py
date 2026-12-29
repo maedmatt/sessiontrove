@@ -63,7 +63,7 @@ class _FakeSystem:
             if self.refuses:
                 raise OSError("refused")
             self.is_active = True
-        elif command[1] == "bootout" or "disable" in command:
+        elif command[1] == "bootout" or "stop" in command:
             self.is_active = False
         return ""
 
@@ -132,6 +132,58 @@ def test_failed_change_keeps_what_was_there(
     with pytest.raises(OSError, match=r"refused|not available"):
         scheduler.turn_on(ScheduledBackup(command=("/other", "archive")))
     assert _read_files(tmp_path) == before
+    assert broken or system.is_active
+
+
+@pytest.mark.parametrize("make", [LaunchdScheduler, SystemdScheduler])
+@pytest.mark.parametrize("was_on", [False, True])
+def test_failed_change_returns_to_the_earlier_state(
+    tmp_path: Path,
+    system: _FakeSystem,
+    monkeypatch: pytest.MonkeyPatch,
+    make: Callable[[Path], Scheduler],
+    was_on: bool,
+) -> None:
+    """An active schedule stays active, and an inactive one stays inactive."""
+    scheduler = make(tmp_path)
+    scheduler.turn_on(BACKUP)
+    system.is_active = was_on
+    failures = iter([True])
+
+    def fail_once(*command: str) -> str:
+        if ("bootstrap" in command or "start" in command) and next(failures, False):
+            system.is_active = "start" in command
+            raise OSError("refused")
+        return system.run(*command)
+
+    monkeypatch.setattr(schedule, "_run", fail_once)
+    with pytest.raises(OSError, match="refused"):
+        scheduler.turn_on(ScheduledBackup(command=("/other", "archive")))
+    assert system.is_active == was_on
+    system.is_active = True
+    assert scheduler.read_command() == BACKUP.command
+
+
+def test_a_schedule_that_cannot_return_is_reported(
+    tmp_path: Path, system: _FakeSystem
+) -> None:
+    """The error must not hide that no backup will run."""
+    scheduler = LaunchdScheduler(tmp_path)
+    scheduler.turn_on(BACKUP)
+    system.refuses = True
+    with pytest.raises(OSError, match="earlier schedule is not active again"):
+        scheduler.turn_on(BACKUP)
+
+
+def test_systemd_timer_without_its_file_is_stopped(
+    tmp_path: Path, system: _FakeSystem
+) -> None:
+    """systemd keeps a timer active after its file was deleted."""
+    scheduler = SystemdScheduler(tmp_path)
+    scheduler.turn_on(BACKUP)
+    (tmp_path / "systemd/user/sessiontrove-archive.timer").unlink()
+    scheduler.turn_off()
+    assert not system.is_active
 
 
 @pytest.mark.parametrize("make", [LaunchdScheduler, SystemdScheduler])
@@ -147,7 +199,7 @@ def test_files_of_the_user_are_never_changed(
     scheduler.turn_on(BACKUP)
     for path in _read_files(tmp_path / "home"):
         original = path.read_bytes()
-        content = original if is_link else b"mine"
+        content = original if is_link else b"# SESSIONTROVE_SCHEDULE_DISABLED=1\n"
         path.unlink()
         target = tmp_path / "target" if is_link else path
         target.write_bytes(content)
@@ -211,10 +263,12 @@ def test_only_variables_that_harnesses_read_are_stored(
     """The job gets absolute data directories, empty defaults, and no secrets."""
     monkeypatch.chdir(tmp_path)
     environ = {"CODEX_HOME": "c", "PI_CODING_AGENT_DIR": "~/p", "API_KEY": "secret"}
+    environ["GROK_HOME"] = "~team"
     host = Host(home=tmp_path, environ=environ, platform="linux")
     stored = collect_environ(load_harnesses(), host)
     assert stored["CODEX_HOME"] == str(tmp_path / "c")
     assert stored["PI_CODING_AGENT_DIR"] == "~/p"
+    assert stored["GROK_HOME"] == str(tmp_path / "~team")
     assert stored["CLAUDE_CONFIG_DIR"] == ""
     assert "API_KEY" not in stored
 
@@ -301,7 +355,8 @@ def test_options_without_effect_are_refused(
 
 
 @pytest.mark.skipif(
-    os.environ.get("SESSIONTROVE_TEST_SCHEDULER") != "1" or "CI" not in os.environ,
+    os.environ.get("SESSIONTROVE_TEST_SCHEDULER") != "1"
+    or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted",
     reason="changes the scheduler of the user, so it runs only on test machines",
 )
 def test_real_scheduler_runs_the_backup(
@@ -309,7 +364,10 @@ def test_real_scheduler_runs_the_backup(
 ) -> None:
     """The system starts a backup that finds data through a stored variable."""
     # The system reads its jobs from the real home directory.
-    monkeypatch.setenv("HOME", pwd.getpwuid(os.getuid()).pw_dir)
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    monkeypatch.setenv("HOME", str(home))
+    for directory in ("Library/LaunchAgents", ".config/systemd/user"):
+        assert list((home / directory).glob("*sessiontrove*")) == []
     assert main(["schedule"]) == 0
     assert capsys.readouterr().out == "schedule: off\n"
     session = tmp_path / "my codex/sessions/rollout-a.jsonl"

@@ -13,7 +13,7 @@ from sessiontrove.archive_query import archive_last_updated
 from sessiontrove.cmd_archive import run_archive
 from sessiontrove.cmd_view import run_view
 from sessiontrove.harness import Harness, Source
-from sessiontrove.private_files import read_last_backup
+from sessiontrove.private_files import mark_backup, read_last_backup
 
 
 def test_run_archive_json_prints_report_and_next(
@@ -130,6 +130,21 @@ def test_archive_json_sends_failures_to_stderr_and_broken_pipe_exits_nonzero(
         assert "broken pipe" in capsys.readouterr().err
     finally:
         os.chmod(locked, 0o600)
+
+
+@pytest.mark.parametrize("make_link", [os.symlink, os.link])
+def test_a_link_in_place_of_the_marker_is_refused(
+    tmp_path: Path, make_link: Callable[[Path, Path], None]
+) -> None:
+    """The date of another file is neither read nor changed."""
+    other = tmp_path / "other"
+    other.touch()
+    os.utime(other, (1_797_000_000, 1_797_000_000))
+    make_link(other, tmp_path / ".last-backup")
+    with pytest.raises(OSError, match=r"last-backup"):
+        mark_backup(tmp_path)
+    assert read_last_backup(tmp_path) is None
+    assert other.stat().st_mtime == 1_797_000_000
 
 
 def test_only_a_complete_backup_counts_as_the_last_one(
