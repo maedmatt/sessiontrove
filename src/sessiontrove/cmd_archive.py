@@ -102,7 +102,7 @@ def _match_machine_dir(hostname: str, destination: Path) -> str:
     """
     root = Path(os.path.realpath(destination))
     names = [name for name, _ in list_machine_dirs(root) if name]
-    matches = [name for name in names if name.casefold() == hostname.casefold()]
+    matches = [name for name in names if name.lower() == hostname.lower()]
     if hostname in matches or len(matches) != 1:
         return hostname
     return matches[0]

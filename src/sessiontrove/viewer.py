@@ -16,6 +16,7 @@ import time
 import webbrowser
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from pathlib import Path
@@ -27,7 +28,7 @@ from sessiontrove.records import Session, to_json
 from sessiontrove.registry import load_harnesses
 from sessiontrove.scan import scan_archive
 from sessiontrove.session_context import context_entry_json, group_context
-from sessiontrove.text_format import encode_json
+from sessiontrove.text_format import encode_json, parse_timestamp
 
 type _Payload = dict[str, Any] | list[dict[str, Any]]
 
@@ -80,13 +81,7 @@ class ViewerServer(ThreadingHTTPServer):
         """Scan the archive again and return the session list, newest first."""
         harnesses_by_name = {harness.name: harness for harness in self._harnesses}
         found = scan_archive(self.root, self._harnesses)
-        found.sort(
-            key=lambda session: (
-                session.updated or session.started or "",
-                session.started or "",
-            ),
-            reverse=True,
-        )
+        found.sort(key=_activity_key, reverse=True)
         payloads = [to_json(session) for session in found]
         sessions: dict[str, tuple[Harness, Session]] = {}
         for session, payload in zip(found, payloads, strict=True):
@@ -300,6 +295,13 @@ def _send_bytes(sender: _ByteSender, data: bytes | memoryview) -> None:
         offset += sent
         retries = 0
         backoff_s = _ENOBUFS_BACKOFF_S
+
+
+def _activity_key(session: Session) -> tuple[datetime, datetime]:
+    """Return the last activity and the start, for sorting across time zones."""
+    earliest = datetime.min.replace(tzinfo=UTC)
+    started = parse_timestamp(session.started) or earliest
+    return parse_timestamp(session.updated) or started, started
 
 
 def _read_context_payload(harness: Harness, session: Session) -> _Payload:
