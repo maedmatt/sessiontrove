@@ -41,6 +41,7 @@ Use `sessiontrove` when the user asks about a past conversation, an earlier desi
 | `sessiontrove show ID` | Conversation of one session (`--turns`, `--last`, `--match`, `--from`, `--tools`, `--reasoning`, `--full`) |
 | `sessiontrove context ID` | What the agent program added to a session: system prompt, instruction files, skills, tool definitions (`--item N` prints one; Claude Code, Codex, Pi, OMP) |
 | `sessiontrove archive` | Back up new and changed sessions (`--machine`, `--agent`, `--dry-run`) |
+| `sessiontrove schedule` | Whether a backup runs by itself twice a month. Do not turn it `on` or `off` unless the user asks |
 | `sessiontrove view` | Open the read-only local web viewer (`--port`, `--no-browser`) |
 
 Add `--json` on `archive`, `list`, `search`, `show`, `context`, or `stats` for structured JSON (`total_sessions`, `matched_sessions`, `total`, `shown`, `turns`, `author`, `sender`, `next`). Run `sessiontrove <command> --help` for full options.
@@ -61,7 +62,7 @@ Add `--json` on `archive`, `list`, `search`, `show`, `context`, or `stats` for s
 
 ## Freshness
 
-Reading commands print one note on stderr when the archive is older than a day, naming `sessiontrove archive` to refresh. Missing archives fail and point to `sessiontrove archive`.
+The archive holds only what was there at the last backup, which can be weeks ago. For recent sessions, run `sessiontrove archive` first. Reading commands print one note on stderr when the last backup is older than three weeks. Missing archives fail and point to `sessiontrove archive`.
 
 ## Rules
 

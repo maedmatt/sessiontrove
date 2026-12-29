@@ -9,9 +9,11 @@ from pathlib import Path
 
 import pytest
 
+from sessiontrove.archive_query import archive_last_updated
 from sessiontrove.cmd_archive import run_archive
 from sessiontrove.cmd_view import run_view
 from sessiontrove.harness import Harness, Source
+from sessiontrove.private_files import mark_backup, read_last_backup
 
 
 def test_run_archive_json_prints_report_and_next(
@@ -128,3 +130,69 @@ def test_archive_json_sends_failures_to_stderr_and_broken_pipe_exits_nonzero(
         assert "broken pipe" in capsys.readouterr().err
     finally:
         os.chmod(locked, 0o600)
+
+
+def test_a_named_pipe_in_place_of_the_marker_is_refused(tmp_path: Path) -> None:
+    """The backup must not wait for a program that reads the pipe."""
+    os.mkfifo(tmp_path / ".last-backup")
+    with pytest.raises(OSError, match=r"last-backup"):
+        mark_backup(tmp_path)
+
+
+@pytest.mark.parametrize("make_link", [os.symlink, os.link])
+def test_a_link_in_place_of_the_marker_is_refused(
+    tmp_path: Path, make_link: Callable[[Path, Path], None]
+) -> None:
+    """The date of another file is neither read nor changed."""
+    other = tmp_path / "other"
+    other.touch()
+    os.utime(other, (1_797_000_000, 1_797_000_000))
+    make_link(other, tmp_path / ".last-backup")
+    with pytest.raises(OSError, match=r"last-backup"):
+        mark_backup(tmp_path)
+    assert read_last_backup(tmp_path) is None
+    assert other.stat().st_mtime == 1_797_000_000
+
+
+def test_only_a_complete_backup_counts_as_the_last_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that failed, or left out agents, must not make the archive look fresh."""
+    if os.geteuid() == 0:
+        pytest.skip("root can read every file")
+    source = tmp_path / "codex/sessions"
+    source.mkdir(parents=True)
+    (source / "rollout-a.jsonl").write_text("{}\n")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    machine_dir = tmp_path / "arc/m"
+
+    def run(agent_names: tuple[str, ...] = (), *, dry_run: bool = False) -> int:
+        return run_archive(
+            explicit_archive=tmp_path / "arc",
+            machine="m",
+            agent_names=agent_names,
+            dry_run=dry_run,
+            as_json=False,
+        )
+
+    assert run(("codex",)) == 0
+    assert read_last_backup(machine_dir) is None
+    unreadable = source / "rollout-b.jsonl"
+    unreadable.write_text("{}\n")
+    unreadable.chmod(0)
+    assert run() == 1
+    assert read_last_backup(machine_dir) is None
+    unreadable.chmod(0o600)
+    assert run() == 0
+    assert read_last_backup(machine_dir) is not None
+
+    marker = machine_dir / ".last-backup"
+    os.utime(marker, (1_797_000_000, 1_797_000_000))
+    unreadable.write_text("{}\n{}\n")
+    unreadable.chmod(0)
+    assert run() == 1
+    assert run(dry_run=True) in (0, 1)
+    assert archive_last_updated(machine_dir.parent, []) == 1_797_000_000
+    unreadable.unlink()
+    assert run() == 0
+    assert read_last_backup(machine_dir) != 1_797_000_000

@@ -40,6 +40,8 @@ from sessiontrove.records import (
     UnknownRecord,
     UserRecord,
 )
+from sessiontrove.registry import load_harnesses
+from sessiontrove.scan import scan_archive
 
 
 def test_format_preview_collapses_whitespace_and_truncates() -> None:
@@ -281,6 +283,28 @@ def test_last_timestamp_reads_a_record_that_begins_exactly_at_the_limit(
     assert read_last_timestamp(path) is None
 
 
-def test_last_timestamp_is_none_when_the_end_cannot_be_read(tmp_path: Path) -> None:
-    """The session stays in the list with its modification time."""
-    assert read_last_timestamp(tmp_path / "missing.jsonl") is None
+def test_sessions_stay_listed_when_the_end_of_a_file_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Claude Code then has the date of the file, and Pi the start."""
+
+    def fail(*_: object) -> None:
+        raise OSError("read error")
+
+    monkeypatch.setattr("sessiontrove.harnesses._common._find_last_timestamp", fail)
+    date = "2026-12-01T10:00:00Z"
+    claude = {"type": "user", "timestamp": date, "uuid": "u", "sessionId": "a"}
+    claude["message"] = {"role": "user", "content": "hi"}
+    pi = {"type": "session", "id": "p", "timestamp": date, "cwd": "/w"}
+    for name, record in (
+        ("claude-code/projects/w/a.jsonl", claude),
+        ("pi/sessions/w/b.jsonl", pi),
+    ):
+        path = tmp_path / "m" / name
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(record) + "\n")
+        os.utime(path, (1_797_000_000, 1_797_000_000))
+    updated = {s.path.name: s.updated for s in scan_archive(tmp_path, load_harnesses())}
+    assert updated.keys() == {"a.jsonl", "b.jsonl"}
+    assert updated["b.jsonl"] == date
+    assert str(updated["a.jsonl"]).startswith("2026-12-1")

@@ -18,6 +18,7 @@ from sessiontrove.archive_query import (
     validate_agent_names,
 )
 from sessiontrove.harness import Harness, check_directory_name
+from sessiontrove.private_files import mark_backup
 from sessiontrove.registry import load_harnesses
 from sessiontrove.scan import list_machine_dirs
 from sessiontrove.text_format import encode_json, format_cli_command, sanitize_line
@@ -36,8 +37,10 @@ def run_archive(
     try:
         destination = resolve_archive_path(explicit_archive)
         harnesses = _select_agents(load_harnesses(), agent_names)
-        machine_name = _resolve_machine(machine, destination)
+        machine_name = resolve_machine(machine, destination)
         report = archive(destination, machine_name, harnesses, dry_run=dry_run)
+        if report.num_copied and not (report.failures or agent_names or dry_run):
+            mark_backup(report.machine_dir)
     except (OSError, ValueError) as error:
         return error_exit_code(error)
     exit_code = 1 if (report.failures or not report.num_copied) else 0
@@ -83,7 +86,7 @@ def read_hostname() -> str:
     return hostname
 
 
-def _resolve_machine(machine: str | None, destination: Path) -> str:
+def resolve_machine(machine: str | None, destination: Path) -> str:
     """Validate explicit ``--machine`` (exit 2) or read the local hostname."""
     if machine is None:
         return _match_machine_dir(read_hostname(), destination)

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
 
 from sessiontrove.harness import Harness, Host, Source
+from sessiontrove.registry import load_harnesses
+from sessiontrove.schedule import collect_environ
 
 MACHINE = "macbookpro-m4"
 
@@ -21,6 +24,20 @@ class StubHarness(Harness):
 
     def sources(self, host: Host) -> Sequence[Source]:
         return self._sources
+
+
+@pytest.fixture(autouse=True)
+def empty_home(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """Keep every test away from the real sessions of the person who runs it."""
+    home = tmp_path_factory.mktemp("home")
+    host = Host(home=home, environ={}, platform=sys.platform)
+    for name in collect_environ(load_harnesses(), host):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("SESSIONTROVE_ARCHIVE", raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    return home
 
 
 @pytest.fixture
