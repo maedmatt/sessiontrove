@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import signal
 import socket
 import sys
@@ -18,6 +19,7 @@ from sessiontrove.archive_query import (
 )
 from sessiontrove.harness import Harness, check_directory_name
 from sessiontrove.registry import load_harnesses
+from sessiontrove.scan import list_machine_dirs
 from sessiontrove.text_format import encode_json, format_cli_command, sanitize_line
 
 
@@ -34,7 +36,7 @@ def run_archive(
     try:
         destination = resolve_archive_path(explicit_archive)
         harnesses = _select_agents(load_harnesses(), agent_names)
-        machine_name = _resolve_machine(machine)
+        machine_name = _resolve_machine(machine, destination)
         report = archive(destination, machine_name, harnesses, dry_run=dry_run)
     except (OSError, ValueError) as error:
         return error_exit_code(error)
@@ -81,15 +83,29 @@ def read_hostname() -> str:
     return hostname
 
 
-def _resolve_machine(machine: str | None) -> str:
+def _resolve_machine(machine: str | None, destination: Path) -> str:
     """Validate explicit ``--machine`` (exit 2) or read the local hostname."""
     if machine is None:
-        return read_hostname()
+        return _match_machine_dir(read_hostname(), destination)
     try:
         check_directory_name("machine", machine)
     except ValueError as error:
         raise UsageError(str(error)) from None
     return machine
+
+
+def _match_machine_dir(hostname: str, destination: Path) -> str:
+    """Return the machine directory that differs from ``hostname`` only in case.
+
+    Without this, an archive could get a second directory for the same computer
+    on a filesystem that distinguishes upper and lower case.
+    """
+    root = Path(os.path.realpath(destination))
+    names = [name for name, _ in list_machine_dirs(root) if name]
+    matches = [name for name in names if name.casefold() == hostname.casefold()]
+    if hostname in matches or len(matches) != 1:
+        return hostname
+    return matches[0]
 
 
 def _select_agents(
