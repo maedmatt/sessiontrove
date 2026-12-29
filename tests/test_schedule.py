@@ -26,6 +26,7 @@ from sessiontrove.schedule import (
     select_scheduler,
 )
 
+TIMER = "sessiontrove-archive.timer"
 BACKUP = ScheduledBackup(
     command=(
         "/opt/my tools/bin/sessiontrove",
@@ -46,6 +47,7 @@ class _FakeSystem:
         self.commands: list[tuple[str, ...]] = []
         self.properties: dict[str, str] = {}
         self.is_active = False
+        self.is_enabled = False
         self.is_available = True
         self.refuses = False
 
@@ -59,11 +61,15 @@ class _FakeSystem:
         is_job = command[1] == "print" and command[-1].count("/") == 2
         if (is_job or "is-active" in command) and not self.is_active:
             raise OSError("not found")
-        if command[1] == "bootstrap" or "enable" in command:
-            if self.refuses:
-                raise OSError("refused")
+        if "is-enabled" in command and not self.is_enabled:
+            raise OSError("disabled")
+        if self.refuses and ("bootstrap" in command or "enable" in command):
+            raise OSError("refused")
+        if "enable" in command or "disable" in command:
+            self.is_enabled = "enable" in command
+        if {"bootstrap", "--now"} & set(command) or command[2:] == ("start", TIMER):
             self.is_active = True
-        elif command[1] == "bootout" or "stop" in command:
+        elif "bootout" in command or "stop" in command:
             self.is_active = False
         return ""
 
@@ -136,32 +142,92 @@ def test_failed_change_keeps_what_was_there(
 
 
 @pytest.mark.parametrize("make", [LaunchdScheduler, SystemdScheduler])
-@pytest.mark.parametrize("was_on", [False, True])
+@pytest.mark.parametrize("was_active", [False, True])
+@pytest.mark.parametrize("was_enabled", [False, True])
 def test_failed_change_returns_to_the_earlier_state(
     tmp_path: Path,
     system: _FakeSystem,
     monkeypatch: pytest.MonkeyPatch,
     make: Callable[[Path], Scheduler],
-    was_on: bool,
+    was_active: bool,
+    was_enabled: bool,
 ) -> None:
-    """An active schedule stays active, and an inactive one stays inactive."""
+    """The last step fails once, after the new schedule became active."""
     scheduler = make(tmp_path)
     scheduler.turn_on(BACKUP)
-    system.is_active = was_on
+    system.is_active, system.is_enabled = was_active, was_enabled
     failures = iter([True])
 
     def fail_once(*command: str) -> str:
-        if ("bootstrap" in command or "start" in command) and next(failures, False):
-            system.is_active = "start" in command
+        is_last_step = "bootstrap" in command or "--no-block" in command
+        if is_last_step and next(failures, False):
             raise OSError("refused")
         return system.run(*command)
 
     monkeypatch.setattr(schedule, "_run", fail_once)
     with pytest.raises(OSError, match="refused"):
         scheduler.turn_on(ScheduledBackup(command=("/other", "archive")))
-    assert system.is_active == was_on
+    assert (system.is_active, system.is_enabled) == (was_active, was_enabled)
     system.is_active = True
     assert scheduler.read_command() == BACKUP.command
+
+
+@pytest.mark.parametrize("make", [LaunchdScheduler, SystemdScheduler])
+def test_full_disk_changes_no_file(
+    tmp_path: Path,
+    system: _FakeSystem,
+    monkeypatch: pytest.MonkeyPatch,
+    make: Callable[[Path], Scheduler],
+) -> None:
+    """The new content and the copies of the old one are written first."""
+    scheduler = make(tmp_path)
+    scheduler.turn_on(BACKUP)
+    before = _read_files(tmp_path)
+
+    def fail(*_: object) -> None:
+        raise OSError("no space")
+
+    monkeypatch.setattr("sessiontrove.schedule.shutil.copy2", fail)
+    with pytest.raises(OSError, match="no space"):
+        scheduler.turn_on(ScheduledBackup(command=("/other", "archive")))
+    assert _read_files(tmp_path) == before
+    assert system.is_active
+
+
+def test_foreign_plist_with_our_variable_is_kept(
+    tmp_path: Path, system: _FakeSystem
+) -> None:
+    """Only the label and the value together mark a file as ours."""
+    path = tmp_path / "Library/LaunchAgents/io.github.maedmatt.sessiontrove.plist"
+    path.parent.mkdir(parents=True)
+    scheduler = LaunchdScheduler(tmp_path)
+    for label, value in (("local.job", "1"), (path.stem, "0")):
+        environ = {"SESSIONTROVE_SCHEDULE": value}
+        content = plistlib.dumps({"Label": label, "EnvironmentVariables": environ})
+        path.write_bytes(content)
+        for change in (lambda: scheduler.turn_on(BACKUP), scheduler.turn_off):
+            with pytest.raises(OSError, match="not written by sessiontrove"):
+                change()
+        assert path.read_bytes() == content
+
+
+def test_systemd_reports_that_a_timer_cannot_be_disabled(
+    tmp_path: Path, system: _FakeSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The files stay, so that ``off`` can run again."""
+    scheduler = SystemdScheduler(tmp_path)
+    scheduler.turn_on(BACKUP)
+    before = _read_files(tmp_path)
+
+    def refuse_disable(*command: str) -> str:
+        if "disable" in command:
+            raise OSError("cannot disable")
+        return system.run(*command)
+
+    monkeypatch.setattr(schedule, "_run", refuse_disable)
+    with pytest.raises(OSError, match="cannot disable"):
+        scheduler.turn_off()
+    assert _read_files(tmp_path) == before
 
 
 def test_a_schedule_that_cannot_return_is_reported(

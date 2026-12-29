@@ -132,6 +132,13 @@ def test_archive_json_sends_failures_to_stderr_and_broken_pipe_exits_nonzero(
         os.chmod(locked, 0o600)
 
 
+def test_a_named_pipe_in_place_of_the_marker_is_refused(tmp_path: Path) -> None:
+    """The backup must not wait for a program that reads the pipe."""
+    os.mkfifo(tmp_path / ".last-backup")
+    with pytest.raises(OSError, match=r"last-backup"):
+        mark_backup(tmp_path)
+
+
 @pytest.mark.parametrize("make_link", [os.symlink, os.link])
 def test_a_link_in_place_of_the_marker_is_refused(
     tmp_path: Path, make_link: Callable[[Path, Path], None]

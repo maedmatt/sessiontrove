@@ -6,6 +6,7 @@ import os
 import plistlib
 import re
 import shlex
+import shutil
 import subprocess
 import tempfile
 import time
@@ -13,7 +14,9 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 from sessiontrove.harness import Harness, Host
 from sessiontrove.private_files import lock_machine_dir, unlock_machine_dir
@@ -27,7 +30,6 @@ _UNLOAD_TIMEOUT_S = 10.0
 # Marks the files of the scheduled job as written by sessiontrove.
 _OWNER_VARIABLE = "SESSIONTROVE_SCHEDULE"
 _OWNER_COMMENT = f"# {_OWNER_VARIABLE}=1"
-_OWNER_LINES = {_OWNER_COMMENT.encode(), f"<key>{_OWNER_VARIABLE}</key>".encode()}
 # Directories in which uvx keeps environments that uv may delete at any time.
 _UV_CACHE_DIR_RE = re.compile(r"(archive|builds|environments)-v\d+")
 
@@ -192,9 +194,16 @@ class SystemdScheduler(Scheduler):
             # A start during a run would only join that run, with its old settings.
             if self._read_property("ActiveState", self._service) == "activating":
                 raise OSError("a scheduled backup is running. Try again later.")
-            restore = self._enable if self._is_active() else self._disable
+            restore = partial(
+                self._restore,
+                was_active=self._is_active(),
+                was_enabled=_succeeds(
+                    "systemctl", "--user", "is-enabled", self._timer.name
+                ),
+            )
             with _change_files(units, restore):
-                self._enable()
+                self._reload()
+                _run("systemctl", "--user", "enable", "--now", self._timer.name)
                 _run("systemctl", "--user", "start", "--no-block", self._service.name)
 
     def turn_off(self) -> None:
@@ -246,17 +255,26 @@ class SystemdScheduler(Scheduler):
         """Return whether systemd waits for the next date."""
         return _succeeds("systemctl", "--user", "is-active", self._timer.name)
 
-    def _enable(self) -> None:
-        """Start the timer now and at every login."""
-        self._reload()
-        _run("systemctl", "--user", "enable", "--now", self._timer.name)
+    def _restore(self, *, was_active: bool, was_enabled: bool) -> None:
+        """Return to the state before a change, once the old files are back."""
+        self._disable()
+        if was_enabled:
+            _run("systemctl", "--user", "enable", self._timer.name)
+        if was_active:
+            _run("systemctl", "--user", "start", self._timer.name)
 
     def _disable(self) -> None:
         """Stop the timer, also when its file is gone."""
+        timer = self._timer.name
         if self._is_active():
-            _run("systemctl", "--user", "stop", self._timer.name)
-        # This fails for a missing file, but still deletes the links to it.
-        _succeeds("systemctl", "--user", "disable", self._timer.name)
+            _run("systemctl", "--user", "stop", timer)
+        try:
+            _run("systemctl", "--user", "disable", timer)
+        except OSError:
+            # A missing file is an error, but systemd still deletes the link to it.
+            link = self._timer.parent / "timers.target.wants" / timer
+            if self._timer.exists() or link.is_symlink():
+                raise
         self._reload()
 
     def _reload(self) -> None:
@@ -281,31 +299,42 @@ def _change_files(
 ) -> Generator[None]:
     """Write ``files`` for the block, and put the old ones back if it fails.
 
-    ``restore`` then makes the system use the old files again.
+    ``restore`` then makes the system use the old files again. All content is
+    written before the first file changes, so a full disk cannot leave a mix.
 
     Raises:
       OSError: A file belongs to someone else, or cannot be written.
     """
     for path in files:
         _check_owned(path)
-    old = {path: path.read_bytes() if path.exists() else None for path in files}
-    try:
+    existing = {path for path in files if path.exists()}
+    parent = next(iter(files)).parent
+    with tempfile.TemporaryDirectory(dir=parent, prefix=".sessiontrove-") as name:
+        new, old = Path(name, "new"), Path(name, "old")
+        new.mkdir()
+        old.mkdir()
         for path, content in files.items():
-            _replace_file(path, content)
-        yield
-    except BaseException as error:
-        for path, content in old.items():
-            if content is None:
-                path.unlink(missing_ok=True)
-            else:
-                _replace_file(path, content)
+            (new / path.name).write_bytes(content)
+        for path in existing:
+            shutil.copy2(path, old)
         try:
-            restore()
-        except OSError as second:
-            raise OSError(
-                f"{error}. The earlier schedule is not active again either: {second}"
-            ) from error
-        raise
+            for path in files:
+                os.replace(new / path.name, path)
+            yield
+        except BaseException as error:
+            for path in files:
+                if path in existing:
+                    os.replace(old / path.name, path)
+                else:
+                    path.unlink(missing_ok=True)
+            try:
+                restore()
+            except OSError as second:
+                raise OSError(
+                    f"{error}. The earlier schedule is not active again either: "
+                    f"{second}"
+                ) from error
+            raise
 
 
 def _check_owned(path: Path) -> None:
@@ -313,21 +342,20 @@ def _check_owned(path: Path) -> None:
     if not os.path.lexists(path):
         return
     is_file = path.is_file() and not path.is_symlink()
-    content = path.read_bytes() if is_file else b""
-    if _OWNER_LINES.isdisjoint(line.strip() for line in content.splitlines()):
+    if not is_file or not _is_owned(path.read_bytes()):
         raise OSError(f"{path} was not written by sessiontrove. Move it away first.")
 
 
-def _replace_file(path: Path, content: bytes) -> None:
-    """Write ``path`` in one step, so that no reader sees half of it."""
-    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=".sessiontrove-")
+def _is_owned(content: bytes) -> bool:
+    """Return whether ``content`` is a unit or a plist from this module."""
+    if content.startswith(f"{_OWNER_COMMENT}\n".encode()):
+        return True
     try:
-        with open(descriptor, "wb") as handle:
-            handle.write(content)
-        os.replace(name, path)
-    except BaseException:
-        os.unlink(name)
-        raise
+        job = plistlib.loads(content)
+        environ = job["EnvironmentVariables"]
+        return job["Label"] == _LAUNCHD_LABEL and environ[_OWNER_VARIABLE] == "1"
+    except ExpatError, KeyError, TypeError, ValueError:
+        return False
 
 
 def select_scheduler(host: Host) -> Scheduler:

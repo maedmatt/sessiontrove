@@ -200,6 +200,8 @@ def mark_backup(machine_dir: Path) -> None:
     """
     marker = machine_dir / _LAST_BACKUP_NAME
     flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    # Without this flag, opening a named pipe would wait forever.
+    flags |= getattr(os, "O_NONBLOCK", 0)
     with open(os.open(marker, flags, 0o600), "wb") as handle:
         if not _is_marker(os.fstat(handle.fileno())):
             raise OSError(f"{marker} was not written by sessiontrove")
