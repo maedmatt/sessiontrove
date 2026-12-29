@@ -183,6 +183,7 @@ class SystemdScheduler(Scheduler):
         units = config_dir / "systemd/user"
         self._service = units / f"{_SYSTEMD_NAME}.service"
         self._timer = units / f"{_SYSTEMD_NAME}.timer"
+        self._timer_link = units / "timers.target.wants" / self._timer.name
 
     def turn_on(self, backup: ScheduledBackup) -> None:
         units = {
@@ -197,9 +198,7 @@ class SystemdScheduler(Scheduler):
             restore = partial(
                 self._restore,
                 was_active=self._is_active(),
-                was_enabled=_succeeds(
-                    "systemctl", "--user", "is-enabled", self._timer.name
-                ),
+                was_enabled=self._is_enabled(),
             )
             with _change_files(units, restore):
                 self._reload()
@@ -212,7 +211,8 @@ class SystemdScheduler(Scheduler):
         with _lock(self._timer.parent):
             _check_owned(self._timer)
             _check_owned(self._service)
-            if self._timer.exists() or self._is_active():
+            has_timer = self._timer.exists() or self._timer_link.is_symlink()
+            if has_timer or self._is_active():
                 self._disable()
                 # Older versions of systemd cannot delete the time of the last run.
                 _succeeds("systemctl", "--user", "clean", "--what=state", timer)
@@ -257,11 +257,21 @@ class SystemdScheduler(Scheduler):
 
     def _restore(self, *, was_active: bool, was_enabled: bool) -> None:
         """Return to the state before a change, once the old files are back."""
-        self._disable()
-        if was_enabled:
-            _run("systemctl", "--user", "enable", self._timer.name)
-        if was_active:
-            _run("systemctl", "--user", "start", self._timer.name)
+        if not was_active and not was_enabled:
+            self._disable()
+            return
+        self._reload()
+        # A command that would change nothing could still fail and do harm.
+        if self._is_enabled() != was_enabled:
+            action = "enable" if was_enabled else "disable"
+            _run("systemctl", "--user", action, self._timer.name)
+        if self._is_active() != was_active:
+            action = "start" if was_active else "stop"
+            _run("systemctl", "--user", action, self._timer.name)
+
+    def _is_enabled(self) -> bool:
+        """Return whether the timer starts at every login."""
+        return _succeeds("systemctl", "--user", "is-enabled", self._timer.name)
 
     def _disable(self) -> None:
         """Stop the timer, also when its file is gone."""
@@ -272,8 +282,7 @@ class SystemdScheduler(Scheduler):
             _run("systemctl", "--user", "disable", timer)
         except OSError:
             # A missing file is an error, but systemd still deletes the link to it.
-            link = self._timer.parent / "timers.target.wants" / timer
-            if self._timer.exists() or link.is_symlink():
+            if self._timer.exists() or self._timer_link.is_symlink():
                 raise
         self._reload()
 
@@ -300,7 +309,7 @@ def _change_files(
     """Write ``files`` for the block, and put the old ones back if it fails.
 
     ``restore`` then makes the system use the old files again. All content is
-    written before the first file changes, so a full disk cannot leave a mix.
+    written before the first file changes, because the disk can be full.
 
     Raises:
       OSError: A file belongs to someone else, or cannot be written.
@@ -315,6 +324,8 @@ def _change_files(
         old.mkdir()
         for path, content in files.items():
             (new / path.name).write_bytes(content)
+            # Nobody else may edit a command that runs as this user.
+            (new / path.name).chmod(0o600)
         for path in existing:
             shutil.copy2(path, old)
         try:

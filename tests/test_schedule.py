@@ -138,7 +138,8 @@ def test_failed_change_keeps_what_was_there(
     with pytest.raises(OSError, match=r"refused|not available"):
         scheduler.turn_on(ScheduledBackup(command=("/other", "archive")))
     assert _read_files(tmp_path) == before
-    assert broken or system.is_active
+    # launchd has to unload the old job before it can refuse the new one.
+    assert system.is_active or (broken and make is LaunchdScheduler)
 
 
 @pytest.mark.parametrize("make", [LaunchdScheduler, SystemdScheduler])
@@ -192,6 +193,37 @@ def test_full_disk_changes_no_file(
         scheduler.turn_on(ScheduledBackup(command=("/other", "archive")))
     assert _read_files(tmp_path) == before
     assert system.is_active
+
+
+@pytest.mark.parametrize("make", [LaunchdScheduler, SystemdScheduler])
+def test_only_the_owner_can_edit_the_files(
+    tmp_path: Path, system: _FakeSystem, make: Callable[[Path], Scheduler]
+) -> None:
+    """They hold a command that runs as the user."""
+    previous = os.umask(0o002)
+    try:
+        make(tmp_path).turn_on(BACKUP)
+    finally:
+        os.umask(previous)
+    modes = {path.stat().st_mode & 0o777 for path in _read_files(tmp_path)}
+    assert modes == {0o600}
+
+
+def test_systemd_link_without_a_timer_is_disabled(
+    tmp_path: Path, system: _FakeSystem
+) -> None:
+    """A second ``off`` finishes what a failed first one left behind."""
+    scheduler = SystemdScheduler(tmp_path)
+    scheduler.turn_on(BACKUP)
+    timer = tmp_path / "systemd/user" / TIMER
+    link = timer.parent / "timers.target.wants" / TIMER
+    link.parent.mkdir()
+    link.symlink_to(timer)
+    timer.unlink()
+    system.is_active = False
+    scheduler.turn_off()
+    assert not system.is_enabled
+    assert any("clean" in command for command in system.commands)
 
 
 def test_foreign_plist_with_our_variable_is_kept(
