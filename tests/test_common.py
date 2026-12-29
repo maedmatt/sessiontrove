@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from sessiontrove.harnesses._common import (
+    LINE_LIMIT,
     OVERSIZED_LINE,
     PREVIEW_CHARS,
     chain_records,
@@ -229,11 +230,22 @@ def test_iter_head_records_skips_overlong_lines_as_one_record() -> None:
         "",
         '{"type": "title"}\n',
         '{"timestamp": "not a date"}\n{"timestamp": 5}\n',
+        '{"timestamp": "9999-12-31T23:59:59Z"}\n',
+        "\n" * 2_000_000,
         '{"timestamp": "2026-12-24T10:00:00Z", "unfini',
         json.dumps({"output": "x" * 100_000}) + "\n",
         json.dumps({"output": "\u00e9" * 2_000_000}, ensure_ascii=False) + "\n",
     ],
-    ids=["none", "no date", "bad date", "partial", "over 64 KiB", "over 1 MiB"],
+    ids=[
+        "none",
+        "no date",
+        "bad date",
+        "far future",
+        "blank",
+        "partial",
+        "over 64 KiB",
+        "over 1 MiB",
+    ],
 )
 def test_last_timestamp_ignores_what_follows_the_last_dated_record(
     tmp_path: Path, tail: str
@@ -254,3 +266,21 @@ def test_last_timestamp_is_none_without_a_dated_record(
     path = tmp_path / "session.jsonl"
     path.write_text(content)
     assert read_last_timestamp(path) is None
+
+
+def test_last_timestamp_reads_a_record_that_begins_exactly_at_the_limit(
+    tmp_path: Path,
+) -> None:
+    """A complete first line of the last part counts, a cut one does not."""
+    path = tmp_path / "session.jsonl"
+    record = '{"timestamp": "2026-12-22T10:00:00Z"}\n'
+    filler = LINE_LIMIT - len(record)
+    path.write_text("{}\n" + record + " " * filler)
+    assert read_last_timestamp(path) == "2026-12-22T10:00:00Z"
+    path.write_text("{}\n" + record + " " * (filler + 1))
+    assert read_last_timestamp(path) is None
+
+
+def test_last_timestamp_is_none_when_the_end_cannot_be_read(tmp_path: Path) -> None:
+    """The session stays in the list with its modification time."""
+    assert read_last_timestamp(tmp_path / "missing.jsonl") is None

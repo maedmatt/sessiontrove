@@ -173,7 +173,12 @@ def test_pi_fork_is_never_older_than_its_start(
     message = {"role": "user", "content": "hi"}
     _write_lines(
         tmp_path / "laptop/pi/sessions/p/fork.jsonl",
-        {"type": "session", "id": "fork", "timestamp": "2026-12-10T10:00:00Z"},
+        {
+            "type": "session",
+            "id": "fork",
+            "timestamp": "2026-12-10T10:00:00Z",
+            "parentSession": "/s/original.jsonl",
+        },
         {"type": "message", "id": "1", "timestamp": record_date, "message": message},
     )
     assert _scan_updated(tmp_path) == expected

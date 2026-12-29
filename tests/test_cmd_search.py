@@ -747,18 +747,16 @@ def test_search_prints_message_date_not_session_date_and_omits_when_missing(
             "content": [{"type": "text", "text": "backward undated note"}],
         },
     }
+    later = _msg("m3", "m2", "user", [{"type": "text", "text": "unrelated"}])
+    later["timestamp"] = "2026-08-12T12:00:00Z"
     _write_pi(
         archive,
         "multi.jsonl",
         session_id="sess-8888bbbb",
         started="2026-07-10T10:00:00Z",
         cwd="/work/repo",
-        records=[dated, undated],
-    )
-    # Set file mtime to a much later date (2026-08-12) so session date differs.
-    os.utime(
-        archive / "laptop/pi/sessions/proj/multi.jsonl",
-        (1_786_536_000.0, 1_786_536_000.0),
+        # The last message gives the session a later date than its hits.
+        records=[dated, undated, later],
     )
 
     assert (

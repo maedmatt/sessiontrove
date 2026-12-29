@@ -40,7 +40,7 @@ def _clean_opt_str(value: Any) -> str | None:
     return _replace_surrogates(value) if isinstance(value, str) else None
 
 
-def _clean_timestamp(value: Any) -> str | None:
+def clean_timestamp(value: Any) -> str | None:
     """Return ``value`` when it is an ISO timestamp showable in any timezone."""
     if not isinstance(value, str):
         return None
@@ -85,8 +85,8 @@ _SESSION_FIELDS = (
     ("session_id", _clean_opt_str),
     ("title", _clean_opt_str),
     ("preview", _clean_str),
-    ("started", _clean_timestamp),
-    ("updated", _clean_timestamp),
+    ("started", clean_timestamp),
+    ("updated", clean_timestamp),
     ("sender", _clean_opt_str),
     ("cwd", _clean_opt_str),
     ("parent_session", _clean_opt_str),
@@ -109,7 +109,7 @@ _ATTACHMENT_FIELDS = (
 _HEADER_FIELDS = (
     ("id", _clean_str),
     ("parent_id", _clean_opt_str),
-    ("timestamp", _clean_timestamp),
+    ("timestamp", clean_timestamp),
     ("parent_turn", _clean_opt_int),
 )
 _USER_FIELDS = (("sender", _clean_opt_str),)
@@ -125,14 +125,14 @@ _CUSTOM_FIELDS = (("custom_type", _clean_opt_str),)
 _CONTEXT_FIELDS = (
     ("name", _clean_str),
     ("text", _clean_str),
-    ("timestamp", _clean_timestamp),
+    ("timestamp", clean_timestamp),
 )
 _TRANSCRIPT_FIELDS = (
     ("agent", _clean_str),
     ("id", _clean_opt_str),
     ("session_id", _clean_opt_str),
     ("title", _clean_opt_str),
-    ("started", _clean_timestamp),
+    ("started", clean_timestamp),
     ("cwd", _clean_opt_str),
     ("current_node", _clean_opt_str),
     ("note", _clean_opt_str),
