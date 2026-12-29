@@ -200,13 +200,15 @@ def test_only_the_owner_can_edit_the_files(
     tmp_path: Path, system: _FakeSystem, make: Callable[[Path], Scheduler]
 ) -> None:
     """They hold a command that runs as the user."""
+    tmp_path.chmod(0o755)
     previous = os.umask(0o002)
     try:
         make(tmp_path).turn_on(BACKUP)
     finally:
         os.umask(previous)
-    modes = {path.stat().st_mode & 0o777 for path in _read_files(tmp_path)}
-    assert modes == {0o600}
+    for path in tmp_path.rglob("*"):
+        assert path.stat().st_mode & 0o777 == (0o700 if path.is_dir() else 0o600)
+    assert tmp_path.stat().st_mode & 0o777 == 0o755
 
 
 def test_systemd_link_without_a_timer_is_disabled(
@@ -269,7 +271,7 @@ def test_a_schedule_that_cannot_return_is_reported(
     scheduler = LaunchdScheduler(tmp_path)
     scheduler.turn_on(BACKUP)
     system.refuses = True
-    with pytest.raises(OSError, match="earlier schedule is not active again"):
+    with pytest.raises(OSError, match="earlier schedule may not be active"):
         scheduler.turn_on(BACKUP)
 
 

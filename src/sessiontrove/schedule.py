@@ -294,7 +294,10 @@ class SystemdScheduler(Scheduler):
 @contextmanager
 def _lock(directory: Path) -> Generator[None]:
     """Keep other runs from changing the schedule in ``directory`` meanwhile."""
-    directory.mkdir(parents=True, exist_ok=True)
+    missing = [path for path in (directory, *directory.parents) if not path.exists()]
+    for path in reversed(missing):
+        # Whoever can write to a directory can replace the files in it.
+        path.mkdir(mode=0o700, exist_ok=True)
     descriptor = lock_machine_dir(directory, None)
     try:
         yield
@@ -342,8 +345,8 @@ def _change_files(
                 restore()
             except OSError as second:
                 raise OSError(
-                    f"{error}. The earlier schedule is not active again either: "
-                    f"{second}"
+                    f"{error}. The earlier schedule may not be active: {second}. "
+                    "Check it with 'sessiontrove schedule'."
                 ) from error
             raise
 
