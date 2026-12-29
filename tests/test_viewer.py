@@ -24,6 +24,7 @@ from sessiontrove.viewer import (
     _ENOBUFS_MAX_RETRIES,
     _WRITE_CHUNK_BYTES,
     ViewerServer,
+    _activity_key,
     _send_bytes,
 )
 
@@ -1148,3 +1149,12 @@ def test_root_with_dot_dot_after_a_symlink_lists_and_opens_the_same_archive(
         [session] = json.loads(get(server, "/api/sessions")[2])
         assert session["name"] == "live"
         assert get(server, f"/api/session?id={quote(session['id'])}")[0] == 200
+
+
+def test_sessions_are_sorted_by_moment_and_not_by_text() -> None:
+    """09:00 in UTC is earlier than 10:30, however it is written."""
+    earlier = Session(path=Path("a"), name="a", updated="2026-12-20T11:00:00+02:00")
+    later = Session(path=Path("b"), name="b", updated="2026-12-20T10:30:00Z")
+    undated = Session(path=Path("c"), name="c")
+    ordered = sorted([undated, earlier, later], key=_activity_key, reverse=True)
+    assert [session.name for session in ordered] == ["b", "a", "c"]

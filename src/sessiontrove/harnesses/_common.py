@@ -10,7 +10,7 @@ from contextlib import closing, contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, BinaryIO, TextIO
 from urllib.parse import unquote, urlsplit
 
 from sessiontrove.harness import JsonObject
@@ -20,7 +20,9 @@ from sessiontrove.records import (
     RecordHeader,
     Session,
     UnknownRecord,
+    clean_timestamp,
 )
+from sessiontrove.text_format import parse_timestamp
 
 READER_ERRORS = (
     OSError,
@@ -50,6 +52,8 @@ PREVIEW_RECORDS = 50
 
 PREVIEW_CHARS = 160
 """Maximum length of a session preview string."""
+# Sizes in bytes of the parts read from the end of a file, tried in order.
+_TAIL_SIZES = (64 * 1024, 1024 * 1024, LINE_LIMIT)
 _MAX_INDENT_GROWTH = 5
 
 
@@ -170,6 +174,55 @@ def _drain_line(handle: TextIO, line_limit: int) -> bool:
         if rest.endswith("\n"):
             break
     return drained
+
+
+def read_last_timestamp(path: Path) -> str | None:
+    """Return the timestamp of the last JSONL record that has a valid one.
+
+    Harnesses rewrite or touch old session files, so the modification time of a
+    file can be much later than its last record. Only the end of the file is
+    read. The part grows when the last records are long, up to ``LINE_LIMIT``.
+    None stands for no such record, or for an end that cannot be read.
+    """
+    try:
+        with open(path, "rb") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            for tail_size in _TAIL_SIZES:
+                start = max(0, size - tail_size)
+                timestamp = _find_last_timestamp(handle, start, size)
+                if timestamp is not None or start == 0:
+                    return timestamp
+    except OSError:
+        return None
+    return None
+
+
+def _find_last_timestamp(handle: BinaryIO, start: int, end: int) -> str | None:
+    """Return the last valid timestamp of the lines that begin after ``start``."""
+    # The byte before the part tells whether its first line is complete.
+    handle.seek(max(0, start - 1))
+    data = handle.read(end - max(0, start - 1))
+    first_line = 0 if start == 0 else data.find(b"\n") + 1
+    if start > 0 and first_line == 0:
+        return None
+    line_end = len(data)
+    while line_end > first_line:
+        line_start = max(first_line, data.rfind(b"\n", first_line, line_end) + 1)
+        line = data[line_start:line_end]
+        if line and not line.isspace():
+            record = parse_json_line(line.decode("utf-8", errors="replace"))
+            timestamp = clean_timestamp(record.get("timestamp")) if record else None
+            if timestamp is not None:
+                return timestamp
+        line_end = line_start - 1
+    return None
+
+
+def pick_latest_timestamp(*timestamps: str | None) -> str | None:
+    """Return the latest of the valid ISO 8601 ``timestamps``, or None."""
+    parsed = [(parse_timestamp(clean_timestamp(value)), value) for value in timestamps]
+    valid = [(moment, value) for moment, value in parsed if moment is not None]
+    return max(valid, key=lambda pair: pair[0])[1] if valid else None
 
 
 def iter_json_lines(handle: TextIO) -> Iterator[tuple[int, str, JsonObject | None]]:

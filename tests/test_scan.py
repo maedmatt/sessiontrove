@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator, Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from sessiontrove.harness import Harness, Host, Source
 from sessiontrove.records import Session, Transcript
+from sessiontrove.registry import load_harnesses
 from sessiontrove.scan import list_machine_dirs, scan_archive
 
 
@@ -130,3 +133,52 @@ def test_scan_archive_isolates_a_failing_store_dir_within_same_harness(
         found = scan_archive(root, (_PartialBrokenHarness(),))
 
     assert [session.id for session in found] == ["beta/notes/ok.txt"]
+
+
+def _write_lines(path: Path, *records: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(record) + "\n" for record in records))
+
+
+def _scan_updated(archive: Path) -> str | None:
+    [session] = scan_archive(archive, load_harnesses())
+    return session.updated
+
+
+def test_touched_claude_session_keeps_the_date_of_its_last_record(
+    tmp_path: Path,
+) -> None:
+    """A new modification time does not make an old session look recent."""
+    base = {"sessionId": "s", "cwd": "/w", "type": "user"}
+    message = {"role": "user", "content": "hi"}
+    _write_lines(
+        tmp_path / "laptop/claude-code/projects/p/s.jsonl",
+        base | {"uuid": "1", "timestamp": "2026-12-01T10:00:00Z", "message": message},
+        base | {"uuid": "2", "timestamp": "2026-12-02T10:00:00Z", "message": message},
+        {"type": "last-prompt", "sessionId": "s"},
+    )
+    assert _scan_updated(tmp_path) == "2026-12-02T10:00:00Z"
+
+
+@pytest.mark.parametrize(
+    ("record_date", "expected"),
+    [("2026-12-02T10:00:00Z", "2026-12-10T10:00:00Z")]
+    + [("2026-12-12T10:00:00Z", "2026-12-12T10:00:00Z")],
+    ids=["only copied records", "new record"],
+)
+def test_pi_fork_is_never_older_than_its_start(
+    tmp_path: Path, record_date: str, expected: str
+) -> None:
+    """The records that a fork copies keep the dates of the original."""
+    message = {"role": "user", "content": "hi"}
+    _write_lines(
+        tmp_path / "laptop/pi/sessions/p/fork.jsonl",
+        {
+            "type": "session",
+            "id": "fork",
+            "timestamp": "2026-12-10T10:00:00Z",
+            "parentSession": "/s/original.jsonl",
+        },
+        {"type": "message", "id": "1", "timestamp": record_date, "message": message},
+    )
+    assert _scan_updated(tmp_path) == expected

@@ -747,18 +747,16 @@ def test_search_prints_message_date_not_session_date_and_omits_when_missing(
             "content": [{"type": "text", "text": "backward undated note"}],
         },
     }
+    later = _msg("m3", "m2", "user", [{"type": "text", "text": "unrelated"}])
+    later["timestamp"] = "2026-08-12T12:00:00Z"
     _write_pi(
         archive,
         "multi.jsonl",
         session_id="sess-8888bbbb",
         started="2026-07-10T10:00:00Z",
         cwd="/work/repo",
-        records=[dated, undated],
-    )
-    # Set file mtime to a much later date (2026-08-12) so session date differs.
-    os.utime(
-        archive / "laptop/pi/sessions/proj/multi.jsonl",
-        (1_786_536_000.0, 1_786_536_000.0),
+        # The last message gives the session a later date than its hits.
+        records=[dated, undated, later],
     )
 
     assert (
@@ -1067,25 +1065,25 @@ def test_search_deduplicates_shared_hits_for_forked_pi_sessions(
 
     shared_1 = _msg(
         "rec-shared-1", None, "user", [{"type": "text", "text": "picker shared start"}]
-    )
+    ) | {"timestamp": "2026-12-10T10:00:00Z"}
     orig_only = _msg(
         "rec-orig-2",
         "rec-shared-1",
         "user",
         [{"type": "text", "text": "picker orig branch"}],
-    )
+    ) | {"timestamp": "2026-12-10T10:00:00Z"}
     fork_shared = _msg(
         "rec-fork-2",
         "rec-shared-1",
         "user",
         [{"type": "text", "text": "picker fork branch"}],
-    )
+    ) | {"timestamp": "2026-12-15T10:00:00Z"}
     grand_only = _msg(
         "rec-grand-3",
         "rec-fork-2",
         "user",
         [{"type": "text", "text": "picker grand branch"}],
-    )
+    ) | {"timestamp": "2026-12-20T10:00:00Z"}
 
     _write_pi(
         archive,
@@ -1094,10 +1092,6 @@ def test_search_deduplicates_shared_hits_for_forked_pi_sessions(
         started="2026-12-10T10:00:00Z",
         cwd="/work/configs",
         records=[shared_1, orig_only],
-    )
-    os.utime(
-        archive / "laptop/pi/sessions/proj" / orig_file,
-        (1_796_896_800.0, 1_796_896_800.0),
     )
     _write_pi_fork(
         archive,
@@ -1108,10 +1102,6 @@ def test_search_deduplicates_shared_hits_for_forked_pi_sessions(
         parent_session=f"/Users/u/.pi/agent/sessions/proj/{orig_file}",
         records=[shared_1, fork_shared],
     )
-    os.utime(
-        archive / "laptop/pi/sessions/proj" / fork_file,
-        (1_797_328_800.0, 1_797_328_800.0),
-    )
     _write_pi_fork(
         archive,
         grand_file,
@@ -1120,10 +1110,6 @@ def test_search_deduplicates_shared_hits_for_forked_pi_sessions(
         cwd="/work/configs",
         parent_session=f"/Users/u/.pi/agent/sessions/proj/{fork_file}",
         records=[shared_1, fork_shared, grand_only],
-    )
-    os.utime(
-        archive / "laptop/pi/sessions/proj" / grand_file,
-        (1_797_760_800.0, 1_797_760_800.0),
     )
 
     assert (

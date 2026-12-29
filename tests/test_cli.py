@@ -253,6 +253,25 @@ def test_machine_defaults_to_the_hostname(
     assert (destination / "workstation/pi/sessions/session.jsonl").is_file()
 
 
+def test_hostname_reuses_a_machine_directory_in_another_case(
+    tmp_path: Path,
+    session_harness: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """One computer keeps one directory, also when the archive is a symlink."""
+    monkeypatch.setattr("socket.gethostname", lambda: "WorkStation")
+    destination = tmp_path / "archive"
+    (destination / "workstation").mkdir(parents=True)
+    link = tmp_path / "link"
+    link.symlink_to(destination)
+
+    assert main(["archive", "--archive", str(link)]) == 0
+    assert [path.name for path in destination.iterdir()] == ["workstation"]
+    [first_line, *_] = capsys.readouterr().out.splitlines()
+    assert first_line.endswith("/archive/workstation")
+
+
 def test_unusable_hostname_asks_for_a_machine_name(
     tmp_path: Path,
     session_harness: Path,

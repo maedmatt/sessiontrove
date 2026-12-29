@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import sqlite3
 import time
 from contextlib import closing
 from pathlib import Path
 
+import pytest
+
 from sessiontrove.harnesses._common import (
+    LINE_LIMIT,
     OVERSIZED_LINE,
     PREVIEW_CHARS,
     chain_records,
@@ -22,6 +26,7 @@ from sessiontrove.harnesses._common import (
     list_subdirs,
     non_empty_str,
     open_sqlite_readonly,
+    read_last_timestamp,
     real_dir,
     safe_convert,
     timestamp_from_epoch,
@@ -217,3 +222,65 @@ def test_iter_head_records_skips_overlong_lines_as_one_record() -> None:
     records = list(iter_head_records(handle, max_records=4, line_limit=50))
 
     assert records == [OVERSIZED_LINE, {"ok": 1}, None, {"ok": 2}]
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "",
+        '{"type": "title"}\n',
+        '{"timestamp": "not a date"}\n{"timestamp": 5}\n',
+        '{"timestamp": "9999-12-31T23:59:59Z"}\n',
+        "\n" * 2_000_000,
+        '{"timestamp": "2026-12-24T10:00:00Z", "unfini',
+        json.dumps({"output": "x" * 100_000}) + "\n",
+        json.dumps({"output": "\u00e9" * 2_000_000}, ensure_ascii=False) + "\n",
+    ],
+    ids=[
+        "none",
+        "no date",
+        "bad date",
+        "far future",
+        "blank",
+        "partial",
+        "over 64 KiB",
+        "over 1 MiB",
+    ],
+)
+def test_last_timestamp_ignores_what_follows_the_last_dated_record(
+    tmp_path: Path, tail: str
+) -> None:
+    """Undated, invalid, partial, and long records at the end are passed over."""
+    path = tmp_path / "session.jsonl"
+    first = '{"timestamp": "2026-12-20T10:00:00Z"}\n'
+    last = '{"timestamp": "2026-12-22T10:00:00Z"}\n'
+    path.write_text(first + last + tail, encoding="utf-8")
+    assert read_last_timestamp(path) == "2026-12-22T10:00:00Z"
+
+
+@pytest.mark.parametrize("content", ["", "\n", '{"type": "title"}\n', "[1]\n"])
+def test_last_timestamp_is_none_without_a_dated_record(
+    tmp_path: Path, content: str
+) -> None:
+    """The caller then falls back to the modification time."""
+    path = tmp_path / "session.jsonl"
+    path.write_text(content)
+    assert read_last_timestamp(path) is None
+
+
+def test_last_timestamp_reads_a_record_that_begins_exactly_at_the_limit(
+    tmp_path: Path,
+) -> None:
+    """A complete first line of the last part counts, a cut one does not."""
+    path = tmp_path / "session.jsonl"
+    record = '{"timestamp": "2026-12-22T10:00:00Z"}\n'
+    filler = LINE_LIMIT - len(record)
+    path.write_text("{}\n" + record + " " * filler)
+    assert read_last_timestamp(path) == "2026-12-22T10:00:00Z"
+    path.write_text("{}\n" + record + " " * (filler + 1))
+    assert read_last_timestamp(path) is None
+
+
+def test_last_timestamp_is_none_when_the_end_cannot_be_read(tmp_path: Path) -> None:
+    """The session stays in the list with its modification time."""
+    assert read_last_timestamp(tmp_path / "missing.jsonl") is None
