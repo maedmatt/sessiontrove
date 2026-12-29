@@ -24,6 +24,8 @@ from sessiontrove.harnesses._common import (
     iter_sessions,
     list_files,
     non_empty_str,
+    pick_latest_timestamp,
+    read_last_timestamp,
     real_dir,
     safe_convert,
     unreadable_line_record,
@@ -165,12 +167,15 @@ def _summarize(path: Path) -> Session | None:
     if preview_info is None:
         return None
     preview, author, sender = preview_info
+    started = non_empty_str(header.get("timestamp"))
     return Session(
         path=path,
         name=path.stem,
         session_id=non_empty_str(header.get("id")),
         cwd=non_empty_str(header.get("cwd")),
-        started=non_empty_str(header.get("timestamp")),
+        started=started,
+        # A new fork holds only copied records, which are older than the fork.
+        updated=pick_latest_timestamp(started, read_last_timestamp(path)),
         author=author,
         sender=sender,
         title=title,

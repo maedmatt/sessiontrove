@@ -1067,25 +1067,25 @@ def test_search_deduplicates_shared_hits_for_forked_pi_sessions(
 
     shared_1 = _msg(
         "rec-shared-1", None, "user", [{"type": "text", "text": "picker shared start"}]
-    )
+    ) | {"timestamp": "2026-12-10T10:00:00Z"}
     orig_only = _msg(
         "rec-orig-2",
         "rec-shared-1",
         "user",
         [{"type": "text", "text": "picker orig branch"}],
-    )
+    ) | {"timestamp": "2026-12-10T10:00:00Z"}
     fork_shared = _msg(
         "rec-fork-2",
         "rec-shared-1",
         "user",
         [{"type": "text", "text": "picker fork branch"}],
-    )
+    ) | {"timestamp": "2026-12-15T10:00:00Z"}
     grand_only = _msg(
         "rec-grand-3",
         "rec-fork-2",
         "user",
         [{"type": "text", "text": "picker grand branch"}],
-    )
+    ) | {"timestamp": "2026-12-20T10:00:00Z"}
 
     _write_pi(
         archive,
@@ -1094,10 +1094,6 @@ def test_search_deduplicates_shared_hits_for_forked_pi_sessions(
         started="2026-12-10T10:00:00Z",
         cwd="/work/configs",
         records=[shared_1, orig_only],
-    )
-    os.utime(
-        archive / "laptop/pi/sessions/proj" / orig_file,
-        (1_796_896_800.0, 1_796_896_800.0),
     )
     _write_pi_fork(
         archive,
@@ -1108,10 +1104,6 @@ def test_search_deduplicates_shared_hits_for_forked_pi_sessions(
         parent_session=f"/Users/u/.pi/agent/sessions/proj/{orig_file}",
         records=[shared_1, fork_shared],
     )
-    os.utime(
-        archive / "laptop/pi/sessions/proj" / fork_file,
-        (1_797_328_800.0, 1_797_328_800.0),
-    )
     _write_pi_fork(
         archive,
         grand_file,
@@ -1120,10 +1112,6 @@ def test_search_deduplicates_shared_hits_for_forked_pi_sessions(
         cwd="/work/configs",
         parent_session=f"/Users/u/.pi/agent/sessions/proj/{fork_file}",
         records=[shared_1, fork_shared, grand_only],
-    )
-    os.utime(
-        archive / "laptop/pi/sessions/proj" / grand_file,
-        (1_797_760_800.0, 1_797_760_800.0),
     )
 
     assert (

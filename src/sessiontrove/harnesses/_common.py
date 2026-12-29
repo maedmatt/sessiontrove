@@ -21,6 +21,7 @@ from sessiontrove.records import (
     Session,
     UnknownRecord,
 )
+from sessiontrove.text_format import parse_timestamp
 
 READER_ERRORS = (
     OSError,
@@ -50,6 +51,8 @@ PREVIEW_RECORDS = 50
 
 PREVIEW_CHARS = 160
 """Maximum length of a session preview string."""
+# Sizes in bytes of the parts read from the end of a file, tried in order.
+_TAIL_SIZES = (64 * 1024, 1024 * 1024, LINE_LIMIT)
 _MAX_INDENT_GROWTH = 5
 
 
@@ -170,6 +173,37 @@ def _drain_line(handle: TextIO, line_limit: int) -> bool:
         if rest.endswith("\n"):
             break
     return drained
+
+
+def read_last_timestamp(path: Path) -> str | None:
+    """Return the timestamp of the last JSONL record that has a valid one.
+
+    Harnesses rewrite or touch old session files, so the modification time of a
+    file can be much later than its last record. Only the end of the file is
+    read. The part grows when the last records are long, up to ``LINE_LIMIT``.
+    """
+    with open(path, "rb") as handle:
+        size = handle.seek(0, os.SEEK_END)
+        for tail_size in _TAIL_SIZES:
+            start = max(0, size - tail_size)
+            handle.seek(start)
+            lines = handle.read(size - start).split(b"\n")
+            # The first line is incomplete unless the whole file was read.
+            for line in reversed(lines if start == 0 else lines[1:]):
+                record = parse_json_line(line.decode("utf-8", errors="replace"))
+                timestamp = non_empty_str(record.get("timestamp")) if record else None
+                if parse_timestamp(timestamp) is not None:
+                    return timestamp
+            if start == 0:
+                break
+    return None
+
+
+def pick_latest_timestamp(*timestamps: str | None) -> str | None:
+    """Return the latest of the valid ISO 8601 ``timestamps``, or None."""
+    parsed = [(parse_timestamp(value), value) for value in timestamps]
+    valid = [(moment, value) for moment, value in parsed if moment is not None]
+    return max(valid, key=lambda pair: pair[0])[1] if valid else None
 
 
 def iter_json_lines(handle: TextIO) -> Iterator[tuple[int, str, JsonObject | None]]:
