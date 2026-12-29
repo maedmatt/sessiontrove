@@ -37,6 +37,7 @@ SUBCOMMAND_SUMMARIES: dict[str, str] = {
     "search": "Search archived sessions and print matching turns with snippets.",
     "show": "Show the conversation of one archived session.",
     "stats": "Summarize sessions, turns, messages, and activity by group.",
+    "schedule": "Back up twice a month without running a command.",
     "view": "Browse an archive read-only in the web viewer.",
 }
 
@@ -79,6 +80,14 @@ SUBCOMMAND_DESCRIPTIONS: dict[str, str] = {
         "  sessiontrove stats\n"
         "  sessiontrove stats --by sender --from agents\n"
         "  sessiontrove stats --by project --since 30d"
+    ),
+    "schedule": (
+        f"{SUBCOMMAND_SUMMARIES['schedule']}\n\n"
+        "The system scheduler runs 'sessiontrove archive' on the 1st and 15th.\n\n"
+        "Examples:\n"
+        "  sessiontrove schedule on --archive ~/Backups/agent-sessions\n"
+        "  sessiontrove schedule status\n"
+        "  sessiontrove schedule off"
     ),
     "view": (
         f"{SUBCOMMAND_SUMMARIES['view']}\n\n"
@@ -283,6 +292,20 @@ class StatsCommand(FilterOptions):
 
 
 @dataclass(frozen=True, kw_only=True)
+class ScheduleCommand(ArchiveOptions):
+    """Back up twice a month without running a command."""
+
+    action: Positional[Literal["on", "off", "status"]] = "status"
+    """Turn the scheduled backup on or off, or print its state."""
+
+    machine: Annotated[
+        str | None,
+        arg(metavar="NAME", help_behavior_hint="", constructor_factory=_str_type),
+    ] = None
+    """Directory name for this machine in the archive (default: the hostname)."""
+
+
+@dataclass(frozen=True, kw_only=True)
 class ViewCommand(ArchiveOptions):
     """Browse an archive read-only in the browser."""
 
@@ -319,6 +342,10 @@ type Command = (
         subcommand("stats", description=SUBCOMMAND_SUMMARIES["stats"]),
     ]
     | Annotated[
+        ScheduleCommand,
+        subcommand("schedule", description=SUBCOMMAND_SUMMARIES["schedule"]),
+    ]
+    | Annotated[
         ViewCommand,
         subcommand("view", description=SUBCOMMAND_SUMMARIES["view"]),
     ]
@@ -331,6 +358,7 @@ _SUBCOMMAND_TYPES: dict[str, type[ArchiveOptions]] = {
     "show": ShowCommand,
     "context": ContextCommand,
     "stats": StatsCommand,
+    "schedule": ScheduleCommand,
     "view": ViewCommand,
 }
 

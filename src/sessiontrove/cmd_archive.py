@@ -36,7 +36,7 @@ def run_archive(
     try:
         destination = resolve_archive_path(explicit_archive)
         harnesses = _select_agents(load_harnesses(), agent_names)
-        machine_name = _resolve_machine(machine, destination)
+        machine_name = resolve_machine(machine, destination)
         report = archive(destination, machine_name, harnesses, dry_run=dry_run)
     except (OSError, ValueError) as error:
         return error_exit_code(error)
@@ -83,7 +83,7 @@ def read_hostname() -> str:
     return hostname
 
 
-def _resolve_machine(machine: str | None, destination: Path) -> str:
+def resolve_machine(machine: str | None, destination: Path) -> str:
     """Validate explicit ``--machine`` (exit 2) or read the local hostname."""
     if machine is None:
         return _match_machine_dir(read_hostname(), destination)

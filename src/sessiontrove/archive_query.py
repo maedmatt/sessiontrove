@@ -19,7 +19,8 @@ from sessiontrove.text_format import format_cli_command, sanitize_line
 
 ARCHIVE_ENV_VAR = "SESSIONTROVE_ARCHIVE"
 DEFAULT_ARCHIVE = Path("~/.sessiontrove")
-STALE_ARCHIVE_AGE_S = 86400.0
+# A little more than the longest gap between two scheduled backups.
+STALE_ARCHIVE_AGE_S = 21 * 86400.0
 _MAX_WORKERS = 6
 
 _WORKER_HARNESSES: dict[str, Harness] = {}
@@ -131,7 +132,7 @@ def emit_freshness_warning(
     *,
     explicit_archive: Path | None,
 ) -> None:
-    """Print the stale-archive note to stderr when the archive is older than a day."""
+    """Print a note to stderr when the archive is older than three weeks."""
     warning = format_freshness_warning(
         root, sessions, explicit_archive=explicit_archive
     )
@@ -191,7 +192,7 @@ def format_freshness_warning(
     explicit_archive: Path | None,
     now_s: float | None = None,
 ) -> str | None:
-    """Return a one-line stderr warning if the archive is older than a day."""
+    """Return a one-line stderr warning if the archive is older than three weeks."""
     last_updated = archive_last_updated(root, sessions)
     if last_updated is None:
         return None
@@ -200,7 +201,7 @@ def format_freshness_warning(
     if age_s <= STALE_ARCHIVE_AGE_S:
         return None
     stamp = datetime.fromtimestamp(last_updated, UTC).strftime("%Y-%m-%d %H:%M UTC")
-    age_label = _format_age(age_s)
+    age_label = f"{int(age_s // 86400)} days ago"
     refresh_cmd = format_cli_command(["archive"], explicit_archive=explicit_archive)
     if refresh_cmd is None:
         return f"note: archive last updated {stamp} ({age_label})"
@@ -208,12 +209,3 @@ def format_freshness_warning(
         f"note: archive last updated {stamp} ({age_label}); "
         f"run '{refresh_cmd}' to refresh"
     )
-
-
-def _format_age(age_s: float) -> str:
-    """Format an elapsed duration greater than one day as days or hours."""
-    days = int(age_s // 86400)
-    if days >= 2:
-        return f"{days} days ago"
-    hours = int(age_s // 3600)
-    return f"{hours} hours ago"

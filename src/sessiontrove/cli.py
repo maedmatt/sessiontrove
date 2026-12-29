@@ -25,6 +25,7 @@ Commands:
   show ID        Show the conversation of one session
   context ID     Show what an agent program added to one session
   stats          Summarize sessions, turns, messages, and activity by group
+  schedule on|off  Back up twice a month without running a command
   view           Browse the archive read-only in the web viewer
 
 Options:
@@ -162,6 +163,15 @@ def _dispatch(command: Any) -> int:
                 from_author=command.from_author,
                 limit=command.limit,
                 as_json=command.json,
+            )
+        )
+    if kind == "ScheduleCommand":
+        mod = importlib.import_module("sessiontrove.cmd_schedule")
+        return int(
+            mod.run_schedule(
+                action=command.action,
+                explicit_archive=explicit_archive,
+                machine=command.machine,
             )
         )
     if kind == "ViewCommand":

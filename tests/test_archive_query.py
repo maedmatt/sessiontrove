@@ -65,26 +65,26 @@ def test_validate_agent_names_rejects_unknown_with_available_list() -> None:
         validate_agent_names(("unknown",), ("codex", "pi"))
 
 
-def test_freshness_warning_only_when_archive_older_than_one_day(
+def test_freshness_warning_only_when_archive_older_than_three_weeks(
     tmp_path: Path,
 ) -> None:
-    """Freshness warns once past 24 hours and stays quiet when recent."""
+    """Freshness stays quiet between two scheduled backups and warns after that."""
     machine_dir = tmp_path / "laptop"
     machine_dir.mkdir()
     now_s = 1_800_000_000.0
-    two_days_ago = now_s - 2 * 86400
-    os.utime(machine_dir, (two_days_ago, two_days_ago))
+    long_ago = now_s - 22 * 86400
+    os.utime(machine_dir, (long_ago, long_ago))
     sessions = [_session(tmp_path, archive_id="laptop/a.jsonl", machine="laptop")]
 
-    assert archive_last_updated(tmp_path, sessions) == pytest.approx(two_days_ago)
+    assert archive_last_updated(tmp_path, sessions) == pytest.approx(long_ago)
     warning = format_freshness_warning(
         tmp_path, sessions, explicit_archive=None, now_s=now_s
     )
     assert warning is not None
-    assert "2 days ago" in warning
+    assert "22 days ago" in warning
     assert "sessiontrove archive" in warning
 
-    recent = now_s - 3600
+    recent = now_s - 17 * 86400
     os.utime(machine_dir, (recent, recent))
     assert (
         format_freshness_warning(tmp_path, sessions, explicit_archive=None, now_s=now_s)

@@ -40,5 +40,7 @@ jobs:
         with:
           enable-cache: false
       - run: uv run --python ${{ matrix.python-version }} pytest
+        env:
+          SESSIONTROVE_TEST_SCHEDULER: "1"
       - run: uv run --python ${{ matrix.python-version }} sessiontrove --help
       - run: uv tool run --from . sessiontrove --help

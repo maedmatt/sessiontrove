@@ -34,12 +34,13 @@ Sessiontrove copies the session files of coding-agent harnesses into a private a
 - `src/sessiontrove/stats_engine.py`: parallel session, turn, message, and activity aggregation for `stats`.
 - `src/sessiontrove/turn_render.py`: sanitized, bounded rendering of turns, message timestamps, tools, reasoning, images, attachments, `--from`, and `--match`.
 - `src/sessiontrove/show_budget.py`: character-budget trimming and continuation command generation for `show`.
-- `src/sessiontrove/cmd_archive.py`, `cmd_list.py`, `cmd_search.py`, `cmd_show.py`, `cmd_stats.py`, `cmd_view.py`: one implementation module per CLI command.
+- `src/sessiontrove/schedule.py`: the `launchd` and `systemd` files and commands that run a backup twice a month.
+- `src/sessiontrove/cmd_archive.py`, `cmd_list.py`, `cmd_search.py`, `cmd_show.py`, `cmd_stats.py`, `cmd_schedule.py`, `cmd_view.py`: one implementation module per CLI command.
 - `src/sessiontrove/commands.py`: frozen command dataclasses, shared options, and the `tyro` parser.
 - `src/sessiontrove/cli.py`: fast-path entry point (`--version`, `--skill`, overview) and lazy command dispatch.
 - `src/sessiontrove/skill.md`: packaged skill instructions printed by `sessiontrove --skill`.
 - `skills/sessiontrove/SKILL.md`: repository pointer skill for agents.
-- `tests/test_<module>.py`: one test file per module (with `_pi_format.py` covered by `tests/test_pi.py`, `project_filter.py` and `filter_hints.py` by `tests/test_session_filters.py`, `record_match.py`, `search_engine.py`, and `search_output.py` by `tests/test_cmd_search.py`, `stats_engine.py` by `tests/test_cmd_stats.py`, `session_context.py` by `tests/test_cmd_context.py`, and `turn_render.py` plus `show_budget.py` by `tests/test_cmd_show.py`). Shared builders are in `tests/conftest.py`.
+- `tests/test_<module>.py`: one test file per module (with `_pi_format.py` covered by `tests/test_pi.py`, `project_filter.py` and `filter_hints.py` by `tests/test_session_filters.py`, `record_match.py`, `search_engine.py`, and `search_output.py` by `tests/test_cmd_search.py`, `stats_engine.py` by `tests/test_cmd_stats.py`, `session_context.py` by `tests/test_cmd_context.py`, `cmd_schedule.py` by `tests/test_schedule.py`, and `turn_render.py` plus `show_budget.py` by `tests/test_cmd_show.py`). Shared builders are in `tests/conftest.py`.
 
 ## Rules
 

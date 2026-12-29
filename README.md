@@ -41,6 +41,18 @@ The machine name creates a stable top-level directory, such as `agent-sessions/m
 
 `--dry-run` counts the files a run would copy and writes nothing. `--agent codex` archives one agent only and can be repeated. `--json` prints the report as JSON. A file that cannot be read is reported on stderr and the run continues with the rest; the exit code is then `1`.
 
+### Back up twice a month
+
+```bash
+sessiontrove schedule on --archive ~/Backups/agent-sessions
+```
+
+The system scheduler (`launchd` on macOS, `systemd` on Linux) then runs `sessiontrove archive` at 12:00 on the 1st and 15th of each month, with low priority. No Sessiontrove process stays in memory between runs. A date missed during sleep runs at wake-up. After a date missed while the computer was off, the backup runs at the next login; on macOS it runs at every login.
+
+`schedule on` starts a first backup and stores the archive, the machine name, and variables such as `CODEX_HOME` as they are now, so run it again after changing one of them. `sessiontrove schedule` shows the last backup and where the log is, and `sessiontrove schedule off` removes the schedule. A session that an agent deletes between two backups is lost, so keep the retention settings below. macOS can refuse a scheduled backup into a protected folder such as `Documents`; the log then says so.
+
+### Update
+
 `uv tool upgrade sessiontrove` updates an installed copy. From a clone of this repository, `uv run sessiontrove ...` runs it without installing, and `uv tool install --reinstall .` installs your local changes.
 
 ## Search and read from the shell
