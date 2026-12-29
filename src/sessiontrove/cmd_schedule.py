@@ -14,6 +14,7 @@ from sessiontrove.archive_query import (
 )
 from sessiontrove.cmd_archive import resolve_machine
 from sessiontrove.harness import Host
+from sessiontrove.private_files import read_last_backup
 from sessiontrove.registry import load_harnesses
 from sessiontrove.schedule import (
     SCHEDULE_DAYS,
@@ -22,6 +23,7 @@ from sessiontrove.schedule import (
     Scheduler,
     collect_environ,
     find_program,
+    is_program,
     select_scheduler,
 )
 from sessiontrove.text_format import sanitize_line
@@ -81,15 +83,19 @@ def _format_status(scheduler: Scheduler) -> list[str]:
     if archive and machine:
         machine_dir = Path(archive) / machine
         lines.append(f"archive: {sanitize_line(str(machine_dir))}")
-        lines.append(f"last backup: {_format_last_backup(machine_dir)}")
+        lines.append(f"last complete backup: {_format_last_backup(machine_dir)}")
+    if not is_program(Path(command[0])):
+        lines.append(
+            f"problem: {sanitize_line(command[0])} is missing, so no backup can run. "
+            "Install sessiontrove and run 'sessiontrove schedule on' again."
+        )
     lines.append(f"log: {sanitize_line(scheduler.log)}")
     return lines
 
 
 def _format_last_backup(machine_dir: Path) -> str:
-    """Return the local time of the last run, which every backup leaves behind."""
-    try:
-        moment = datetime.fromtimestamp(machine_dir.stat().st_mtime)
-    except OSError:
+    """Return the local time of the last complete backup, by hand or scheduled."""
+    moment = read_last_backup(machine_dir)
+    if moment is None:
         return "none yet"
-    return moment.strftime("%Y-%m-%d %H:%M")
+    return datetime.fromtimestamp(moment).strftime("%Y-%m-%d %H:%M")

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from sessiontrove.harness import Harness
+from sessiontrove.private_files import read_last_backup
 from sessiontrove.records import Session
 from sessiontrove.registry import load_harnesses
 from sessiontrove.scan import list_machine_dirs
@@ -167,7 +168,11 @@ def error_exit_code(error: Exception) -> int:
 
 
 def archive_last_updated(root: Path, sessions: Sequence[Session]) -> float | None:
-    """Return the newest modification time (epoch seconds) of machine directories."""
+    """Return the time (epoch seconds) of the newest backup of any machine.
+
+    The modification time of the machine directory stands in until the first
+    complete backup leaves a marker. Older versions left none.
+    """
     machine_names = {session.machine for session in sessions if session.machine}
     if machine_names:
         directories = [root / name for name in machine_names]
@@ -179,7 +184,7 @@ def archive_last_updated(root: Path, sessions: Sequence[Session]) -> float | Non
     mtimes: list[float] = []
     for directory in directories:
         try:
-            mtimes.append(os.stat(directory).st_mtime)
+            mtimes.append(read_last_backup(directory) or os.stat(directory).st_mtime)
         except OSError:
             continue
     return max(mtimes) if mtimes else None

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import plistlib
+import pwd
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -13,6 +14,7 @@ import pytest
 from sessiontrove import schedule
 from sessiontrove.cli import main
 from sessiontrove.harness import Harness, Host
+from sessiontrove.private_files import mark_backup
 from sessiontrove.registry import load_harnesses
 from sessiontrove.schedule import (
     LaunchdScheduler,
@@ -42,20 +44,28 @@ class _FakeSystem:
 
     def __init__(self) -> None:
         self.commands: list[tuple[str, ...]] = []
+        self.properties: dict[str, str] = {}
         self.is_active = False
+        self.is_available = True
         self.refuses = False
 
-    def run(self, *command: str) -> None:
+    def run(self, *command: str) -> str:
         self.commands.append(command)
-        if command[1] == "print" or "is-active" in command:
-            if not self.is_active:
-                raise OSError("not found")
-        elif command[1] == "bootstrap" or "enable" in command:
+        if not self.is_available:
+            raise OSError("no manager")
+        if "show" in command:
+            [name] = [word for word in command if word.startswith("--property=")]
+            return self.properties.get(name.removeprefix("--property="), "") + "\n"
+        is_job = command[1] == "print" and command[-1].count("/") == 2
+        if (is_job or "is-active" in command) and not self.is_active:
+            raise OSError("not found")
+        if command[1] == "bootstrap" or "enable" in command:
             if self.refuses:
                 raise OSError("refused")
             self.is_active = True
         elif command[1] == "bootout" or "disable" in command:
             self.is_active = False
+        return ""
 
 
 @pytest.fixture
@@ -92,17 +102,85 @@ def test_launchd_job_runs_at_login_and_twice_a_month(
     assert job["RunAtLoad"] is True
     assert "KeepAlive" not in job
     assert [entry["Day"] for entry in job["StartCalendarInterval"]] == [1, 15]
-    assert job["EnvironmentVariables"] == BACKUP.environ
+    assert job["EnvironmentVariables"].items() >= BACKUP.environ.items()
 
 
-def test_refused_launchd_job_leaves_no_file(
+def _read_files(directory: Path) -> dict[Path, bytes]:
+    return {path: path.read_bytes() for path in directory.rglob("*") if path.is_file()}
+
+
+@pytest.mark.parametrize("make", [LaunchdScheduler, SystemdScheduler])
+@pytest.mark.parametrize("failure", ["refuses", "is_available"])
+def test_failed_change_keeps_what_was_there(
+    tmp_path: Path,
+    system: _FakeSystem,
+    make: Callable[[Path], Scheduler],
+    failure: str,
+) -> None:
+    """A refusal leaves no file of a first schedule and all of an earlier one."""
+    scheduler = make(tmp_path)
+    broken = failure == "refuses"
+    setattr(system, failure, broken)
+    with pytest.raises(OSError, match=r"refused|not available"):
+        scheduler.turn_on(BACKUP)
+    assert _read_files(tmp_path) == {}
+
+    setattr(system, failure, not broken)
+    scheduler.turn_on(BACKUP)
+    before = _read_files(tmp_path)
+    setattr(system, failure, broken)
+    with pytest.raises(OSError, match=r"refused|not available"):
+        scheduler.turn_on(ScheduledBackup(command=("/other", "archive")))
+    assert _read_files(tmp_path) == before
+
+
+@pytest.mark.parametrize("make", [LaunchdScheduler, SystemdScheduler])
+@pytest.mark.parametrize("is_link", [False, True])
+def test_files_of_the_user_are_never_changed(
+    tmp_path: Path,
+    system: _FakeSystem,
+    make: Callable[[Path], Scheduler],
+    is_link: bool,
+) -> None:
+    """A file with the same name, or the target of a link, stays as it is."""
+    scheduler = make(tmp_path / "home")
+    scheduler.turn_on(BACKUP)
+    for path in _read_files(tmp_path / "home"):
+        original = path.read_bytes()
+        content = original if is_link else b"mine"
+        path.unlink()
+        target = tmp_path / "target" if is_link else path
+        target.write_bytes(content)
+        if is_link:
+            path.symlink_to(target)
+        for change in (lambda: scheduler.turn_on(BACKUP), scheduler.turn_off):
+            with pytest.raises(OSError, match="not written by sessiontrove"):
+                change()
+        assert target.read_bytes() == content
+        assert path.is_symlink() == is_link
+        path.unlink()
+        path.write_bytes(original)
+
+
+def test_systemd_reports_a_schedule_in_another_directory(
     tmp_path: Path, system: _FakeSystem
 ) -> None:
-    """A job that failed to start must not appear at the next login."""
-    system.refuses = True
-    with pytest.raises(OSError, match="refused"):
-        LaunchdScheduler(tmp_path).turn_on(BACKUP)
-    assert [path for path in tmp_path.rglob("*") if path.is_file()] == []
+    """A changed ``XDG_CONFIG_HOME`` must not make an active timer look off."""
+    system.properties["FragmentPath"] = "/old/sessiontrove-archive.timer"
+    scheduler = SystemdScheduler(tmp_path)
+    for call in (scheduler.read_command, scheduler.turn_off):
+        with pytest.raises(OSError, match="the schedule is in /old/"):
+            call()
+
+
+def test_systemd_does_not_change_a_running_backup(
+    tmp_path: Path, system: _FakeSystem
+) -> None:
+    """systemd would join the new start with the old run and its old archive."""
+    system.properties["ActiveState"] = "activating"
+    with pytest.raises(OSError, match="is running"):
+        SystemdScheduler(tmp_path).turn_on(BACKUP)
+    assert _read_files(tmp_path) == {}
 
 
 def test_systemd_units_escape_values_and_make_up_for_missed_dates(
@@ -127,14 +205,18 @@ def test_systemd_refuses_a_line_break(tmp_path: Path, system: _FakeSystem) -> No
     assert system.commands == []
 
 
-def test_only_variables_that_harnesses_read_are_stored(tmp_path: Path) -> None:
-    """The job gets the data directories and no secrets."""
-    environ = {"CODEX_HOME": "/c", "PI_CODING_AGENT_DIR": "/p", "API_KEY": "secret"}
+def test_only_variables_that_harnesses_read_are_stored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The job gets absolute data directories, empty defaults, and no secrets."""
+    monkeypatch.chdir(tmp_path)
+    environ = {"CODEX_HOME": "c", "PI_CODING_AGENT_DIR": "~/p", "API_KEY": "secret"}
     host = Host(home=tmp_path, environ=environ, platform="linux")
-    assert collect_environ(load_harnesses(), host) == {
-        "CODEX_HOME": "/c",
-        "PI_CODING_AGENT_DIR": "/p",
-    }
+    stored = collect_environ(load_harnesses(), host)
+    assert stored["CODEX_HOME"] == str(tmp_path / "c")
+    assert stored["PI_CODING_AGENT_DIR"] == "~/p"
+    assert stored["CLAUDE_CONFIG_DIR"] == ""
+    assert "API_KEY" not in stored
 
 
 class _UnreadableHarness(Harness):
@@ -157,7 +239,7 @@ def test_program_must_be_installed(tmp_path: Path) -> None:
     """A program that uvx keeps in its cache can disappear."""
     for prefix in (tmp_path / "tools/sessiontrove", tmp_path / "uv/archive-v0/abc"):
         (prefix / "bin").mkdir(parents=True)
-        (prefix / "bin/sessiontrove").touch()
+        (prefix / "bin/sessiontrove").touch(mode=0o755)
     program = find_program(tmp_path / "tools/sessiontrove")
     assert program == tmp_path / "tools/sessiontrove/bin/sessiontrove"
     for prefix in (tmp_path / "uv/archive-v0/abc", tmp_path / "empty"):
@@ -188,16 +270,22 @@ def test_schedule_command_stores_absolute_paths_and_reports_the_state(
     assert capsys.readouterr().out == "schedule: off\n"
     assert main(["schedule", "on", "--archive", "arc", "--machine", "m"]) == 0
     printed = capsys.readouterr().out
-    assert f"archive: {tmp_path / 'arc/m'}\nlast backup: none yet\n" in printed
+    assert f"archive: {tmp_path / 'arc/m'}\nlast complete backup: none yet\n" in printed
     command = scheduler.read_command()
     assert command is not None
     assert Path(command[0]).is_absolute()
     assert command[1:] == ("archive", "--archive", f"{tmp_path}/arc", "--machine", "m")
 
     (tmp_path / "arc/m").mkdir(parents=True)
-    os.utime(tmp_path / "arc/m", (1_797_000_000, 1_797_000_000))
+    mark_backup(tmp_path / "arc/m")
+    os.utime(tmp_path / "arc/m/.last-backup", (1_797_000_000, 1_797_000_000))
     assert main(["schedule", "status"]) == 0
-    assert "last backup: 2026-12-1" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "last complete backup: 2026-12-1" in printed
+    assert "problem" not in printed
+    monkeypatch.setattr("sessiontrove.cmd_schedule.is_program", lambda path: False)
+    assert main(["schedule"]) == 0
+    assert "is missing, so no backup can run" in capsys.readouterr().out
     assert main(["schedule", "off"]) == 0
     assert capsys.readouterr().out == "schedule: off\n"
 
@@ -213,31 +301,43 @@ def test_options_without_effect_are_refused(
 
 
 @pytest.mark.skipif(
-    "SESSIONTROVE_TEST_SCHEDULER" not in os.environ,
+    os.environ.get("SESSIONTROVE_TEST_SCHEDULER") != "1" or "CI" not in os.environ,
     reason="changes the scheduler of the user, so it runs only on test machines",
 )
 def test_real_scheduler_runs_the_backup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The system starts a backup that finds data through a stored variable."""
+    # The system reads its jobs from the real home directory.
+    monkeypatch.setenv("HOME", pwd.getpwuid(os.getuid()).pw_dir)
+    assert main(["schedule"]) == 0
+    assert capsys.readouterr().out == "schedule: off\n"
     session = tmp_path / "my codex/sessions/rollout-a.jsonl"
     session.parent.mkdir(parents=True)
     session.write_text('{"type": "session_meta", "payload": {"id": "a"}}\n')
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "my codex"))
-    archive = tmp_path / "100% archive"
-    copy = archive / "m/codex/sessions/rollout-a.jsonl"
     try:
-        for _ in range(2):
-            arguments = ["schedule", "on", "--archive", str(archive), "--machine", "m"]
-            assert main(arguments) == 0, capsys.readouterr().err
-        deadline = time.monotonic() + 30
-        while not copy.is_file() and time.monotonic() < deadline:
-            time.sleep(0.2)
-        assert copy.read_bytes() == session.read_bytes()
-        assert main(["schedule"]) == 0
-        assert f"archive: {archive / 'm'}" in capsys.readouterr().out
+        for name in ("100% first", "$HOME second"):
+            machine_dir = tmp_path / name / "m"
+            arguments = ["schedule", "on", "--archive", str(machine_dir.parent)]
+            _wait_until(lambda argv=arguments: main([*argv, "--machine", "m"]) == 0)
+            marker = machine_dir / ".last-backup"
+            _wait_until(marker.is_file)
+            copy = machine_dir / "codex/sessions/rollout-a.jsonl"
+            assert copy.read_bytes() == session.read_bytes()
+            capsys.readouterr()
+            assert main(["schedule"]) == 0
+            assert f"archive: {machine_dir}\n" in capsys.readouterr().out
     finally:
         assert main(["schedule", "off"]) == 0
     assert capsys.readouterr().out == "schedule: off\n"
     assert main(["schedule"]) == 0
     assert capsys.readouterr().out == "schedule: off\n"
+
+
+def _wait_until(is_done: Callable[[], bool], timeout_s: float = 30.0) -> None:
+    """Call ``is_done`` until it returns True, or fail after ``timeout_s``."""
+    deadline = time.monotonic() + timeout_s
+    while not is_done():
+        assert time.monotonic() < deadline, "the scheduler took too long"
+        time.sleep(0.2)

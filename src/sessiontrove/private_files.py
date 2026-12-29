@@ -22,6 +22,8 @@ except ImportError:  # pragma: no cover - non-POSIX platforms
 else:
     fcntl = _fcntl
 
+# Empty file whose modification time is that of the last complete backup.
+_LAST_BACKUP_NAME = ".last-backup"
 TEMPORARY_DIR_NAME = ".sessiontrove-tmp"
 _TEMPORARY_PREFIX = "copy-"
 _TEMPORARY_NAME = re.compile(
@@ -188,3 +190,19 @@ def ensure_private_file_mode(path: Path) -> None:
     except OSError:
         # Filesystems without POSIX permissions, such as exFAT, refuse chmod.
         return
+
+
+def mark_backup(machine_dir: Path) -> None:
+    """Record that a complete backup of ``machine_dir`` succeeded now."""
+    marker = machine_dir / _LAST_BACKUP_NAME
+    flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    os.close(os.open(marker, flags, 0o600))
+    os.utime(marker)
+
+
+def read_last_backup(machine_dir: Path) -> float | None:
+    """Return the time (epoch seconds) of the last complete backup, if known."""
+    try:
+        return os.lstat(machine_dir / _LAST_BACKUP_NAME).st_mtime
+    except OSError:
+        return None

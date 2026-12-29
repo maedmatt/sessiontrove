@@ -49,7 +49,7 @@ sessiontrove schedule on --archive ~/Backups/agent-sessions
 
 The system scheduler (`launchd` on macOS, `systemd` on Linux) then runs `sessiontrove archive` at 12:00 on the 1st and 15th of each month, with low priority. No Sessiontrove process stays in memory between runs. A date missed during sleep runs at wake-up. After a date missed while the computer was off, the backup runs at the next login; on macOS it runs at every login.
 
-`schedule on` starts a first backup and stores the archive, the machine name, and variables such as `CODEX_HOME` as they are now, so run it again after changing one of them. `sessiontrove schedule` shows the last backup and where the log is, and `sessiontrove schedule off` removes the schedule. A session that an agent deletes between two backups is lost, so keep the retention settings below. macOS can refuse a scheduled backup into a protected folder such as `Documents`; the log then says so.
+`schedule on` starts a first backup and stores the archive, the machine name, and variables such as `CODEX_HOME` as they are now, so run it again after changing one of them. `sessiontrove schedule` shows the last complete backup and where the log is, and `sessiontrove schedule off` removes the schedule. A session that an agent deletes between two backups is lost, so keep the retention settings below. macOS can refuse a scheduled backup into a protected folder such as `Documents`; the log then says so.
 
 ### Update
 

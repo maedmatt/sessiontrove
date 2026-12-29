@@ -9,11 +9,13 @@ import shlex
 import subprocess
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from sessiontrove.harness import Harness, Host
+from sessiontrove.private_files import lock_machine_dir, unlock_machine_dir
 
 SCHEDULE_DAYS = (1, 15)
 SCHEDULE_HOUR = 12
@@ -21,6 +23,8 @@ SCHEDULE_HOUR = 12
 _LAUNCHD_LABEL = "io.github.maedmatt.sessiontrove"
 _SYSTEMD_NAME = "sessiontrove-archive"
 _UNLOAD_TIMEOUT_S = 10.0
+# Marks the files of the scheduled job as written by sessiontrove.
+_OWNER_VARIABLE = "SESSIONTROVE_SCHEDULE"
 # Directories in which uvx keeps environments that uv may delete at any time.
 _UV_CACHE_DIR_RE = re.compile(r"(archive|builds|environments)-v\d+")
 
@@ -63,7 +67,11 @@ class Scheduler(ABC):
 
     @abstractmethod
     def read_command(self) -> tuple[str, ...] | None:
-        """Return the command of the active schedule, or None when it is off."""
+        """Return the command of the active schedule, or None when it is off.
+
+        Raises:
+          OSError: The system cannot be asked, or the files cannot be read.
+        """
 
 
 class LaunchdScheduler(Scheduler):
@@ -79,26 +87,28 @@ class LaunchdScheduler(Scheduler):
         self.log = str(home / "Library/Logs/sessiontrove.log")
 
     def turn_on(self, backup: ScheduledBackup) -> None:
-        self._unload()
-        self._plist.parent.mkdir(parents=True, exist_ok=True)
-        self._plist.write_bytes(self._build_plist(backup))
-        try:
+        self._check_manager()
+        files = {self._plist: self._build_plist(backup)}
+        with _lock(self._plist.parent), _change_files(files, self._restore):
+            self._unload()
             _run("launchctl", "bootstrap", self._domain, str(self._plist))
-        except OSError:
-            self._plist.unlink(missing_ok=True)
-            raise
 
     def turn_off(self) -> None:
-        self._unload()
-        self._plist.unlink(missing_ok=True)
+        self._check_manager()
+        with _lock(self._plist.parent):
+            _check_owned(self._plist)
+            self._unload()
+            self._plist.unlink(missing_ok=True)
 
     def read_command(self) -> tuple[str, ...] | None:
+        self._check_manager()
         if not self._is_loaded():
             return None
+        _check_owned(self._plist)
         try:
             return tuple(plistlib.loads(self._plist.read_bytes())["ProgramArguments"])
-        except OSError, KeyError, TypeError, ValueError, plistlib.InvalidFileException:
-            return None
+        except (KeyError, TypeError, ValueError) as error:
+            raise OSError(f"cannot read {self._plist}: {error!r}") from error
 
     # Private methods.
 
@@ -112,7 +122,7 @@ class LaunchdScheduler(Scheduler):
             {
                 "Label": _LAUNCHD_LABEL,
                 "ProgramArguments": list(backup.command),
-                "EnvironmentVariables": dict(backup.environ),
+                "EnvironmentVariables": {**backup.environ, _OWNER_VARIABLE: "1"},
                 "StartCalendarInterval": [
                     {"Day": day, "Hour": SCHEDULE_HOUR, "Minute": 0}
                     for day in SCHEDULE_DAYS
@@ -125,6 +135,14 @@ class LaunchdScheduler(Scheduler):
                 "StandardErrorPath": self.log,
             }
         )
+
+    def _check_manager(self) -> None:
+        """Raise :class:`OSError` in a session that cannot change launch agents."""
+        if not _succeeds("launchctl", "print", self._domain):
+            raise OSError(
+                "launchd is not available for this user. "
+                "Log in on the screen of this Mac first."
+            )
 
     def _is_loaded(self) -> bool:
         """Return whether ``launchd`` knows the job."""
@@ -141,6 +159,11 @@ class LaunchdScheduler(Scheduler):
                 raise OSError(f"launchd did not remove {_LAUNCHD_LABEL}. Try again.")
             time.sleep(0.1)
 
+    def _restore(self) -> None:
+        """Load the old job again, if there was one."""
+        if self._plist.exists() and not self._is_loaded():
+            _run("launchctl", "bootstrap", self._domain, str(self._plist))
+
 
 class SystemdScheduler(Scheduler):
     """A timer of the user on Linux."""
@@ -155,33 +178,130 @@ class SystemdScheduler(Scheduler):
         self._timer = units / f"{_SYSTEMD_NAME}.timer"
 
     def turn_on(self, backup: ScheduledBackup) -> None:
-        self._service.parent.mkdir(parents=True, exist_ok=True)
-        self._service.write_text(_build_service(backup), encoding="utf-8")
-        self._timer.write_text(_build_timer(), encoding="utf-8")
-        _run("systemctl", "--user", "daemon-reload")
-        _run("systemctl", "--user", "enable", "--now", self._timer.name)
-        _run("systemctl", "--user", "start", "--no-block", self._service.name)
+        units = {
+            self._service: _build_service(backup).encode(),
+            self._timer: _build_timer().encode(),
+        }
+        self._check_manager()
+        # A start during a run would only join that run, with its old settings.
+        if self._read_property("ActiveState", self._service) == "activating":
+            raise OSError("a scheduled backup is running. Try again when it is done.")
+        with _lock(self._timer.parent), _change_files(units, self._restore):
+            self._reload()
+            _run("systemctl", "--user", "enable", "--now", self._timer.name)
+            _run("systemctl", "--user", "start", "--no-block", self._service.name)
 
     def turn_off(self) -> None:
-        if self._timer.exists():
-            _run("systemctl", "--user", "disable", "--now", self._timer.name)
-        self._timer.unlink(missing_ok=True)
-        self._service.unlink(missing_ok=True)
-        _run("systemctl", "--user", "daemon-reload")
+        self._check_manager()
+        timer = self._timer.name
+        with _lock(self._timer.parent):
+            _check_owned(self._timer)
+            _check_owned(self._service)
+            if self._timer.exists():
+                _run("systemctl", "--user", "disable", "--now", timer)
+                # Older versions of systemd cannot delete the time of the last run.
+                _succeeds("systemctl", "--user", "clean", "--what=state", timer)
+            self._timer.unlink(missing_ok=True)
+            self._service.unlink(missing_ok=True)
+            self._reload()
 
     def read_command(self) -> tuple[str, ...] | None:
+        self._check_manager()
         if not _succeeds("systemctl", "--user", "is-active", self._timer.name):
             return None
-        try:
-            lines = self._service.read_text(encoding="utf-8").splitlines()
-        except OSError, ValueError:
-            return None
-        for line in lines:
+        _check_owned(self._service)
+        for line in self._service.read_text(encoding="utf-8").splitlines():
             if line.startswith("ExecStart="):
                 command = line.removeprefix("ExecStart=").replace("%%", "%")
                 program, *arguments = shlex.split(command)
                 return program, *(word.replace("$$", "$") for word in arguments)
-        return None
+        raise OSError(f"{self._service} has no command")
+
+    # Private methods.
+
+    def _check_manager(self) -> None:
+        """Raise :class:`OSError` when systemd is missing or uses other files."""
+        try:
+            loaded = self._read_property("FragmentPath", self._timer)
+        except OSError as error:
+            raise OSError(f"systemd is not available for this user: {error}") from error
+        if loaded and os.path.realpath(loaded) != os.path.realpath(self._timer):
+            raise OSError(
+                f"the schedule is in {loaded}, not in {self._timer}. "
+                "Use the same XDG_CONFIG_HOME as when it was turned on."
+            )
+
+    def _read_property(self, name: str, unit: Path) -> str:
+        """Return a property of ``unit``, which is empty for an unknown unit."""
+        option = f"--property={name}"
+        return _run("systemctl", "--user", "show", "--value", option, unit.name).strip()
+
+    def _restore(self) -> None:
+        """Use the old units again, or none if there were none."""
+        if not self._timer.exists():
+            _succeeds("systemctl", "--user", "disable", "--now", self._timer.name)
+        self._reload()
+
+    def _reload(self) -> None:
+        """Make systemd read the unit files again."""
+        _run("systemctl", "--user", "daemon-reload")
+
+
+@contextmanager
+def _lock(directory: Path) -> Generator[None]:
+    """Keep other runs from changing the schedule in ``directory`` meanwhile."""
+    directory.mkdir(parents=True, exist_ok=True)
+    descriptor = lock_machine_dir(directory, None)
+    try:
+        yield
+    finally:
+        unlock_machine_dir(descriptor)
+
+
+@contextmanager
+def _change_files(
+    files: Mapping[Path, bytes], restore: Callable[[], None]
+) -> Generator[None]:
+    """Write ``files`` for the block, and put the old ones back if it fails.
+
+    ``restore`` then makes the system use the old files again.
+
+    Raises:
+      OSError: A file belongs to someone else, or cannot be written.
+    """
+    for path in files:
+        _check_owned(path)
+    old = {path: path.read_bytes() if path.exists() else None for path in files}
+    try:
+        for path, content in files.items():
+            _replace_file(path, content)
+        yield
+    except BaseException:
+        for path, content in old.items():
+            if content is None:
+                path.unlink(missing_ok=True)
+            else:
+                _replace_file(path, content)
+        # The first error is the one to report.
+        with suppress(OSError):
+            restore()
+        raise
+
+
+def _check_owned(path: Path) -> None:
+    """Raise :class:`OSError` when ``path`` holds something else than a schedule."""
+    if not os.path.lexists(path):
+        return
+    is_file = path.is_file() and not path.is_symlink()
+    if not is_file or _OWNER_VARIABLE.encode() not in path.read_bytes():
+        raise OSError(f"{path} was not written by sessiontrove. Move it away first.")
+
+
+def _replace_file(path: Path, content: bytes) -> None:
+    """Write ``path`` in one step, so that no reader sees half of it."""
+    temporary = path.with_name(f".{path.name}.tmp")
+    temporary.write_bytes(content)
+    temporary.replace(path)
 
 
 def select_scheduler(host: Host) -> Scheduler:
@@ -209,7 +329,7 @@ def find_program(prefix: Path) -> Path:
     """
     program = prefix / "bin/sessiontrove"
     is_cached = any(_UV_CACHE_DIR_RE.fullmatch(part) for part in prefix.parts)
-    if is_cached or not program.is_file():
+    if is_cached or not is_program(program):
         raise ValueError(
             "schedule needs an installed sessiontrove. "
             "Run 'uv tool install sessiontrove' first."
@@ -217,8 +337,18 @@ def find_program(prefix: Path) -> Path:
     return program
 
 
+def is_program(path: Path) -> bool:
+    """Return whether ``path`` is a file that can be run."""
+    return path.is_file() and os.access(path, os.X_OK)
+
+
 def collect_environ(harnesses: Sequence[Harness], host: Host) -> dict[str, str]:
-    """Return the variables that ``harnesses`` read to find their data."""
+    """Return the directory variables that ``harnesses`` read to find their data.
+
+    A relative directory becomes absolute, because the job starts elsewhere. A
+    variable that is not set is stored as empty, which means the default, so
+    that the job does not use another value from the system.
+    """
     environ = _RecordingEnviron(host.environ)
     recording = Host(home=host.home, environ=environ, platform=host.platform)
     for harness in harnesses:
@@ -227,7 +357,17 @@ def collect_environ(harnesses: Sequence[Harness], host: Host) -> dict[str, str]:
         except OSError:
             # The variables were read before the data turned out to be unreadable.
             continue
-    return {name: host.environ[name] for name in sorted(environ.found)}
+    return {
+        name: _make_absolute(host.environ.get(name, "").strip())
+        for name in sorted(environ.names)
+    }
+
+
+def _make_absolute(directory: str) -> str:
+    """Return ``directory`` as an absolute path, unless it is empty or in ``~``."""
+    if not directory or directory.startswith("~"):
+        return directory
+    return str(Path(directory).absolute())
 
 
 class _RecordingEnviron(Mapping[str, str]):
@@ -235,12 +375,11 @@ class _RecordingEnviron(Mapping[str, str]):
 
     def __init__(self, environ: Mapping[str, str]) -> None:
         self._environ = environ
-        self.found: set[str] = set()
+        self.names: set[str] = set()
 
     def __getitem__(self, name: str) -> str:
-        value = self._environ[name]
-        self.found.add(name)
-        return value
+        self.names.add(name)
+        return self._environ[name]
 
     def __iter__(self) -> Iterator[str]:
         return iter(self._environ)
@@ -256,7 +395,7 @@ def _build_service(backup: ScheduledBackup) -> str:
     command = " ".join([program, *(word.replace("$", "$$") for word in arguments)])
     variables = [
         f"Environment={_quote_unit(f'{name}={value}')}\n"
-        for name, value in backup.environ.items()
+        for name, value in {**backup.environ, _OWNER_VARIABLE: "1"}.items()
     ]
     return (
         "[Unit]\n"
@@ -274,6 +413,7 @@ def _build_timer() -> str:
     """Return the timer. ``Persistent`` makes up for dates that were missed."""
     days = ",".join(f"{day:02}" for day in SCHEDULE_DAYS)
     return (
+        f"# {_OWNER_VARIABLE}=1\n"
         "[Unit]\n"
         "Description=Schedule of the sessiontrove backup\n\n"
         "[Timer]\n"
@@ -296,12 +436,13 @@ def _quote_unit(word: str) -> str:
     return f'"{escaped}"'
 
 
-def _run(*command: str) -> None:
-    """Run a system command, raising :class:`OSError` with its message."""
+def _run(*command: str) -> str:
+    """Return the output of a system command, or raise :class:`OSError`."""
     result = subprocess.run(command, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         reason = result.stderr.strip() or f"exit code {result.returncode}"
         raise OSError(f"{shlex.join(command[:3])} failed: {reason}")
+    return result.stdout
 
 
 def _succeeds(*command: str) -> bool:
